@@ -127,6 +127,7 @@ async function phaseMain() {
   // Row 3 + 13: keyboard-only first run into a path with spaces, an apostrophe and non-ASCII.
   await P.waitForSelector(".firstrun");
   await until(() => P.evaluate(() => !/checking/.test(document.querySelector("#fr-ram")?.textContent || "")), 6000);
+  ok("Find similar copy says 213 MB (first run)", /213 MB/.test((await text(".firstrun")) || "") && !/150–350/.test((await text(".firstrun")) || ""), ((await text(".firstrun")) || "").match(/[^.]*image model[^.]*/)?.[0] || "");
   await shot("firstrun"); if (OUT) await P.screenshot({ path: path.join(OUT, "firstrun-light-1280.png") });
   const steps = [];
   const tabTo = async (pred, max = 12) => { for (let i = 0; i < max; i++) { const d = await activeDesc(); if (pred(d)) return d; await P.keyboard.press("Tab"); steps.push(await activeDesc()); } return null; };
@@ -207,6 +208,7 @@ async function phaseMain() {
     await shot("about");
     const n = ipcLog.length; await P.click(".ab-sheet [data-notices]"); await sleep(1200);
     const err = await text(".ab-err");
+    ok("About shows the AGPL line", /GNU AGPL v3/.test((await text(".ab-sheet")) || ""), ((await text(".ab-sheet")) || "").match(/[^.]*AGPL[^.]*\./)?.[0] || "none");
     ok("4 About: version, fonts, 50 demo credits; Third-party notices opens a file", /Version \d/.test(ab.v) && ab.fonts > 0 && ab.credits === 50 && ipcLog.slice(n).some((c) => /open_path|opener/.test(c)) && !err, `${JSON.stringify(ab)}; ipc ${ipcLog.slice(n).join(",")}; err "${err}"`);
     try { ps("Get-Process notepad,TextInputHost -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'NOTICE' } | ForEach-Object { $_.CloseMainWindow() | Out-Null }"); } catch {}
     await P.bringToFront().catch(() => {});
@@ -305,6 +307,7 @@ async function shotSet() {
     ["galaxy", async () => { await tab("galaxy"); await sleep(3500); }],
     ["radial", async () => { await tab("radial"); await sleep(2000); }],
     ["boards", async () => { await tab("boards"); }],
+    ["picker", async () => { await tab("inbox"); await jsClick(".pk-op"); await sleep(900); }],
     ["lightbox", async () => { await searchGo("Divan Japonais"); await blur(); await P.keyboard.press("l"); await P.waitForSelector(".lightbox .lb-stage", { timeout: 5000 }); await sleep(1500); }],
     ["compare", async () => { await searchGo("Divan Japonais"); await jsClick("#tab-ranked"); await sleep(300); const b = await P.evaluate(() => document.querySelector("#pane-ranked .row:not(.linked)")?.dataset.go); await P.click(`#pane-ranked [data-go="${b}"]`, { modifiers: ["Shift"] }); await P.waitForSelector(".compare .cmp-mid", { timeout: 5000 }); await sleep(1200); }],
     ["details", async () => { await searchGo("Divan Japonais"); await P.click(".lab-actions .details-open"); await P.waitForSelector(".details[role=dialog]"); }],
@@ -312,7 +315,7 @@ async function shotSet() {
     ["about", async () => { await menu("about"); await P.waitForSelector(".ab-sheet"); await sleep(400); }],
     ["intro", async () => { await menu("play-intro"); await P.waitForSelector(".intro"); await sleep(2500); }],
   ];
-  const combos = [["light", 1280], ["light", 760], ["dark", 1280], ["dark", 760], ["light", 1100]];
+  const combos = process.env.SHOTS_COMBOS ? process.env.SHOTS_COMBOS.split(",").map((c) => [c.split(":")[0], Number(c.split(":")[1])]) : [["light", 1280], ["light", 760], ["dark", 1280], ["dark", 760], ["light", 1100]];
   for (const [theme, w] of combos) {
     for (let i = 0; i < 3; i++) await P.keyboard.press("Escape").catch(() => {});
     const got = await sizeTo(w); const th = await setTheme(theme);
@@ -321,6 +324,10 @@ async function shotSet() {
       await block(`shot ${name} ${theme} ${w}`, async () => {
         await go(); if (name !== "search-dropdown") { await P.mouse.move(2, 2); }
         await P.screenshot({ path: path.join(OUT, `${name}-${theme}-${w}.png`) });
+        if (w === 760 && ["tree", "galaxy", "radial"].includes(name)) {
+          const L = await P.evaluate((v) => { const se = document.scrollingElement; const tabs = document.querySelector("[data-view-tab]")?.getBoundingClientRect(); const q = document.querySelector("#q")?.getBoundingClientRect(); const host = document.querySelector(`[data-view-host="${v}"]`); const insp = host?.querySelector(".insp, aside, [class*=insp]")?.getBoundingClientRect(); const cv = host?.querySelector("canvas")?.getBoundingClientRect(); return { pageScroll: se.scrollHeight - se.clientHeight, hScroll: se.scrollWidth - se.clientWidth, tabsOwnRow: !!tabs && !!q && tabs.top >= q.bottom - 1, inspBelow: !!insp && !!cv && insp.top >= cv.bottom - 1 }; }, name);
+          ok(`760 ${name}: tabs on their own row, inspector below, no page scroll`, L.pageScroll <= 0 && L.hScroll <= 0 && L.tabsOwnRow && L.inspBelow, L);
+        }
         if (theme === "light" && w === 1280 && name !== "intro") await axeScan(name);
         if (name === "intro") { await P.keyboard.press("Shift"); await sleep(300); }
         for (let i = 0; i < 3; i++) { await P.keyboard.press("Escape").catch(() => {}); await sleep(120); }
@@ -374,6 +381,11 @@ async function phaseD4() {
     out.push(await P.evaluate(() => { const b = document.querySelector(".lb-box.is-hot"); const t = b?.querySelector(".lb-tag"); return b ? { label: t?.textContent, vis: t ? getComputedStyle(t).visibility + "/" + getComputedStyle(t).display : null, w: t ? Math.round(t.getBoundingClientRect().width) : 0, sw: t ? t.scrollWidth : 0 } : null; }));
   }
   await shot("d4-hover");
+  await P.keyboard.press("Escape"); await sleep(400);
+  await tab("boards"); await P.fill(".bd-new-name", "Mara's ébauche"); await P.click(".bd-new"); await sleep(900);
+  const bds = readJson(path.join(LIB, "library.json"))?.boards || [];
+  ok("Boards empty state: New board makes a named empty board", bds.length === 1 && bds[0].name === "Mara's ébauche" && (await text(".bd-name")) === "Mara's ébauche", `${JSON.stringify(bds.map((b) => b.name))}; heading "${await text(".bd-name")}"`);
+  await shot("boards-new");
   ok("D4 lightbox: hovering a tagged region shows the full 'Operation › Technique' label, visible and not clipped", n > 0 && out.every((h) => h && / › /.test(h.label || "") && !/hidden|none/.test(h.vis || "") && h.sw <= h.w + 1), out);
   await closeApp();
 }
