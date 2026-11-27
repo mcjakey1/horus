@@ -183,7 +183,7 @@ CSP violations 0, console errors 0.
 
 **Spot checks:**
 - **760 px, Tree, Galaxy and Radial: PASS.** The tabs sit on their own row, the inspector sits below the canvas, and there is no page or horizontal scroll (measured: `scrollHeight - clientHeight` = 0).
-- **Tree at fit, 1280: PASS.** No labels touch now. The operation, domain and technique rows are staggered, and Differentiate's "Grouping" is clear of "Feature". The connector lines no longer cross label text in `tree-light-1280.png`. F3 is resolved.
+- **Tree at fit, 1280: PASS.** No labels touch now. The operation, domain and technique rows are staggered, and Differentiate's "Grouping" is clear of "Feature". F3's label-on-label crowding is resolved. Some short vertical connector ticks still run behind the lower domain labels, such as "Feature" under Group, in `tree-light-1280.png`. That is a design call for -0c.
 - **Boards empty state: PASS.** It reads "Boards are working sets for one piece." with a Board name field and New board. Typing "Mara's ébauche" and pressing New board makes one empty board with that name, in `library.json` and in the heading.
 - **Compare: PASS.** The middle readout shows "0.40 / related by technique", then the Shared and Only here lists.
 - **Lightbox: PASS.** The side column is folded until a region is drawn, and the stage is full width.
