@@ -160,7 +160,9 @@ These include the WebView2 bootstrapper, ORT and the VC++ DLLs. QA does not writ
 
 ## Re-check on 40af415 (debug build, before the GitHub build)
 
-**Verdict: no regressions. PASS WITH FIXES stands.** This build adds the design-judgement fixes, the glyph redraw, the AGPL licence and the "213 MB" copy. F1 and F2 are still open, and one existing accessibility issue was newly found (F4 below).
+**Verdict: no regressions. PASS WITH FIXES stands, for F4 only.** This build adds the design-judgement fixes, the glyph redraw, the AGPL licence and the "213 MB" copy.
+
+**F1 and F2 are FIXED** (-4a, f6673a9, present at 40af415). axe on 40af415 reports no violations on `inbox` (F1) or `about` (F2); see `results6-main.json`. My first message to -02 carried them over as still open without checking the scan, and -02 caught it. One existing accessibility issue was newly found (F4 below).
 
 **Build:** `npm run tauri build -- --debug --no-bundle`, JOBS=1, shared target, in the foreground.
 
