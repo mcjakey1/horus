@@ -3,9 +3,9 @@
   "budgetBytes": {
     "nsis": 30381314,
     "msi": 34963456,
-    "dmg": null,
-    "appimage": null,
-    "deb": null
+    "dmg": 40080072,
+    "appimage": 122748869,
+    "deb": 38411772
   },
-  "budgetNote": "Measured size plus 10% per installer (R9). Windows from Plan 6 Task 8's release build (NSIS 27,619,376 B, MSI 31,784,960 B). null: no ceiling yet (DMG, AppImage and deb wait for CI)."
+  "budgetNote": "Measured size plus 10% per installer (R9). Windows from Plan 6 Task 8's release build (NSIS 27,619,376 B, MSI 31,784,960 B). DMG 36,436,429 B, AppImage 111,589,880 B and deb 34,919,792 B from CI run 46078049599 (ci/plan6-release a54e17b)."
 }
