@@ -25,7 +25,7 @@
 
 - **Row 5a:** the user tested the native Explorer drag at 100% scaling. The zone searches, and a drop elsewhere imports. **PASS.** Scaling at 125–150% is **NOT CHECKED**.
 - The user approved the T4 design.
-- There is no Mac, Linux or clean Windows machine here. Those rows are **NOT CHECKED** unless the CI run gives evidence. The run is 46059699838; the earlier run 46057233814 was cancelled. *(Slot: the CI results go here when -02 forwards them.)*
+- There is no Mac, Linux or clean Windows machine here. Those rows are **NOT CHECKED** unless the CI run gives evidence. The run is 46059699838; the earlier run 46057233814 was cancelled. **CI (from -02, 2026-11-28):** run 46078049599 built green on all three platforms. The installers are in `D:\Design Second Brainuilds\plan6-ci-46078049599\`. That proves the macOS and Linux builds and bundles. It doesn't change the runtime rows: they stay NOT CHECKED until someone installs and runs the app on those systems.
 
 ## Findings
 
