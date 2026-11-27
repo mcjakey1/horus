@@ -179,7 +179,8 @@ jobs:
           path: out/
           if-no-files-found: error
 
-  # 5. Tags only: one draft prerelease, "(unsigned beta)", with every artefact and SHA256SUMS.
+  # 5. Tags only: one draft prerelease, "Horus <label> (unsigned)", with every artefact and
+  # SHA256SUMS. The label comes from the tag (v1.0.0-beta.1 is "1.0 beta"), the same as About's.
   # A tag push only: a manual run started on a v* tag never makes a release.
   release:
     needs: build
@@ -192,6 +193,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+
+      # For release-check --label, the title's label (plain Node, no npm dependency).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - uses: actions/download-artifact@v4
         with:
@@ -213,8 +219,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REF_NAME: ${{ github.ref_name }} # never interpolated into the script itself
         run: |
+          label="$(node app/scripts/release-check.mjs --label "$REF_NAME")"
           gh release create "$REF_NAME" dist/* \
             --draft --prerelease \
-            --title "Horus $REF_NAME (unsigned beta)" \
+            --title "Horus $label (unsigned)" \
             --notes-file docs/release/INSTALL-UNSIGNED.md \
             --verify-tag

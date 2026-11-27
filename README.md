@@ -280,8 +280,8 @@ cargo test
    ```
 
 4. Find the installers in `app/src-tauri/target/release/bundle/`:
-   - `msi/Horus_0.1.0_x64_en-US.msi`
-   - `nsis/Horus_0.1.0_x64-setup.exe`
+   - `msi/Horus_1.0.0_x64_en-US.msi`
+   - `nsis/Horus_1.0.0_x64-setup.exe`
 
 The installers are not signed. Windows SmartScreen can show "Windows protected your PC". To continue, select **More info**, then **Run anyway**.
 

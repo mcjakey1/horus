@@ -133,11 +133,31 @@ export function checkCargoMeta(cargoToml) {
   return out;
 }
 
-export function checkVersions(pkg, cargoToml, conf) {
+/** One version in the three manifests; on a tag (v1.0.0-beta.1), the tag's base version
+ * (1.0.0) must be it. The app version stays plain numbers: MSI refuses a prerelease. */
+export function checkVersions(pkg, cargoToml, conf, tag = null) {
   const v = { "package.json": pkg?.version, "Cargo.toml": tomlString(cargoPackage(cargoToml).version), "tauri.conf.json": conf?.version };
-  return new Set(Object.values(v)).size === 1 && v["package.json"]
-    ? []
-    : [`versions differ: ${Object.entries(v).map(([k, x]) => `${k} ${x}`).join(", ")}`];
+  if (new Set(Object.values(v)).size !== 1 || !v["package.json"]) return [`versions differ: ${Object.entries(v).map(([k, x]) => `${k} ${x}`).join(", ")}`];
+  if (tag !== null && /^v(\d+\.\d+\.\d+)/.exec(tag)?.[1] !== v["package.json"]) return [`tag ${tag} does not match version ${v["package.json"]}`];
+  return [];
+}
+
+/** The release's display label from its tag: v1.0.0-beta.1 is "1.0 beta", v1.2.3 is "1.2.3"; null
+ * for a ref that is not a version tag. About's RELEASE_LABEL and the draft release title use it. */
+export function releaseLabel(tag) {
+  const m = /^v(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z]+))?/.exec(tag ?? "");
+  if (!m) return null;
+  const base = m[3] === "0" ? `${m[1]}.${m[2]}` : `${m[1]}.${m[2]}.${m[3]}`;
+  return m[4] ? `${base} ${m[4].toLowerCase()}` : base;
+}
+
+/** On a tag, About shows the tag's label (the user's ruling: "Version 1.0 beta"). */
+export function checkReleaseLabel(aboutTs, tag) {
+  if (tag === null) return [];
+  const about = /export const RELEASE_LABEL = "([^"]*)"/.exec(aboutTs)?.[1];
+  if (about === undefined) return ["about.ts: no RELEASE_LABEL"];
+  const want = releaseLabel(tag);
+  return about === want ? [] : [`about.ts: RELEASE_LABEL "${about}" is not tag ${tag}'s label "${want}"`];
 }
 
 /** Each `@font-face` family in fonts.css needs OFL-<Family>.txt (spaces removed) with the
@@ -360,6 +380,7 @@ function bundleFiles(bundleDir) {
 }
 
 export function run(appDir, final, bundles = false) {
+  const tag = process.env.GITHUB_REF_TYPE === "tag" ? process.env.GITHUB_REF_NAME : null;
   const app = fileURLToPath(appDir);
   const at = (...p) => join(app, ...p);
   const json = (p) => JSON.parse(readFileSync(at(p), "utf8"));
@@ -379,7 +400,8 @@ export function run(appDir, final, bundles = false) {
     ...checkCapabilitySources(conf, capNames),
     ...checkBundle(conf, { tauriDir: at("src-tauri"), bundles }),
     ...checkCargoMeta(cargoToml),
-    ...checkVersions(json("package.json"), cargoToml, conf),
+    ...checkVersions(json("package.json"), cargoToml, conf, tag),
+    ...checkReleaseLabel(readFileSync(at("src/about.ts"), "utf8"), tag),
     ...checkFonts(at("src/fonts")),
     ...checkNoThirdParty([...dist.map((f) => `dist/${f.path}`), ...resources.flatMap((f) => [f.source, f.path])]),
     ...checkNoForeignMarks([...dist.map((f) => ({ ...f, path: `dist/${f.path}` })), ...resources]),
@@ -406,7 +428,15 @@ export function run(appDir, final, bundles = false) {
 }
 
 // ponytail: matched by file name, since D: here is a subst drive and the two paths differ.
-if (process.argv[1]?.endsWith("release-check.mjs")) {
+if (process.argv[1]?.endsWith("release-check.mjs") && process.argv[2] === "--label") {
+  // The release job's title: `node app/scripts/release-check.mjs --label v1.0.0-beta.1` prints "1.0 beta".
+  const label = releaseLabel(process.argv[3]);
+  if (!label) {
+    console.error(`release-check: ${process.argv[3]} is not a version tag`);
+    process.exit(1);
+  }
+  console.log(label);
+} else if (process.argv[1]?.endsWith("release-check.mjs")) {
   const { problems, warnings } = run(new URL("../", import.meta.url), process.argv.includes("--final"), process.argv.includes("--bundles"));
   for (const w of warnings) console.warn(`warning: ${w}`);
   for (const p of problems) console.error(`problem: ${p}`);

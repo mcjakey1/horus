@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import manifest from "../src-tauri/resources/demo/manifest.json";
-import { aboutHTML, type AboutInfo, demoCredits, FONTS, mountAbout, PRIVACY } from "./about";
+import { aboutHTML, type AboutInfo, demoCredits, FONTS, mountAbout, PRIVACY, RELEASE_LABEL } from "./about";
 
 const text = (h: string) => {
   const d = document.createElement("div");
@@ -60,7 +60,11 @@ describe("About (Plan 6 Task 4)", () => {
     const html = aboutHTML(info({ version: "1.2.3" }));
     expect(text(html)).toContain(PRIVACY);
     expect(PRIVACY).toContain("huggingface.co");
-    expect(text(html)).toContain("Version 1.2.3");
+    expect(text(html)).toContain(`Version ${RELEASE_LABEL}`); // the user's ruling: "Version 1.0 beta"
+    expect(RELEASE_LABEL).toBe("1.0 beta");
+    const d = document.createElement("div");
+    d.innerHTML = html;
+    expect(d.querySelector(".ab-version")!.getAttribute("title")).toBe("1.2.3"); // the exact build, for a bug report
     expect(html).toContain("data-notices");
   });
 
