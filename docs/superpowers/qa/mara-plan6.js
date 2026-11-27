@@ -164,7 +164,7 @@ async function phaseMain() {
   await block("details", async () => {
     const id = await searchGo("Divan Japonais");
     const t0 = await refTitle();
-    await P.click("#lab .details-open"); await P.waitForSelector(".details[role=dialog]");
+    await P.click(".lab-actions .details-open"); await P.waitForSelector(".details[role=dialog]");
     const f = await activeDesc();
     const out = [];
     for (let i = 0; i < 8; i++) { await P.keyboard.press("Tab"); if (!(await P.evaluate(() => !!document.activeElement?.closest(".details")))) out.push(await activeDesc()); }
@@ -175,7 +175,7 @@ async function phaseMain() {
     ok("3c Enter saves: title and year change on screen and in library.json", !(await has(".details")) && /Mara’s note «QA»/.test(await refTitle()) && libRef?.year === "c. 1892–93", `title "${await refTitle()}"; json ${JSON.stringify({ t: libRef?.title, y: libRef?.year })}; focus ${await activeDesc()}`);
     await blur(); await P.keyboard.press("Control+z"); await sleep(1000);
     ok("3c one Ctrl+Z restores both fields", (await refTitle()) === t0 && !((readJson(path.join(LIB, "library.json"))?.references || []).find((r) => r.id === id)?.year === "c. 1892–93"), `"${await refTitle()}"`);
-    await P.click("#lab .details-open"); await P.waitForSelector(".details[role=dialog]");
+    await P.click(".lab-actions .details-open"); await P.waitForSelector(".details[role=dialog]");
     await P.fill("#dt-title", "   "); await P.click(".details [data-save]"); await sleep(600);
     const err = await P.evaluate(() => [...document.querySelectorAll(".details [role=alert], .details .dt-err, .details [aria-live]")].map((e) => e.hidden ? "" : e.textContent.trim()).filter(Boolean).join(" | "));
     ok("3c an empty title is refused with artist copy; the dialog stays", (await has(".details")) && /title/i.test(err), `"${err}"`);
@@ -307,7 +307,7 @@ async function shotSet() {
     ["boards", async () => { await tab("boards"); }],
     ["lightbox", async () => { await searchGo("Divan Japonais"); await blur(); await P.keyboard.press("l"); await P.waitForSelector(".lightbox .lb-stage", { timeout: 5000 }); await sleep(1500); }],
     ["compare", async () => { await searchGo("Divan Japonais"); await jsClick("#tab-ranked"); await sleep(300); const b = await P.evaluate(() => document.querySelector("#pane-ranked .row:not(.linked)")?.dataset.go); await P.click(`#pane-ranked [data-go="${b}"]`, { modifiers: ["Shift"] }); await P.waitForSelector(".compare .cmp-mid", { timeout: 5000 }); await sleep(1200); }],
-    ["details", async () => { await searchGo("Divan Japonais"); await P.click("#lab .details-open"); await P.waitForSelector(".details[role=dialog]"); }],
+    ["details", async () => { await searchGo("Divan Japonais"); await P.click(".lab-actions .details-open"); await P.waitForSelector(".details[role=dialog]"); }],
     ["settings", async () => { await P.click("#settings"); await P.waitForSelector('.settings [role="switch"]'); await sleep(500); }],
     ["about", async () => { await menu("about"); await P.waitForSelector(".ab-sheet"); await sleep(400); }],
     ["intro", async () => { await menu("play-intro"); await P.waitForSelector(".intro"); await sleep(2500); }],
