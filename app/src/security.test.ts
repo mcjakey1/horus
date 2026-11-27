@@ -324,7 +324,8 @@ describe("untrusted text renders as text (Plan 6 Task 3)", () => {
       demoCredits: demoCredits([{ title: TITLE, credit: CREDIT + NOTE, rights: WHY }]),
     }, { openNotices: async () => {} });
     const d = document.querySelector<HTMLElement>(".about")!;
-    readsAsText(d, [TITLE, CREDIT + NOTE, WHY]);
+    readsAsText(d, [CREDIT + NOTE, WHY]);
+    expect(d.querySelector(".ab-version")!.getAttribute("title")).toBe(TITLE); // the exact build, as an attribute
     noMarkup();
     expect(unnamed(d)).toEqual([]);
     about.close();

@@ -16,6 +16,8 @@ import {
   checkNoThirdParty,
   checkNotices,
   checkVersions,
+  checkReleaseLabel,
+  releaseLabel,
   appSources,
   resourceFiles,
   walk,
@@ -109,6 +111,31 @@ describe("checkVersions", () => {
   it("needs one version in package.json, Cargo.toml and tauri.conf.json", () => {
     expect(checkVersions({ version: "0.1.0" }, cargo, conf())).toEqual([]);
     expect(checkVersions({ version: "1.0.0" }, cargo, conf())).not.toEqual([]);
+  });
+
+  it("on a tag, compares the tag's base version, so a -beta tag fits the plain version (MSI)", () => {
+    expect(checkVersions({ version: "0.1.0" }, cargo, conf(), "v0.1.0-beta.1")).toEqual([]);
+    expect(checkVersions({ version: "0.1.0" }, cargo, conf(), "v0.1.0")).toEqual([]);
+    expect(checkVersions({ version: "0.1.0" }, cargo, conf(), "v0.2.0-beta.1").join()).toMatch(/tag v0\.2\.0-beta\.1/);
+    expect(checkVersions({ version: "0.1.0" }, cargo, conf(), "0.1.0").join()).toMatch(/tag/); // tags start with v
+  });
+});
+
+describe("releaseLabel and checkReleaseLabel", () => {
+  it("reads the label from the tag: the patch .0 dropped, the prerelease word kept", () => {
+    expect(releaseLabel("v1.0.0-beta.1")).toBe("1.0 beta");
+    expect(releaseLabel("v1.0.0-beta")).toBe("1.0 beta");
+    expect(releaseLabel("v1.0.0")).toBe("1.0");
+    expect(releaseLabel("v1.2.3-rc.2")).toBe("1.2.3 rc");
+    expect(releaseLabel("main")).toBeNull();
+  });
+
+  it("on a tag, About's RELEASE_LABEL must be the tag's label", () => {
+    const about = 'export const RELEASE_LABEL = "1.0 beta";';
+    expect(checkReleaseLabel(about, "v1.0.0-beta.1")).toEqual([]);
+    expect(checkReleaseLabel(about, null)).toEqual([]); // no tag: nothing to compare
+    expect(checkReleaseLabel(about, "v1.0.0").join()).toMatch(/RELEASE_LABEL "1\.0 beta".*"1\.0"/);
+    expect(checkReleaseLabel("", "v1.0.0-beta.1").join()).toMatch(/RELEASE_LABEL/);
   });
 });
 

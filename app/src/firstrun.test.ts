@@ -539,7 +539,8 @@ describe("the Help menu (Plan 6 Task 4)", () => {
     menu("about");
     await vi.waitFor(() => expect(document.querySelector(".about")).not.toBeNull());
     expect(document.querySelector(".settings:not(.about)")).toBeNull();
-    expect(document.querySelector(".about")!.textContent).toContain("Version 1.0.0");
+    expect(document.querySelector(".about")!.textContent).toContain("Version 1.0 beta");
+    expect(document.querySelector(".about .ab-version")!.getAttribute("title")).toBe("1.0.0");
     view.destroy();
     expect(document.querySelector(".about")).toBeNull();
   });

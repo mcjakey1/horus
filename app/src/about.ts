@@ -18,6 +18,10 @@ export const PRIVACY =
 
 /** The user's licence ruling (2026-11-28). The source location must be public, or the source
  * must ship with the release, before 1.0 (gate G10). */
+/** The release's display label (the user's ruling, 2026-11-28). The app version stays 1.0.0 (MSI
+ * takes numbers only); release-check holds this equal to the tag's label on a tag. */
+export const RELEASE_LABEL = "1.0 beta";
+
 export const LICENCE = "Horus is free software under the GNU AGPL v3.";
 // ponytail: shown as text with no scheme, as PRIVACY names huggingface.co: R13 keeps remote URLs out of src.
 export const SOURCE_URL = "github.com/mcjakey1/horus";
@@ -51,7 +55,7 @@ export function aboutHTML(info: AboutInfo): string {
       </button>
     </div>
     <div class="st-section ab-body">
-      <p class="ab-version">Version ${esc(info.version)}</p>
+      <p class="ab-version" title="${esc(info.version)}">Version ${esc(RELEASE_LABEL)}</p>
       <p>${esc(PRIVACY)}</p>
       <p>${esc(LICENCE)} Source code: ${esc(SOURCE_URL)}</p>
       <h2 class="ab-h">Fonts</h2>
