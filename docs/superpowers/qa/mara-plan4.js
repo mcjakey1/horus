@@ -189,7 +189,7 @@ async function main() {
       await page.click("#tab-ranked"); await sleep(400);
       const nonMemberRow = await page.evaluate((m) => [...document.querySelectorAll("#pane-ranked .row:not(.linked)")].map((r) => r.dataset.go).find((x) => !m.includes(x)), members);
       N1 = nonMemberRow;
-      const [hx, hy] = await center(page, "#lab .link-handle");
+      const [hx, hy] = await center(page, ".lab-actions .link-handle");
       const [tx, ty] = await center(page, `#pane-ranked .row[data-go="${N1}"]`);
       await page.mouse.move(hx, hy); await page.mouse.down();
       await page.mouse.move((hx + tx) / 2, (hy + ty) / 2, { steps: 6 });
