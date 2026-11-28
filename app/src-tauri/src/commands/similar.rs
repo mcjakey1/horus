@@ -1243,7 +1243,13 @@ mod tests {
         let r = rig_with(Duration::ZERO, || true, false);
         similar_enable(r.h()).unwrap();
         let s = r.wait("error", |s| s.phase == Phase::Error);
-        assert_eq!(s.error.as_deref(), Some(copy::CANT_START));
+        // The rig's loader fails at the Lib stage (G9: Windows names Microsoft's runtime).
+        let want = if cfg!(windows) {
+            copy::NO_VCREDIST
+        } else {
+            copy::CANT_START
+        };
+        assert_eq!(s.error.as_deref(), Some(want));
         assert_eq!(r.e.settings().find_similar, FindSimilar::Off);
         assert_eq!(
             similar_by_text(r.h(), "x".into()),

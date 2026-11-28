@@ -59,6 +59,8 @@ This warning becomes less frequent when more people download the same file.
 
 For a managed computer, use `Horus_1.0.0_x64_en-US.msi`.
 
+Find similar needs the Microsoft Visual C++ Redistributable (x64). Most PCs already have it. If Find similar asks for it, install it from Microsoft: aka.ms/vs/17/release/vc_redist.x64.exe
+
 ## 3. macOS
 
 Horus for macOS is for Apple Silicon (M1 and later) only. Use `Horus_1.0.0_aarch64.dmg`. There is no version for Intel Macs.

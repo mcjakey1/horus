@@ -2,11 +2,11 @@
 // Plan 6 Task 1: the release check. No dependencies. Each check returns a list of problems
 // ([] means pass). CLI: `node scripts/release-check.mjs [--final] [--bundles]` prints them and exits 1
 // if any; open release gates are warnings until `--final`; `--bundles` (after the build) adds
-// ONNX Runtime, the VC++ DLLs and the installer budgets.
+// ONNX Runtime and the installer budgets.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BINARIES, VC_DLLS } from "./fetch-ort.mjs";
+import { BINARIES } from "./fetch-ort.mjs";
 
 /** The one allowed policy (C5), compared token for token. No 'unsafe-eval', no 'unsafe-inline'.
  * worker-src: the Galaxy's same-origin module worker, no blob: (R1). connect-src: no asset:,
@@ -309,16 +309,13 @@ export function checkGlyphs(taxonomy, domainIcons, set, final) {
 
 const TARGETS = ["nsis", "msi", "dmg", "app", "appimage", "deb"];
 
-/** The major file version in a PE's VS_FIXEDFILEINFO (its 0xFEEF04BD signature, then
- * dwFileVersionMS 8 bytes on), or null when there is none. */
-export function peMajorVersion(bytes) {
-  const at = bytes.indexOf(Buffer.from([0xbd, 0x04, 0xef, 0xfe]));
-  return at < 0 || at + 12 > bytes.length ? null : bytes.readUInt32LE(at + 8) >>> 16;
-}
+/** The G9 ruling (2026-11-28): Horus ships no Microsoft runtime file; the artist installs
+ * Microsoft's Visual C++ Redistributable, and Find similar says so if it is missing. */
+const MS_RUNTIME = /(^|[\\/])(msvcp|vcruntime|vccorlib|concrt)\d[^\\/]*\.dll$/i;
 
 /** The bundle config (Task 5): the targets, every resource resolving (R2), no third-party
- * material, the icons. With `bundles` (after the build), also ONNX Runtime at its pinned size
- * (R8) and, on Windows, the four VC++ DLLs at version 14 or later (B4). */
+ * material, no Microsoft runtime DLL (G9), the icons. With `bundles` (after the build), also ONNX
+ * Runtime at its pinned size (R8). */
 export function checkBundle(conf, { tauriDir, platform = process.platform, arch = process.arch, pins = BINARIES, bundles = false }) {
   const dir = tauriDir instanceof URL ? fileURLToPath(tauriDir) : tauriDir;
   const b = conf?.bundle ?? {};
@@ -328,6 +325,8 @@ export function checkBundle(conf, { tauriDir, platform = process.platform, arch 
   const files = resourceFiles(dir, b.resources);
   out.push(...files.empty.map((from) => `bundle.resources: "${from}" matches no file (name files or use a "dir/*" glob)`));
   out.push(...checkNoThirdParty(Object.entries(b.resources ?? {}).flat().filter((x) => typeof x === "string")));
+  const named = Object.entries(b.resources ?? {}).flat().filter((x) => typeof x === "string");
+  for (const n of new Set([...named, ...files.map((f) => f.source)].filter((n) => MS_RUNTIME.test(n)))) out.push(`bundle.resources: ${n} is a Microsoft runtime file; Horus ships none (G9)`);
   if (!bundles) return out;
   const pin = pins[`${platform}-${arch}`];
   if (!pin) out.push(`no pinned ONNX Runtime build for ${platform}-${arch}`);
@@ -336,17 +335,6 @@ export function checkBundle(conf, { tauriDir, platform = process.platform, arch 
     const file = join(dir, "ort", name);
     if (!existsSync(file)) out.push(`ort/${name} is missing: run npm run fetch:ort (R8)`);
     else if (statSync(file).size !== pin.size) out.push(`ort/${name} has size ${statSync(file).size}, pinned ${pin.size} (R8)`);
-  }
-  if (platform === "win32") {
-    for (const dll of VC_DLLS) {
-      const file = join(dir, "ort", dll);
-      if (!existsSync(file)) {
-        out.push(`ort/${dll} is missing: run npm run fetch:ort (B4)`);
-        continue;
-      }
-      const v = peMajorVersion(readFileSync(file));
-      if (v === null || v < 14) out.push(`ort/${dll} is version ${v}, under 14 (B4)`);
-    }
   }
   return out;
 }

@@ -88,9 +88,8 @@ jobs:
       # 2. Dependencies, ONNX Runtime (R8), tests, the frontend build.
       - run: npm ci
 
-      # On Windows this also copies the four VC++ runtime DLLs (B4) from the runner's Visual Studio
-      # through vswhere into src-tauri/ort/; release-check --bundles checks each is version 14+.
-      - name: Fetch ONNX Runtime (R8) and the VC++ runtime (B4)
+      # No Microsoft runtime DLL ships (the G9 ruling); release-check refuses one in the bundle.
+      - name: Fetch ONNX Runtime (R8)
         run: npm run fetch:ort
 
       - name: cargo test
@@ -129,7 +128,7 @@ jobs:
           args: ${{ matrix.args }}
 
       # checkBundle (Task 5) runs again with --bundles now that the installers exist: ONNX Runtime
-      # at its pinned size (R8), the VC++ DLLs (B4) and each installer against its budget (R9).
+      # at its pinned size (R8) and each installer against its budget (R9).
       - name: release-check, with the bundles
         run: npm run release-check -- --bundles ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && '--final' || '' }}
 

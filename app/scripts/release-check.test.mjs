@@ -290,7 +290,7 @@ describe("checkNotices", () => {
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkBudgets, checkBundle, checkGlyphs, installers, peMajorVersion } from "./release-check.mjs";
+import { checkBudgets, checkBundle, checkGlyphs, installers } from "./release-check.mjs";
 
 describe("checkGlyphs", () => {
   const tax = { operations: [{ icon: "a" }], domains: [{ icon: "b" }], techniques: [{ icon: "c" }, { icon: "" }] };
@@ -314,7 +314,7 @@ describe("checkGlyphs", () => {
 
 describe("checkBundle", () => {
   /** A fresh src-tauri-like tree; returns its path. */
-  function tree({ icons = ["icons/a.png"], ort = { "onnxruntime.dll": 10 }, vc = 14 } = {}) {
+  function tree({ icons = ["icons/a.png"], ort = { "onnxruntime.dll": 10 } } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "horus-bundle-"));
     for (const p of icons) {
       mkdirSync(join(dir, p, ".."), { recursive: true });
@@ -323,18 +323,10 @@ describe("checkBundle", () => {
     mkdirSync(join(dir, "ort"));
     writeFileSync(join(dir, "ort/.gitkeep"), "");
     for (const [n, size] of Object.entries(ort)) writeFileSync(join(dir, "ort", n), Buffer.alloc(size));
-    if (vc !== null) for (const d of ["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"]) writeFileSync(join(dir, "ort", d), pe(vc));
     mkdirSync(join(dir, "resources"));
     writeFileSync(join(dir, "resources/taxonomy.json"), "{}");
     return dir;
   }
-  /** Bytes holding a VS_FIXEDFILEINFO with file version `major`.0. */
-  const pe = (major) => {
-    const b = Buffer.alloc(64);
-    b.writeUInt32LE(0xfeef04bd, 16);
-    b.writeUInt32LE(major << 16, 24);
-    return b;
-  };
   const conf = (over = {}) => ({
     bundle: {
       targets: ["nsis", "msi", "dmg", "app", "appimage", "deb"],
@@ -356,18 +348,20 @@ describe("checkBundle", () => {
     expect(checkBundle(conf({ resources: { "reference/frame-036s.jpg": "x.jpg" } }), opts(dir)).join()).toMatch(/reference\//);
     expect(checkBundle(conf({ targets: "all" }), opts(dir)).join()).toMatch(/targets/);
   });
-  it("with bundles: fails an ort/ with only .gitkeep, a wrong-size ORT, and a missing or pre-14 VC++ DLL (R8, B4)", () => {
+  it("with bundles: fails an ort/ with only .gitkeep and a wrong-size ORT (R8)", () => {
     expect(checkBundle(conf(), opts(tree({ ort: {} }))).join()).toMatch(/onnxruntime\.dll is missing/);
     expect(checkBundle(conf(), opts(tree({ ort: { "onnxruntime.dll": 9 } }))).join()).toMatch(/size/);
-    expect(checkBundle(conf(), opts(tree({ vc: null }))).join()).toMatch(/msvcp140\.dll is missing/);
-    expect(checkBundle(conf(), opts(tree({ vc: 12 }))).join()).toMatch(/version 12/);
   });
-  it("before the build, ORT and the VC++ DLLs are not checked", () => {
-    expect(checkBundle(conf(), opts(tree({ ort: {}, vc: null }), false))).toEqual([]);
+  it("before the build, ORT is not checked", () => {
+    expect(checkBundle(conf(), opts(tree({ ort: {} }), false))).toEqual([]);
   });
-  it("reads a PE file version", () => {
-    expect(peMajorVersion(pe(14))).toBe(14);
-    expect(peMajorVersion(Buffer.alloc(8))).toBeNull();
+  it("refuses a bundled Microsoft runtime DLL (the G9 ruling: Horus ships no Microsoft files)", () => {
+    const dir = tree({ ort: { "onnxruntime.dll": 10, "vcruntime140.dll": 1 } });
+    for (const name of ["msvcp140.dll", "vcruntime140_1.dll"]) {
+      const out = checkBundle(conf({ resources: { "ort/onnxruntime.dll": "ort/onnxruntime.dll", [`ort/${name}`]: name } }), opts(dir, false)).join();
+      expect(out).toMatch(new RegExp(`${name.replace(".", "\\.")}.*G9`));
+    }
+    expect(checkBundle(conf({ resources: { "ort/*": "ort/" } }), opts(dir, false)).join()).toMatch(/vcruntime140\.dll.*G9/); // through a glob too
   });
   it("passes the real configuration before the build", () => {
     const real = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));

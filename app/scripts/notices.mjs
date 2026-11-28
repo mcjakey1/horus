@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Plan 6 Task 5: assembles app/THIRD_PARTY_NOTICES.md from three parts, in this order:
-// notices/manual.md (hand-written: SigLIP, ONNX Runtime, the VC++ runtime, tokenizers), then
+// notices/manual.md (hand-written: SigLIP, ONNX Runtime, tokenizers), then
 // `cargo about generate about.hbs`, then `license-checker-rseidelsohn --production --plainVertical`.
 // The two tools run in CI only (Task 6) and pass their output here as files:
 //   node scripts/notices.mjs [--cargo <file>] [--npm <file>]
