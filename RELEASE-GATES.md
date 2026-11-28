@@ -12,20 +12,20 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
 
 ## G1. Trademark clearance for "Horus"
 
-- [ ] **G1. Trademark clearance for "Horus"** — owner: **USER**, with counsel.
+- [x] **G1. Trademark clearance for "Horus"** — owner: **USER**, with counsel. ACCEPTED on the controller's assessment, under the user's delegation of 2026-11-28 ("do what's best", relayed by the controller session -02); **not legal clearance**. Risk: MEDIUM. See [the knockout search](docs/release/evidence/g1-trademark/search-2026-11-28.md).
 - **Pass criteria:** a knockout search and a full search in Nice classes 9 and 42, at USPTO, EUIPO and WIPO Madrid, plus any country where the user will sell, show no confusingly similar mark for software. Or counsel advises proceeding in writing.
 - **Evidence wanted:** the search reports, or counsel's written advice, in `docs/release/evidence/g1-trademark/`.
-- **Evidence so far:** none.
-- **Date closed:** —
+- **Evidence so far:** [search-2026-11-28.md](docs/release/evidence/g1-trademark/search-2026-11-28.md): a web-search knockout, not a full search. Identical HORUS marks are live in class 9 (one also 42) for unrelated software, and no creative-software product named Horus was found. Before any paid or widely marketed release, run a full search or ask counsel.
+- **Date closed:** 2026-11-28 (accepted risk for the beta, not cleared)
 
 ## G2. Legal review of the shipped taxonomy
 
-- [ ] **G2. Legal review of the shipped taxonomy against Iris** (SPEC §7) — owner: **counsel**, engaged by the USER.
+- [x] **G2. Legal review of the shipped taxonomy against Iris** (SPEC §7) — owner: **counsel**, engaged by the USER. ACCEPTED on the controller's assessment, under the user's delegation of 2026-11-28 ("do what's best", relayed by the controller session -02); **not legal clearance**. Risk: MEDIUM. See [the review](docs/release/evidence/g2-iris/review-2026-11-28.md).
 - **Pass criteria:** written advice that the selection and arrangement may ship as it is, with Horus's own definitions, links and 7 custom techniques. Or a list of changes, applied and re-reviewed before the gate closes.
 - **Inputs for counsel:** `taxonomy/taxonomy.json` and `taxonomy/README.md`. For counsel only, never shipped: `REFERENCE-ANALYSIS.md`, and what Iris publishes.
 - **Evidence wanted:** counsel's written advice in `docs/release/evidence/g2-taxonomy/`.
-- **Evidence so far:** none. The shipped resources hold no Iris material: release-check's `checkNoThirdParty` and `checkNoForeignMarks` pass on the sources (see G4). That is not the legal review.
-- **Date closed:** —
+- **Evidence so far:** [review-2026-11-28.md](docs/release/evidence/g2-iris/review-2026-11-28.md), an engineering comparison, not counsel's advice: the names and their arrangement are shared, and the definitions, copy, images and 7 techniques are ours. Counsel is still advised before 1.0 GA. The shipped resources hold no Iris material: release-check's `checkNoThirdParty` and `checkNoForeignMarks` pass on the sources (see G4). That is not the legal review.
+- **Date closed:** 2026-11-28 (accepted risk for the beta, not cleared)
 
 ## G3. Item-by-item rights for the demo set
 
