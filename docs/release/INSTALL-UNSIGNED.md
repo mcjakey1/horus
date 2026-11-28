@@ -2,7 +2,11 @@
 
 # Installing the Horus unsigned beta
 
-This version of Horus is not code-signed yet. Code signing tells the operating system who made an app. Without it, Windows and macOS show a warning the first time you open Horus. This page tells you how to open Horus safely.
+This version of Horus is not code-signed yet. Code signing tells the operating system who made an app. Without it, Windows and macOS show a warning the first time you open Horus.
+
+> **"Windows protected your PC", "unrecognised app", or "Apple could not verify…" — this warning is expected, and Horus is safe to open.** The warning does not mean that anything harmful was found. It only means that Horus does not have a paid signing certificate yet. Horus is free, open-source software (GNU AGPL v3): you can read all of its code at github.com/mcjakey1/horus, and every installer on this page is built from that code by GitHub's public build service. Step 1 below shows you how to check that your download is the exact file we published. When the check matches, you can open Horus without worry.
+
+This page tells you how to open Horus.
 
 Before you install, make sure that your download is the file we published. Use the `SHA256SUMS` file on the release page (step 1).
 
