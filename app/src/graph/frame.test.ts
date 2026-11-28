@@ -7,7 +7,10 @@ import {
   buildGrids,
   classifyDrag,
   clipLabel,
-  labelShown,
+  labelsShown,
+  barBoxes,
+  barsOf,
+  LABEL_PX,
   mountCanvasOrFallback,
   nodeRect,
   planFrame,
@@ -102,10 +105,38 @@ describe("planFrame", () => {
     expect(plan.lod.get("r")).toBe("dot");
   });
 
-  it("labels hide below 8 screen px and are cut at 24 characters (final review I1)", () => {
-    expect(labelShown(0.5)).toBe(false); // 6.5 px
-    expect(labelShown(1)).toBe(true);
-    expect(labelShown(8 / 13)).toBe(true);
+  it("labels hide by overlap, not by size: operations, then branches, then techniques (design review F5)", () => {
+    const box = (id: string, x: number, y: number, rank: number, w = 60) => ({ id, x, y, w, h: 16, rank });
+    const shown = labelsShown([
+      box("tech:a", 0, 0, 2), // overlaps the branch below: the branch wins
+      box("br:b", 10, 4, 1),
+      box("op:o", 200, 0, 0),
+      box("tech:c", 230, 10, 2), // overlaps the operation
+      box("tech:d", 400, 0, 2),
+      box("tech:e", 459, 0, 2), // touches d's right edge minus 1 px: overlaps, the earlier one stays
+      box("tech:f", 470, 0, 2), // clear of d once e is hidden, by 10 px (the gap is 8)
+      box("tech:g", 535, 0, 2), // 5 px from f: too close
+      box("tech:sel", 10, 0, -1), // the selected name: always shown, and it pushes others out
+    ]);
+    expect([...shown].sort()).toEqual(["op:o", "tech:d", "tech:f", "tech:sel"]);
+    expect(LABEL_PX).toBe(12);
+  });
+
+  it("a name on a Tree connector bar hides; the selected name still shows (quick look 2)", () => {
+    const j = (id: string, x: number, y: number) => [id, { id, kind: "label" as const, x, y, text: "", font: "mono" as const, color: "#000" }] as const;
+    const nodes = new Map<string, SceneNode>([j("j:dn:a", 0, 100), j("j:up:b", 200, 100), j("j:up:c", 0, 300)]);
+    const edges = [
+      { from: "j:dn:a", to: "j:up:b", width: 1, color: "#000" }, // a bar
+      { from: "j:dn:a", to: "j:up:c", width: 1, color: "#000" }, // a stem: vertical, not an obstacle
+    ];
+    const bars = barBoxes(barsOf(edges, nodes), { x: 0, y: 0, scale: 1 });
+    expect(bars).toEqual([{ id: "bar:j:dn:a>j:up:b", x: 100, y: 99, w: 200, h: 2, rank: 0 }]);
+    const name = (id: string, x: number, y: number, rank: number) => ({ id, x, y, w: 60, h: 19, rank });
+    const shown = labelsShown([name("br:on", 30, 90, 1), name("br:clear", 30, 120, 1), name("tech:sel", 170, 90, -1)], bars);
+    expect([...shown].sort()).toEqual(["br:clear", "tech:sel"]); // no bar id leaks into the set
+  });
+
+  it("labels are cut at 24 characters (final review I1)", () => {
     expect(clipLabel("Rim light")).toBe("Rim light");
     expect(clipLabel("x".repeat(24))).toBe("x".repeat(24));
     expect(clipLabel("Complementary pairing of warm and cool")).toBe("Complementary pairing of…");

@@ -26,6 +26,8 @@ function fakeApi(start: SimilarStatus = st()) {
     similarRemoveModel: vi.fn(async () => st()),
     similarPause: vi.fn(async (p: boolean) => st({ phase: p ? "paused" : "indexing", indexed: 3, total: 10 })),
     onSimilarStatus: vi.fn(async (cb: (s: SimilarStatus) => void) => ((listener = cb), unlisten)),
+    noticesPath: vi.fn(async () => "C:/Horus/THIRD_PARTY_NOTICES.md"),
+    openPath: vi.fn(async () => {}),
   } as unknown as Api & Record<string, ReturnType<typeof vi.fn>>;
 }
 
@@ -48,13 +50,30 @@ describe("Find similar section", () => {
     el = document.querySelector("section")!;
   });
 
+  it("a computer that can't run it shows one muted line, with no switch and no Try again (B1)", () => {
+    const api = fakeApi();
+    renderFindSimilar(el, st({ unsupported: "Find similar needs macOS 14 or later." }), api);
+    expect($(el, "[data-unsupported]").textContent).toBe("Find similar needs macOS 14 or later.");
+    expect(el.querySelector('[role="switch"]')).toBeNull();
+    expect(el.querySelector('[data-act="retry"]')).toBeNull();
+  });
+
+  it("about_the_model_opens_the_notices (P5-R13, Plan 6 Task 4)", async () => {
+    const api = fakeApi();
+    renderFindSimilar(el, st(), api);
+    $<HTMLButtonElement>(el, '[data-act="about-model"]').click();
+    await tick();
+    await tick();
+    expect(api.openPath).toHaveBeenCalledWith("C:/Horus/THIRD_PARTY_NOTICES.md");
+  });
+
   it("switch_calls_enable_disable", async () => {
     const api = fakeApi();
     renderFindSimilar(el, st(), api);
     const sw = () => $<HTMLButtonElement>(el, '[role="switch"]');
     expect(sw().getAttribute("aria-checked")).toBe("false");
     expect(el.textContent).toContain(
-      "It downloads a 150–350 MB image model and indexes your library in the background. Recommended for machines with 8 GB of RAM or more.",
+      "It downloads a 213 MB image model and indexes your library in the background. Recommended for machines with 8 GB of RAM or more.",
     );
     expect(el.textContent).not.toContain("Turn on Find similar?");
     const first = sw();

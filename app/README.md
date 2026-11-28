@@ -3,7 +3,7 @@
 Tauri v2 desktop app (Rust core, TypeScript UI).
 
 - `npm install`
-- `npm run fetch:ort` once (fetches and verifies ONNX Runtime for Find similar into `src-tauri/ort/`; re-running does nothing when the files are in place)
+- `npm run fetch:ort` once (fetches and verifies ONNX Runtime for Find similar into `src-tauri/ort/`; re-running does nothing when the files are in place). Run it before any `cargo build` or `cargo test`, in every new clone or worktree: tauri-build checks that the bundle's named resources exist (on Windows, `ort/onnxruntime.dll` and the four VC++ DLLs), and stops with "resource path … doesn't exist" until they do. CI runs it first.
 - `npm run tauri dev`
 - `npm test` (Vitest), `cargo test` in `src-tauri`
 
@@ -81,7 +81,7 @@ Run 2026-11-27 on the development machine (Windows 11, 16 GB RAM, AVX2), with a 
 ## Release build (Windows)
 
 - `npm run tauri build`
-- Installers: `src-tauri/target/release/bundle/msi/Horus_0.1.0_x64_en-US.msi` and `src-tauri/target/release/bundle/nsis/Horus_0.1.0_x64-setup.exe`
+- Installers: `src-tauri/target/release/bundle/msi/Horus_1.0.0_x64_en-US.msi` and `src-tauri/target/release/bundle/nsis/Horus_1.0.0_x64-setup.exe`
 - Run without installing: `src-tauri/target/release/horus.exe` (it finds `resources/` next to the exe)
 - macOS and Linux builds belong to Plan 6.
 

@@ -1,9 +1,13 @@
 [package]
 name = "horus"
-version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+version = "1.0.0"
+description = "A local reference workbench for artists"
+authors = ["Jake Manahan"]
+license = "AGPL-3.0-only"
 edition = "2024"
+# Never published to crates.io; cargo-about's `private.ignore` (about.toml) skips this crate,
+# so the app's own licence (AGPL-3.0-only, in LICENSE) is not listed as a third-party notice.
+publish = false
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -29,6 +33,7 @@ qcms = "0.3.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 unicode-normalization = "0.1"
 # Find similar download (Plan 5 T1): rustls on ring, no gzip, no tokio; no aws-lc-sys or cmake (R3).

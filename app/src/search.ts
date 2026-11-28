@@ -3,6 +3,7 @@
 // Plan 5 adds option B ("Looks similar") as its own group below, from the `similar` hook or a
 // dropped image.
 import type { Api, Hit } from "./api";
+import { applyCss } from "./css";
 import { esc } from "./esc";
 
 export type SearchHooks = {
@@ -60,9 +61,9 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   function row(h: Hit, k: number): string {
     if (h.kind === "technique") {
       const op = hooks.operationLabel(h.operationId);
-      return `<li role="option" id="opt-${k}" data-t="${esc(h.id)}" aria-selected="false"><span class="sw" style="background:${op.color}"></span><span><b class="serif">${esc(hooks.techniqueName(h.id))}</b><small>${esc(op.name)} · ${esc(op.plain)}</small></span><span class="n">${h.count}</span></li>`;
+      return `<li role="option" id="opt-${k}" data-t="${esc(h.id)}" aria-selected="false"><span class="sw" data-css="background:${op.color}"></span><span><b class="serif">${esc(hooks.techniqueName(h.id))}</b><small>${esc(op.name)} · ${esc(op.plain)}</small></span><span class="n">${h.count}</span></li>`;
     }
-    return `<li role="option" id="opt-${k}" data-r="${esc(h.id)}" aria-selected="false"><span class="sw" style="background:var(--ink-3)"></span><span><b class="serif">${esc(hooks.referenceTitle(h.id) ?? h.id)}</b><small>reference · matches your words</small></span><span></span></li>`;
+    return `<li role="option" id="opt-${k}" data-r="${esc(h.id)}" aria-selected="false"><span class="sw sw-ref"></span><span><b class="serif" title="${esc(hooks.referenceTitle(h.id) ?? h.id)}">${esc(hooks.referenceTitle(h.id) ?? h.id)}</b><small>reference · matches your words</small></span><span></span></li>`;
   }
 
   /** The "Looks similar" group: its own `role="group"`, after option A, no score (Global
@@ -76,7 +77,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     else {
       const ids = similar.ids.filter((id) => hooks.referenceTitle(id) !== undefined).slice(0, SIMILAR_ROWS);
       count = ids.length;
-      const rows = ids.map((id, k) => `<li role="option" id="opt-s${k}" class="sim-opt" data-r="${esc(id)}" aria-selected="false"><span class="sw sw-ref"></span><span><b class="serif">${esc(hooks.referenceTitle(id)!)}</b><small>reference · looks alike</small></span><span></span></li>`);
+      const rows = ids.map((id, k) => `<li role="option" id="opt-s${k}" class="sim-opt" data-r="${esc(id)}" aria-selected="false"><span class="sw sw-ref"></span><span><b class="serif" title="${esc(hooks.referenceTitle(id)!)}">${esc(hooks.referenceTitle(id)!)}</b><small>reference · looks alike</small></span><span></span></li>`);
       body = rows.join("") || `<li class="sim-note" role="presentation">Nothing in this library looks like that yet.</li>`;
     }
     announce(count === null ? "" : count === 1 ? "1 looks similar" : `${count} look similar`);
@@ -106,6 +107,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
         ? `<li class="empty" role="option" aria-disabled="true">No technique matches “${esc(q)}”. Try a plain word like “shadow” or “empty space”.</li>`
         : "";
     ul.innerHTML = a + group();
+    applyCss(ul);
     // Option B can land after an arrow key: keep that option selected, else the first.
     const opts = [...ul.querySelectorAll<HTMLElement>("li[id]")];
     const on = opts.find((li) => li.id === activeId) ?? opts[0];

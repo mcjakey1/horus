@@ -297,7 +297,10 @@ describe("inspector editing", () => {
     render({ kind: "branch", id: "br:group.feature" });
     const icons = [...el.querySelectorAll<HTMLButtonElement>(".insp-icon")];
     expect(icons).toHaveLength(8);
-    expect(icons[0].textContent).toBe("a short strip of three swatches, dark to light");
+    // The glyph, named by its description (Plan 6: the art replaces the text).
+    expect(icons[0].querySelector("svg")).not.toBeNull();
+    expect(icons[0].getAttribute("aria-label")).toBe("a short strip of three swatches, dark to light");
+    expect(icons[0].textContent).toBe("");
     expect(icons[0].getAttribute("aria-pressed")).toBe("true");
     icons[7].click();
     await flush();
@@ -599,6 +602,18 @@ describe("sayError: readable copy, never the raw text", () => {
     const t = sayError("still in use: group", mine);
     expect(t).toContain("Group");
     expect(t).not.toContain("still in use");
+  });
+
+  it("only an operation or domain move gets the O3 sentence; anything else in use says so plainly (D12 M2)", () => {
+    expect(sayError("still in use: social", mine)).toContain("couldn't move every tag off");
+    const t = sayError("still in use: chiaroscuro", mine);
+    expect(t).not.toContain("couldn't move every tag");
+    expect(t).toBe("Chiaroscuro is still in use. Move or remove its tags first.");
+  });
+
+  it("Rust's own artist copy passes through (D6)", () => {
+    const copy = "That tag is no longer on this reference. Nothing changed.";
+    expect(sayError(copy, mine)).toBe(copy);
   });
 
   it("anything else gets a generic line", () => {

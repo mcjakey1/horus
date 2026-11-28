@@ -2,7 +2,7 @@
 // fallback. Views and their tests import this; only scene.ts loads pixi.js.
 import type { Region } from "../api";
 import { viewRect, type Camera, type Rect } from "./camera";
-import { LABEL_CHARS, LABEL_FONT, LABEL_MIN_PX, NODE, TEX_CAP } from "./constants";
+import { LABEL_CHARS, NODE, TEX_CAP } from "./constants";
 import { lodFor, type Lod } from "./lod";
 import { SpatialGrid } from "./spatial";
 
@@ -10,12 +10,13 @@ export type SceneNode =
   | {
       id: string; kind: "ref"; x: number; y: number; size: number; url: string; aspect: number;
       dim?: boolean; // R9: out of scope (Plan 4 board scope): always "dot", never picked
+      faint?: boolean; // drawn at half alpha (the Galaxy's untagged references)
       outline?: { region: Region; color: string; state: "full" | "partial" | "region" };
     }
   | { id: string; kind: "label"; x: number; y: number; text: string; font: "serif" | "mono"; color: string }
   | {
       id: string; kind: "op" | "branch" | "tech"; x: number; y: number; size: number; color: string; label: string;
-      labelDy?: number; // world units added to the label's y (the Tree's 3-row stagger)
+      labelRow?: number; // the Tree's 3-row stagger: 0, 1 or 2 rows of LABEL_ROW_PX under the node
     };
 export type SceneEdge = { from: string; to: string; width: number; color: string; curve?: boolean };
 /** `visible` is in draw order (the order of `setNodes`), never `SpatialGrid.query` order. */
@@ -27,7 +28,8 @@ export interface Scene {
   setEdges(edges: SceneEdge[]): void; // the caller decides which edges are visible
   camera(): Camera;
   setCamera(c: Camera, animate?: boolean): void;
-  fitAll(): void;
+  /** `padPx`: screen px added around the bounds, for names wider than their nodes (the Tree, F8). */
+  fitAll(padPx?: number): void;
   on(ev: "hover" | "select" | "activate", fn: (id: string | null, mods: Mods) => void): void; // activate = double-click or Enter
   setDraggable(pred: (id: string) => boolean): void; // default: nothing is draggable
   onDrop(fn: (dragged: string, target: string | null) => void): void; // target = node under the pointer on release
@@ -55,8 +57,49 @@ function fallbackParagraph(): HTMLParagraphElement {
   return p;
 }
 
-/** A taxonomy node's label shows only while it is at least LABEL_MIN_PX tall on screen (final review I1). */
-export const labelShown = (scale: number) => LABEL_FONT * scale >= LABEL_MIN_PX;
+/** Taxonomy names are drawn this tall on screen at every zoom (design review F5). */
+export const LABEL_PX = 12;
+/** The least space between two names on one line (design review). */
+const LABEL_GAP_PX = 8;
+/** A label on screen: `x` is its centre, `y` its top (px); `rank` -1 selected or hovered (never
+ * hidden), 0 operation, 1 branch, 2 technique. */
+export type LabelBox = { id: string; x: number; y: number; w: number; h: number; rank: number };
+
+/** Design review F5: labels hide by overlap, not by size. Lower ranks claim their space first, then
+ * input order; a label that overlaps one already kept is hidden.
+ * ponytail: O(n²) over the labels on screen (a few hundred at most); a grid if that ever shows. */
+export function labelsShown(boxes: LabelBox[], obstacles: LabelBox[] = []): Set<string> {
+  const kept: LabelBox[] = [];
+  const shown = new Set<string>();
+  const order = boxes.map((b, i) => [b, i] as const).sort((p, q) => p[0].rank - q[0].rank || p[1] - q[1]);
+  let walls = false;
+  for (const [b] of order) {
+    // Obstacles (the Tree's bars) always hold, but only against ranked names: the selected and
+    // hovered ones (rank -1) show even on a bar, and never knock a bar out (quick look 2).
+    if (!walls && b.rank >= 0) (kept.push(...obstacles), (walls = true));
+    const hit = kept.some((k) => Math.abs(k.x - b.x) < (k.w + b.w) / 2 + LABEL_GAP_PX && b.y < k.y + k.h && k.y < b.y + b.h);
+    if (!hit) (kept.push(b), shown.add(b.id));
+  }
+  return shown;
+}
+
+/** The Tree's connector bars (a horizontal edge between two joints) as screen boxes for
+ * `labelsShown`: a name that would sit on a bar hides by rank, as on another name (quick look 2:
+ * at 760 the third domain row landed on the technique bar). Pass them as `labelsShown`'s obstacles. */
+export type Bar = { id: string; x0: number; x1: number; y: number };
+/** The bars among the edges: a horizontal edge between two text-less joints. Once per change. */
+export function barsOf(edges: SceneEdge[], nodes: Map<string, SceneNode>): Bar[] {
+  const out: Bar[] = [];
+  for (const e of edges) {
+    const a = nodes.get(e.from), b = nodes.get(e.to);
+    if (a?.kind !== "label" || b?.kind !== "label" || a.text || b.text || a.y !== b.y || a.x === b.x) continue;
+    out.push({ id: `bar:${e.from}>${e.to}`, x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y: a.y });
+  }
+  return out;
+}
+/** The bars on screen, per frame. */
+export const barBoxes = (bars: Bar[], cam: Camera): LabelBox[] =>
+  bars.map((b) => ({ id: b.id, x: ((b.x0 + b.x1) / 2 - cam.x) * cam.scale, y: (b.y - cam.y) * cam.scale - 1, w: (b.x1 - b.x0) * cam.scale, h: 2, rank: 0 }));
 
 /** A canvas label: at most LABEL_CHARS characters plus "…". The inspector and crumb show the full name. */
 export const clipLabel = (s: string) => (s.length > LABEL_CHARS ? `${s.slice(0, LABEL_CHARS)}…` : s);

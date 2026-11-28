@@ -12,7 +12,7 @@ import { mountLibraryMenu } from "./library-menu";
 import { mountReference } from "./reference/view";
 import { mountSaveDialog, wireSaveStatus } from "./save-dialog";
 import { storeSource } from "./data";
-import { createStore } from "./store";
+import { createStore, type Store } from "./store";
 import { mountViews } from "./views";
 import { mountTree } from "./views/tree";
 import { mountRadial } from "./views/radial";
@@ -22,18 +22,38 @@ import { mountScopeStatus } from "./boards/status";
 import { wireSimilar } from "./similar-ui";
 import { CATCH_ALL, FIND_SIMILAR_COPY, fmtBytes } from "./settings/find-similar";
 import { mountSettings } from "./settings/panel";
+import { playIntro, shouldPlayIntro } from "./intro/intro";
+import { demoCredits, FONTS, mountAbout } from "./about";
+import { showProgress } from "./importer";
+
+const reducedMotion = () =>
+  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export { FIND_SIMILAR_COPY };
+/** N1: first run's "Not now" could not be saved; Settings can set it again. */
+const SAVE_CHOICE_FAILED = "Horus couldn't save that choice. You can set Find similar in Settings.";
 
 /** `win` is the webview, for drag-and-drop; tests (jsdom has no Tauri window) leave it out. */
 export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   // A reload mid-queue leaves Rust's intake flag set, so every close would wait: clear it first,
   // before first run can wait on the artist. It also takes a close owed before the reload.
   void api.intakeBusy(false).catch(() => {});
+  // Plan 6 Task 2: subscribed before any open (its rebuild can end before the views exist);
+  // ids heard that early wait in `early` until the views are up.
+  let early: string[] | null = [];
+  let onRebuilt: (ids: string[]) => void = (ids) => void early?.push(...ids);
+  let destroyed = false;
+  let unThumbs: (() => void) | null = null;
+  void api.onThumbsRebuilt((ids) => onRebuilt(ids)).then((u) => (destroyed ? u() : (unThumbs = u)));
   const settings = await api.getSettings().catch(() => null);
   const dark = settings?.theme === "dark" ||
     (settings?.theme !== "light" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
+  // Plan 6 Task 4 (R12): once for everyone, before the last library opens and before first run.
+  if (shouldPlayIntro(settings)) {
+    await playIntro(root, { reducedMotion: reducedMotion() });
+    void api.setSettings({ introSeen: true }).catch(() => {});
+  }
   let lib: LibraryView | undefined;
   let error: string | undefined;
   if (settings?.lastLibrary) {
@@ -119,13 +139,81 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     openSettings: () => settingsPanel.open("find-similar"),
   });
   if (lastShown) similar.show(lastShown);
+  // Plan 6 Task 4: the Help menu. An open Settings closes first: its capture-phase key listener
+  // would eat the intro's skip key and About's Esc.
+  let about: { close(): void } | null = null;
+  let unMenu: (() => void) | null = null;
+  const openAbout = async () => {
+    const [version, noticesPath] = await Promise.all([
+      api.appVersion().catch(() => "unknown"),
+      api.noticesPath().catch(() => ""),
+    ]);
+    if (destroyed) return; // boot was torn down while the version was read
+    about?.close();
+    about = mountAbout(root, { version, fonts: FONTS, noticesPath, demoCredits: demoCredits() }, {
+      openNotices: (p) => api.openPath(p),
+    });
+  };
+  void api.onMenu((id) => {
+    settingsPanel.close();
+    about?.close(); // its holdModal would keep the notice inert and catch the intro's keys
+    if (id === "play-intro") void playIntro(root, { reducedMotion: reducedMotion() }); // introSeen stays
+    else if (id === "about") void openAbout();
+    else if (id === "verify") void verifyImageFiles(root, api, notice);
+  }).then((u) => (destroyed ? u() : (unMenu = u)));
+  // Plan 6 Task 2: a rebuilt thumbnail replaces the broken image wherever it shows.
+  onRebuilt = (ids) => reloadThumbs(root, api, store, ids);
+  if (early?.length) reloadThumbs(root, api, store, early);
+  early = null;
   return {
     ...view,
     store,
     source,
     destroy: () =>
-      (unwire(), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
+      (unwire(), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
   };
+}
+
+/** Help > Verify image files…: progress and Cancel in the notice (D15's surface), then one line.
+ * The ids it finds go to "Show them", like a missing original's. */
+let verifying = false;
+
+export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html: string) => void) {
+  if (verifying) return; // one run: a second click would replace the live progress and Cancel
+  verifying = true;
+  const prog = showProgress(root, "Verifying image files", () => void api.cancelVerify().catch(() => {}));
+  const unlisten = api.onVerifyProgress((p) => prog.update(p.done, p.total)).catch(() => null);
+  try {
+    const r = await api.verifyImageFiles();
+    prog.stop();
+    const n = r.changed.length;
+    if (r.checked < r.total) notice(`<p>Verify stopped after ${r.checked} of ${r.total} image files.</p>`);
+    else if (!n) notice(`<p>All ${r.total} image files match the library.</p>`);
+    else
+      notice(
+        `<p>${n} image ${n === 1 ? "file has" : "files have"} changed since ${n === 1 ? "it was" : "they were"} added. <button type="button" class="text-btn" data-show-refs="${esc(r.changed.join(" "))}">Show them</button></p>`,
+      );
+  } catch (err) {
+    prog.stop();
+    notice(`<p>${esc(String(err))}</p>`);
+  } finally {
+    verifying = false;
+    void unlisten.then((u) => u?.());
+  }
+}
+
+/** Re-requests every `<img>` showing one of these references' thumbnails (they 404ed before). */
+export function reloadThumbs(root: ParentNode, api: Api, store: Store, ids: string[]) {
+  const urls = new Set(
+    ids.flatMap((id) => {
+      const r = store.refs.get(id);
+      return r ? [api.assetUrl(r.thumb256), api.assetUrl(r.thumb1024)] : [];
+    }),
+  );
+  root.querySelectorAll<HTMLImageElement>("img").forEach((img) => {
+    const src = img.getAttribute("src");
+    if (src && urls.has(src)) img.src = src;
+  });
 }
 
 /** Resolves once a library is created or opened. */
@@ -198,11 +286,28 @@ export function firstRun(
       (gb) => (gb ? `This computer: ${gb} GB of RAM` : "This computer: RAM could not be read"),
       () => "This computer: RAM could not be read",
     );
-    const size = api.similarStatus().then(
+    const known = api.similarStatus();
+    const size = known.then(
       (s) => `Download: ${fmtBytes(s.downloadTotal)} · `,
       () => "",
     );
-    void Promise.all([size, ram]).then(([d, r]) => ($("#fr-ram").textContent = d + r));
+    // B1: a computer that can't run Find similar sees why in place of the choice, which counts
+    // as "off" (Begin saves it).
+    void known.then((s) => {
+      if (!s.unsupported) return;
+      el.querySelector(".fr-ram")?.remove();
+      el.querySelector('[role="group"][aria-label="Find similar"]')?.replaceWith(
+        Object.assign(document.createElement("p"), { className: "fr-unsupported", textContent: s.unsupported }),
+      );
+      S.answered = true;
+      S.findSimilar = "off";
+      sync();
+    }, () => {});
+    // The line is gone when this computer can't run Find similar (B1).
+    void Promise.all([size, ram]).then(([d, r]) => {
+      const line = el.querySelector("#fr-ram");
+      if (line) line.textContent = d + r;
+    });
   }
 
   return new Promise((resolve) => {
@@ -236,7 +341,11 @@ export function firstRun(
           // "on": similarEnable saves it before it starts the download.
           if (S.findSimilar === "on") enableInBackground(root, api);
           else if (S.findSimilar === "off") {
-            api.setSettings({ findSimilar: "off" }).catch((err) => noticeIn(root)(`<p>Could not save that choice: ${esc(String(err))}</p>`));
+            // N1: artist copy on screen; the raw error text goes to the console only.
+            api.setSettings({ findSimilar: "off" }).catch((err) => {
+              console.error("Could not save the Find similar choice:", err);
+              noticeIn(root)(`<p>${SAVE_CHOICE_FAILED}</p>`);
+            });
           }
           resolve(lib);
           return;

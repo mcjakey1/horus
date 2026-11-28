@@ -10,7 +10,12 @@ pub const CHECKSUM: &str = "The download didn't finish correctly. Try again.";
 pub const IO: &str = "Couldn't save the model. Check free disk space.";
 pub const CANT_START: &str = "Find similar couldn't start on this computer.";
 pub const NO_AVX2: &str = "This computer's processor can't run Find similar.";
+/// Plan 6 B1: the pinned ORT dylib is built for macOS 14.
+pub const MACOS_14: &str = "Find similar needs macOS 14 or later.";
 pub const UNKNOWN: &str = "Find similar ran into a problem. Try again.";
+/// The G9 ruling: Horus ships no Microsoft runtime, so on Windows a library that won't load asks
+/// for it. The URL is plain text (no scheme), as About's source line.
+pub const NO_VCREDIST: &str = "Find similar needs Microsoft's Visual C++ Redistributable. Install the x64 version from Microsoft (aka.ms/vs/17/release/vc_redist.x64.exe), then choose Try again.";
 
 pub fn download(e: &DlError) -> &'static str {
     match e {
@@ -22,9 +27,14 @@ pub fn download(e: &DlError) -> &'static str {
     }
 }
 
-/// The ORT library, the VC++ runtime and the model files all read the same to the artist.
-pub fn load(_e: &LoadError) -> &'static str {
-    CANT_START
+/// The model files read the same to the artist on every platform. On Windows, every Lib-stage
+/// failure names Microsoft's runtime: the loader's error can't tell a missing runtime from a
+/// missing onnxruntime.dll, and the installer always ships the latter.
+pub fn load(e: &LoadError) -> &'static str {
+    match e {
+        LoadError::Lib(_) if cfg!(windows) => NO_VCREDIST,
+        _ => CANT_START,
+    }
 }
 
 #[cfg(test)]
@@ -48,10 +58,23 @@ mod tests {
         for (e, want) in dl {
             assert_eq!(download(&e), want);
         }
+        // G9 ruling: on Windows a library that won't load points to Microsoft's runtime.
         assert_eq!(
             load(&LoadError::Lib("LoadLibraryExW failed".into())),
-            CANT_START
+            if cfg!(windows) {
+                NO_VCREDIST
+            } else {
+                CANT_START
+            }
         );
         assert_eq!(load(&LoadError::Model("protobuf parse".into())), CANT_START);
+    }
+
+    #[test]
+    fn no_vcredist_names_the_x64_package_as_plain_text() {
+        assert!(NO_VCREDIST.contains("Visual C++ Redistributable"));
+        assert!(NO_VCREDIST.contains("aka.ms/vs/17/release/vc_redist.x64.exe"));
+        assert!(!NO_VCREDIST.contains("://")); // plain text, as About's source line
+        assert!(NO_VCREDIST.ends_with("then choose Try again.")); // the button's own label
     }
 }

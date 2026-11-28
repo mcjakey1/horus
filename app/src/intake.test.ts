@@ -47,6 +47,8 @@ beforeEach(() => {
     <aside id="import-notice" hidden><div data-body></div><button id="import-dismiss">Dismiss</button></aside>`;
   api = {
     importPaths: vi.fn(async () => result({ added: ["n1", "n2"] }, [ref("n1"), ref("n2")])),
+    onImportProgress: vi.fn(async () => () => {}),
+    cancelImport: vi.fn(async () => {}),
     importBytes: vi.fn(async () => result({ added: ["p1"] }, [ref("p1")])),
     setField: vi.fn(async () => change([])),
     pickImages: vi.fn(async () => ["C:/in/a.jpg", "C:/in/b.jpg"]),
@@ -123,6 +125,23 @@ describe("intake", () => {
     drop({ payload: { type: "leave" } });
     await flush();
     expect(api.importPaths).not.toHaveBeenCalled();
+  });
+
+  it("Cancel during the first file of a two-image paste stops the second (D15, AGY #2)", async () => {
+    let first!: (r: ImportResult) => void;
+    vi.mocked(api.importBytes).mockImplementationOnce(() => new Promise<ImportResult>((r) => (first = r)));
+    const png = (n: string) => new File([new Uint8Array([1])], n, { type: "image/png" });
+    paste(document.body, [{ type: "image/png", file: png("a.png") }, { type: "image/png", file: png("b.png") }]);
+    await flush();
+    await flush();
+    expect(api.importBytes).toHaveBeenCalledTimes(1);
+    document.querySelector<HTMLButtonElement>("#import-notice [data-cancel]")!.click();
+    expect(api.cancelImport).toHaveBeenCalledTimes(1);
+    first(result({ added: ["p1"] }, [ref("p1")])); // the one-file step finished before it saw the cancel
+    await flush();
+    await flush();
+    expect(api.importBytes).toHaveBeenCalledTimes(1); // b.png never starts
+    expect(document.querySelector("#import-notice")!.textContent).toContain("Cancelled: the rest was not imported");
   });
 
   it("a PNG paste carries the source URL from its text/html", async () => {

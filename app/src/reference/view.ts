@@ -2,8 +2,9 @@
 // the Rust `related` command. The references, links and taxonomy come from the Store (tags
 // carry ids only); the view keeps only its own state: focus, trail, pin, filter.
 import type { Api, Reference, Scored, Settings, Tag } from "../api";
+import { applyCss } from "../css";
 import { esc } from "../esc";
-import { mountImport, warningHTML } from "../importer";
+import { integrityHTML, mountImport, warningHTML } from "../importer";
 import { digitOf, letterOf } from "../keys";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { linkedFirst, linkErrorCopy, mountLinkEditor } from "../links/editor";
@@ -15,6 +16,7 @@ import { mountPicker } from "../tagging/picker";
 import { type Filter, matchesFilter, toggle } from "./filter";
 import { drawLeaders, highlight } from "./leaders";
 import { tileHTML } from "./tile";
+import { openDetails } from "./details";
 
 const fmt = (n: number) => n.toFixed(2);
 const stateLabel = { full: "full tag", partial: "partial", region: "region" } as const;
@@ -103,6 +105,7 @@ export function mountReference(
     if (id !== S.focus) lightbox?.close(); // it shows the focus; never another reference behind it
     if (id !== S.focus) linkEditor?.close(); // it links from the focus
     if (id !== S.focus) boardMenu?.close(); // it is for the focus
+    if (id !== S.focus) details?.close(); // it edits the focus (Task 3c)
     if (push && S.focus && S.focus !== id) S.trail.push(S.focus);
     const spec = $("#specimen")!;
     const first = !S.focus;
@@ -142,7 +145,7 @@ export function mountReference(
     if (S.plateSrc !== src) {
       $("#plate")!.innerHTML = img(ref, true);
       S.plateSrc = src;
-    }
+    } else $("#plate img")?.setAttribute("alt", ref.title); // a renamed title (Task 3c)
     renderBoxes(ref);
     renderCallouts(ref);
     renderRanked(ref);
@@ -181,6 +184,7 @@ export function mountReference(
   function renderEmpty() {
     linkEditor?.close(); // nothing left to link from
     boardMenu?.close();
+    details?.close();
     boardsLine.hidden = true;
     S.focus = S.pinned = S.hot = S.arrival = null;
     S.filter = noFilter();
@@ -223,10 +227,11 @@ export function mountReference(
         const r = t.region, whole = !r;
         const pos = whole ? "" : `left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%`;
         const wholeIdx = ref.tags.slice(0, i).filter((x) => !x.region).length;
-        return `<div class="box${whole ? " is-whole" : ""}" data-i="${i}" data-state="${stateOf(t)}" style="${pos};--c:${opColor(t.operationId)};--on:${opOn(t.operationId)}">
-        <span class="num" style="${whole ? `top:${wholeIdx * 34}px` : ""}">${i + 1}</span></div>`;
+        return `<div class="box${whole ? " is-whole" : ""}" data-i="${i}" data-state="${stateOf(t)}" data-css="${pos};--c:${opColor(t.operationId)};--on:${opOn(t.operationId)}">
+        <span class="num" data-css="${whole ? `top:${wholeIdx * 34}px` : ""}">${i + 1}</span></div>`;
       })
       .join("");
+    applyCss($("#boxes")!);
   }
 
   function thumbsFor(technique?: string) {
@@ -240,11 +245,17 @@ export function mountReference(
     const ref = focusRef();
     if (!ref) return;
     const value = $<HTMLInputElement>("#value")!.checked ? "on" : "off";
-    // Items wrap as whole units; the separator trails each item so no line starts with "·".
-    $("#lab-meta")!.innerHTML = [ref.creator, ref.year, ref.credit, "Grey card N5", `Value view ${value}`]
-      .filter(Boolean)
-      .map((x) => `<span>${esc(x)}</span>`)
-      .join("");
+    // Design review F2: drop the creator and year when the credit already names them; only the
+    // credit shrinks (ellipsis, full text as its tooltip), so "Grey card N5 · Value view" stays whole.
+    const credit = ref.credit ?? "";
+    const named = (x?: string) => !!x && !credit.includes(x);
+    $("#lab-meta")!.innerHTML = [
+      named(ref.creator) ? `<span>${esc(ref.creator)}</span>` : "",
+      named(ref.year) ? `<span>${esc(ref.year)}</span>` : "",
+      credit ? `<span class="lab-credit" title="${esc(credit)}">${esc(credit)}</span>` : "",
+      `<span>Grey card N5</span>`,
+      `<span>Value view ${value}</span>`,
+    ].join("");
   }
 
   function renderCallouts(ref: Reference) {
@@ -260,7 +271,7 @@ export function mountReference(
         const name = t.techniqueId ? techName(t.techniqueId) : `${opPlain(op) || opName(op)}, technique not chosen yet`;
         const domain = domainOf(t.branchId);
         const def = techDef(t.techniqueId);
-        return `<article class="call" data-i="${i}" style="--op-text:${opText(op)};--hot:${opColor(op)};--c:${opColor(op)};--on:${opOn(op)}">
+        return `<article class="call" data-i="${i}" data-css="--op-text:${opText(op)};--hot:${opColor(op)};--c:${opColor(op)};--on:${opOn(op)}">
         <span class="num" aria-hidden="true">${i + 1}</span>
         <div><h3><button class="pin" aria-pressed="false" aria-label="Pin callout ${i + 1}: ${esc(name)}">${esc(name)}</button><span class="state">${stateLabel[stateOf(t)]}</span></h3>
           <div class="path"><span class="op">${esc(opName(op))}</span>${domain ? ` · ${esc(domain)}` : ""} · ${esc(opPlain(op))}</div>
@@ -282,6 +293,7 @@ export function mountReference(
         </div></article>`;
       })
       .join("");
+    applyCss(pane);
   }
 
   function renderRanked(ref: Reference) {
@@ -290,7 +302,7 @@ export function mountReference(
     const byScore = new Map(S.related.map((x) => [x.id, x]));
     const blank = (id: string): Scored => ({ id, score: 0, sharedTechniques: [], sharedBranches: [] });
     const f = S.filter;
-    const filtering = f.techniques.length > 0;
+    const filtering = f.techniques.length > 0 || !!f.refs;
     const list = (filtering
       ? allRefs()
           .filter((r) => matchesFilter(r, f))
@@ -303,11 +315,11 @@ export function mountReference(
       `<button class="text-btn" data-mode="${m}" aria-pressed="${f.mode === m}">${label}</button>`;
     const head = filtering
       ? `<div class="filter"><div class="filter-mode" role="group" aria-label="Match">${mode("or", "Any of")}${mode("and", "All of")}</div>
-        <ul class="chips">${f.techniques
+        <ul class="chips">${f.refs ? `<li class="chip"><span>${esc(f.refsLabel ?? "")}</span><button class="chip-x" data-unrefs aria-label="Show all references again">×</button></li>` : ""}${f.techniques
           .map((id) => `<li class="chip" data-t="${esc(id)}"><span>${esc(techName(id))}</span><button class="chip-x" data-untoggle="${esc(id)}" aria-label="Remove ${esc(techName(id))} from the filter">×</button></li>`)
           .join("")}</ul>
         <p class="pane-note">${list.length} references · <button class="settings" id="clear-filter">Clear</button></p></div>`
-      : `<p class="pane-note">${list.length} related · strongest first</p>`;
+      : `<p class="pane-note">${list.length} related · strongest first</p>${list.length ? `<p class="pane-tip">Shift-click one to compare it with this reference.</p>` : ""}`; // design judgement, heuristic 6
     // SPEC §4: links the artist drew are always shown (a filter or a board scope never hides
     // them), listed first, never mixed into the score; a linked reference appears once.
     const { linked } = linkedFirst(S.related, linksOf(ref), ref.id);
@@ -320,7 +332,7 @@ export function mountReference(
           .map(({ link, other, score }) => {
             const r = store.refs.get(other)!;
             const sc = score === undefined ? `<small>not related by technique</small>` : fmt(score);
-            return `<button class="row linked" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}"><span class="t">${img(r)}</span><span><b>${esc(r.title)}</b><small>“${esc(link.why)}”</small>${store.inScope(r.id) ? "" : `<small class="off-board-note">Not on this board</small>`}</span><span class="sc">${sc}</span></button>`;
+            return `<button class="row linked" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}"><span class="t">${img(r)}</span><span><b title="${esc(r.title)}">${esc(r.title)}</b><small>“${esc(link.why)}”</small>${store.inScope(r.id) ? "" : `<small class="off-board-note">Not on this board</small>`}</span><span class="sc">${sc}</span></button>`;
           })
           .join("")
       : "";
@@ -333,14 +345,16 @@ export function mountReference(
           : x.sharedBranches.length
             ? `same ${branchLabel(x.sharedBranches[0])}`
             : "";
-        return `<button class="row${prev.size && !prev.has(r.id) ? " is-new" : ""}" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}"><span class="t">${img(r)}</span><span><b>${esc(r.title)}</b><small>${esc(why)}</small></span><span class="sc">${r.id === ref.id ? "this" : fmt(x.score)}</span></button>`;
+        return `<button class="row${prev.size && !prev.has(r.id) ? " is-new" : ""}" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}"><span class="t">${img(r)}</span><span><b title="${esc(r.title)}">${esc(r.title)}</b><small>${esc(why)}</small></span><span class="sc">${r.id === ref.id ? "this" : fmt(x.score)}</span></button>`;
       })
       .join("");
-    const empty = filtering
+    const empty = f.refs
+      ? "These references aren't in this view."
+      : filtering
       ? `No reference has ${f.mode === "and" ? "all" : "any"} of these yet.`
       : "Nothing shares a technique with this reference yet.";
     pane.innerHTML = head + mine + (list.length ? rows : `<p class="none">${empty}</p>`);
-    pane.querySelectorAll<HTMLElement>(".chip").forEach((c) => c.style.setProperty("--c", opColor(techOp(c.dataset.t!))));
+    pane.querySelectorAll<HTMLElement>(".chip[data-t]").forEach((c) => c.style.setProperty("--c", opColor(techOp(c.dataset.t!))));
     setTimeout(() => pane.querySelectorAll(".is-new").forEach((el) => el.classList.remove("is-new")), 2400);
   }
 
@@ -355,7 +369,7 @@ export function mountReference(
       .map((l) => {
         const other = store.refs.get(l.fromRef === ref.id ? l.toRef : l.fromRef)!;
         const t = esc(other.title);
-        return `<div class="link" data-link="${esc(l.id)}"><button class="row" data-go="${esc(other.id)}" data-ref-id="${esc(other.id)}"><span class="t">${img(other)}</span><span><b>${t}</b><small>your link</small></span><span></span></button><p class="why">“${esc(l.why)}”</p>
+        return `<div class="link" data-link="${esc(l.id)}"><button class="row" data-go="${esc(other.id)}" data-ref-id="${esc(other.id)}"><span class="t">${img(other)}</span><span><b title="${t}">${t}</b><small>your link</small></span><span></span></button><p class="why">“${esc(l.why)}”</p>
           <div class="link-actions"><button type="button" class="text-btn" data-link-edit="${esc(l.id)}" aria-label="Edit the note on the link to ${t}">Edit</button><button type="button" class="text-btn" data-link-del="${esc(l.id)}" aria-label="Delete the link to ${t}">Delete</button></div></div>`;
       })
       .join("");
@@ -363,7 +377,7 @@ export function mountReference(
     const hadFocus = pane.contains(document.activeElement); // innerHTML drops it (a Delete, a save)
     pane.innerHTML =
       `<button type="button" class="text-btn link-new" data-link-new aria-keyshortcuts="k">+ Link to…</button><p class="links-msg" role="status"></p>` +
-      (ls.length ? rows : `<p class="none">No links drawn from this reference yet.</p>`);
+      (ls.length ? rows : `<p class="none">No links drawn from this reference yet. Press <kbd>k</kbd> to draw one.</p>`);
     if (hadFocus) pane.querySelector<HTMLElement>("[data-link-new]")!.focus();
   }
 
@@ -501,6 +515,36 @@ export function mountReference(
       return rerank({ ...S.filter, mode: m }, () => $(`#pane-ranked [data-mode="${m}"]`));
     }
     if (target.id === "clear-filter") return rerank(noFilter(), () => null);
+    if (target.closest("[data-unrefs]")) return rerank({ ...S.filter, refs: undefined, refsLabel: undefined }, () => null);
+    // Plan 6 Task 2: the integrity notice's two actions.
+    if (target.closest("[data-show-missing]")) {
+      const ids = (store.integrity?.missingOriginals ?? []).filter((id) => store.refs.has(id));
+      selectPane("ranked");
+      return rerank({ ...noFilter(), refs: ids, refsLabel: "Missing their image file" }, () => $('.m-tab[data-pane="ranked"]'));
+    }
+    // Plan 6 Task 4: Verify image files' "Show them" carries its ids.
+    const showRefs = target.closest<HTMLElement>("[data-show-refs]");
+    if (showRefs) {
+      const ids = (showRefs.dataset.showRefs ?? "").split(" ").filter((id) => store.refs.has(id));
+      selectPane("ranked");
+      return rerank({ ...noFilter(), refs: ids, refsLabel: "Changed since added" }, () => $('.m-tab[data-pane="ranked"]'));
+    }
+    const recover = target.closest<HTMLButtonElement>("[data-recover]");
+    if (recover) {
+      recover.disabled = true;
+      api.recoverOrphans().then(
+        (c) => {
+          store.apply(c);
+          notify(
+            c.references.length
+              ? `<p>Added ${c.references.length} to the Inbox.</p>`
+              : `<p>Horus couldn't read those image files, so nothing was added.</p>`,
+          );
+        },
+        (err) => notify(`<p>Couldn't add them: ${esc(String(err))}</p>`),
+      );
+      return;
+    }
     const tab = target.closest<HTMLElement>(".m-tab");
     if (tab) selectPane(tab.dataset.pane!);
   }, { signal });
@@ -625,8 +669,13 @@ export function mountReference(
     });
     picker = mine;
   }
-  $("#lab")!.insertAdjacentHTML("beforeend", `<button type="button" class="tag-open" aria-keyshortcuts="t">Tag…</button>`);
-  const tagOpen = $<HTMLButtonElement>("#lab .tag-open")!;
+  // Design review F1: Tag…, Link…, Boards… and Open lightbox share one row, clear of the readout.
+  // Design judgement #7: that row is a hairline toolbar above the card, never on it (Constant Card Rule).
+  $("#lab")!.insertAdjacentHTML("beforebegin", `<div class="lab-actions" role="toolbar" aria-label="This reference"></div>`);
+  const actions = $<HTMLElement>(".work > .lab-actions")!;
+  signal.addEventListener("abort", () => actions.remove());
+  actions.insertAdjacentHTML("beforeend", `<button type="button" class="tag-open" aria-keyshortcuts="t">Tag…</button>`);
+  const tagOpen = $<HTMLButtonElement>(".lab-actions .tag-open")!;
   tagOpen.addEventListener("click", openPicker, { signal });
   signal.addEventListener("abort", () => {
     closePicker();
@@ -645,11 +694,11 @@ export function mountReference(
     linkEditor = mine;
   }
   // On #lab, like .tag-open: #plate re-renders. Never `draggable` (audit #2: native drops are intake's).
-  $("#lab")!.insertAdjacentHTML(
+  actions.insertAdjacentHTML(
     "beforeend",
     `<button type="button" class="link-handle" aria-keyshortcuts="k" title="Drag onto a reference to link it, or click to choose one">Link…</button>`,
   );
-  const handle = $<HTMLButtonElement>("#lab .link-handle")!;
+  const handle = $<HTMLButtonElement>(".lab-actions .link-handle")!;
   let drag: { x: number; y: number; moved: boolean; cancelled: boolean; leader: HTMLElement } | null = null;
   let justDragged = false; // the click that follows a drag's pointerup must not open a second editor
   function endDrag() {
@@ -715,10 +764,8 @@ export function mountReference(
     closePicker(); // one docked panel in the margin at a time
     boardMenu = mountBoardMenu($(".margin")!, api, store, ref.id);
   }
-  $("#lab")!.insertAdjacentHTML(
-    "beforeend",
-    `<button type="button" class="boards-open" aria-keyshortcuts="b">Boards…</button><span class="off-board" hidden>Not on this board</span>`,
-  );
+  actions.insertAdjacentHTML("beforeend", `<button type="button" class="boards-open" aria-keyshortcuts="b">Boards…</button>`);
+  $("#lab")!.insertAdjacentHTML("beforeend", `<span class="off-board" hidden>Not on this board</span>`);
   // The boards the focus is on, at the top of the margin; "Boards…" (or b) edits them (S1).
   $(".margin")!.insertAdjacentHTML("afterbegin", `<p class="ref-boards" hidden><span class="k">Boards:</span> <span data-v></span></p>`);
   const boardsLine = $<HTMLElement>(".margin .ref-boards")!;
@@ -727,7 +774,7 @@ export function mountReference(
     boardsLine.querySelector("[data-v]")!.textContent = names.length ? names.join(" · ") : "On no board";
     boardsLine.hidden = false;
   }
-  const boardsOpen = $<HTMLButtonElement>("#lab .boards-open")!;
+  const boardsOpen = $<HTMLButtonElement>(".lab-actions .boards-open")!;
   const offBoard = $<HTMLElement>("#lab .off-board")!;
   boardsOpen.addEventListener("click", openBoardMenu, { signal });
   signal.addEventListener("abort", () => {
@@ -749,12 +796,27 @@ export function mountReference(
       onClose: () => void (lightbox = null),
     });
   }
-  $("#lab")!.insertAdjacentHTML("beforeend", `<button type="button" class="lb-open" aria-keyshortcuts="l">Open lightbox</button>`);
-  const lbOpen = $<HTMLButtonElement>("#lab .lb-open")!;
+  actions.insertAdjacentHTML("beforeend", `<button type="button" class="lb-open" aria-keyshortcuts="l">Open lightbox</button>`);
+  const lbOpen = $<HTMLButtonElement>(".lab-actions .lb-open")!;
   lbOpen.addEventListener("click", openLb, { signal });
   signal.addEventListener("abort", () => {
     lightbox?.close();
     lbOpen.remove();
+  });
+
+  // ---------- Details (Plan 6 Task 3c, R27): title, creator, year and credit ----------
+  let details: { close(): void } | null = null;
+  actions.insertAdjacentHTML("beforeend", `<button type="button" class="details-open">Details…</button>`);
+  const detailsOpen = $<HTMLButtonElement>(".lab-actions .details-open")!;
+  detailsOpen.addEventListener("click", () => {
+    const ref = focusRef();
+    if (!ref) return;
+    details?.close();
+    details = openDetails(root, ref, api, store);
+  }, { signal });
+  signal.addEventListener("abort", () => {
+    details?.close();
+    detailsOpen.remove();
   });
 
   // ---------- the Store ----------
@@ -769,13 +831,12 @@ export function mountReference(
     if (c.reset || c.taxonomy || c.links || c.scope || c.removed.length || !f) return true;
     // A board Change under a scope can change who is in it; one that removed the board clears it.
     if (c.scopeCleared || (c.boards && store.scope !== null)) return true;
-    // With a filter on, a ranked or newly matching reference changes the Ranked list too.
+    // A reference on show in Ranked or Links (a renamed title, Task 3c) changes them too.
+    const linked = new Set(linksOf(f).flatMap((l) => [l.fromRef, l.toRef]));
+    if (c.references.some((r) => S.ranked.includes(r.id) || linked.has(r.id))) return true;
+    // With a filter on, a newly matching reference changes the Ranked list too.
     const filtered = new Set(S.filter.techniques);
-    if (
-      filtered.size &&
-      c.references.some((r) => S.ranked.includes(r.id) || r.tags.some((t) => t.techniqueId && filtered.has(t.techniqueId)))
-    )
-      return true;
+    if (filtered.size && c.references.some((r) => r.tags.some((t) => t.techniqueId && filtered.has(t.techniqueId)))) return true;
     const techs = new Set(f.tags.map((t) => t.techniqueId).filter(Boolean));
     const branches = new Set(f.tags.map((t) => t.branchId).filter(Boolean));
     return c.references.some(
@@ -789,7 +850,9 @@ export function mountReference(
     // A library switch starts a fresh history; Rust clears the undo trail, the Store its flags.
     S.trail = c.reset ? [] : S.trail.filter((id) => store.refs.has(id));
     if (c.reset) {
-      if (store.warning) notify(warningHTML(store.warning));
+      details?.close(); // it belonged to the old library
+      const html = warningHTML(store.warning) + integrityHTML(store.integrity);
+      if (html) notify(html);
       else $<HTMLElement>("#import-notice")!.hidden = true; // the old library's notice is stale
     }
     if (S.focus && store.refs.has(S.focus)) {
@@ -807,7 +870,8 @@ export function mountReference(
   });
 
   renderStatus();
-  if (store.warning) notify(warningHTML(store.warning));
+  const opened = warningHTML(store.warning) + integrityHTML(store.integrity);
+  if (opened) notify(opened);
   const first = start();
   if (first) show(first.id, { push: false });
   else renderEmpty();

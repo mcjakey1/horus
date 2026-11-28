@@ -76,7 +76,7 @@ function fakeApi(): Api {
     graphEdges: vi.fn(),
     importPaths: vi.fn(async () => imported([])),
     search: vi.fn(async () => []),
-    getSettings: vi.fn(async () => ({ lastLibrary: "C:\\lib", theme: "light" as const, findSimilar: "unset" as const })),
+    getSettings: vi.fn(async () => ({ lastLibrary: "C:\\lib", theme: "light" as const, findSimilar: "unset" as const, introSeen: true })),
     setSettings: vi.fn(async () => {}),
     systemRamGb: vi.fn(async () => 16),
     pickFolder: vi.fn(async () => null),
@@ -130,6 +130,17 @@ function fakeApi(): Api {
     similarByText: vi.fn(async () => []),
     similarByFile: vi.fn(async () => []),
     onSimilarStatus: vi.fn(async () => () => {}),
+    recoverOrphans: vi.fn(async () => ({ references: [], removed: [], canUndo: true, canRedo: false })),
+    onThumbsRebuilt: vi.fn(async () => () => {}),
+    onMenu: vi.fn(async () => () => {}),
+    appVersion: vi.fn(async () => "1.0.0"),
+    noticesPath: vi.fn(async () => "C:/Horus/THIRD_PARTY_NOTICES.md"),
+    openPath: vi.fn(async () => {}),
+    verifyImageFiles: vi.fn(async () => ({ changed: [], checked: 0, total: 0 })),
+    cancelVerify: vi.fn(async () => {}),
+    onVerifyProgress: vi.fn(async () => () => {}),
+    onImportProgress: vi.fn(async () => () => {}),
+    cancelImport: vi.fn(async () => {}),
   };
 }
 
@@ -340,6 +351,118 @@ describe("Reference view", () => {
     expect($("#plate img").getAttribute("src")).toBe(`asset://${encodeURIComponent("D:\\Third\\z.jpg")}`);
   });
 
+  // ---------- Plan 6 Task 2: the integrity notice ----------
+  const integrity = {
+    sweptTmp: ["C:/lib/images/.tmp1"],
+    missingOriginals: ["b"],
+    missingThumbs: [],
+    orphans: ["C:/lib/images/x.jpg", "C:/lib/images/y.png"],
+    taxonomyBackupInvalid: false,
+  };
+
+  it("integrity_notice_show_them_filters_ranked", async () => {
+    store.reset({ ...library, integrity }, taxonomy);
+    await settle();
+    const n = $("#import-notice");
+    expect(n.hidden).toBe(false);
+    expect(n.textContent).toContain("2 image files aren't in the library. Add them to the Inbox");
+    expect(n.textContent).toContain("1 reference is missing its image file.");
+    expect(n.textContent).not.toContain(".tmp1"); // housekeeping says nothing
+    $<HTMLButtonElement>("[data-show-missing]").click();
+    expect($("#pane-ranked").textContent).toContain("Missing their image file");
+    expect($("#pane-ranked .pane-note").textContent).toContain("1 references");
+    expect([...document.querySelectorAll<HTMLElement>("#pane-ranked .row:not(.linked)")].map((r) => r.dataset.go)).toEqual(["b"]); // links always show (SPEC §4)
+    $<HTMLButtonElement>("[data-unrefs]").click();
+    expect($("#pane-ranked .pane-note").textContent).toContain("related");
+  });
+
+  it("show_them_with_nothing_left_says_so", async () => {
+    store.reset({ ...library, integrity: { ...integrity, missingOriginals: ["gone"] } }, taxonomy);
+    await settle();
+    $<HTMLButtonElement>("[data-show-missing]").click();
+    expect($("#pane-ranked .none").textContent).toBe("These references aren't in this view.");
+  });
+
+  it("integrity_notice_add_them_recovers", async () => {
+    const R = ref("r1", "Recovered image r1r1r1r1", []);
+    vi.mocked(api.recoverOrphans).mockResolvedValue({ references: [R], removed: [], canUndo: true, canRedo: false });
+    store.reset({ ...library, integrity }, taxonomy);
+    await settle();
+    $<HTMLButtonElement>("[data-recover]").click();
+    await settle();
+    expect(api.recoverOrphans).toHaveBeenCalledTimes(1);
+    expect(store.refs.has("r1")).toBe(true);
+    expect($("#import-notice").textContent).toContain("Added 1 to the Inbox.");
+  });
+
+  it("integrity_notice_add_them_failures", async () => {
+    vi.mocked(api.recoverOrphans).mockResolvedValueOnce({ references: [], removed: [], canUndo: false, canRedo: false });
+    store.reset({ ...library, integrity }, taxonomy);
+    await settle();
+    $<HTMLButtonElement>("[data-recover]").click();
+    await settle();
+    expect($("#import-notice").textContent).toContain("couldn't read those image files");
+    vi.mocked(api.recoverOrphans).mockRejectedValueOnce("Couldn't save the library.");
+    store.reset({ ...library, integrity }, taxonomy);
+    await settle();
+    $<HTMLButtonElement>("[data-recover]").click();
+    await settle();
+    expect($("#import-notice").textContent).toContain("Couldn't add them: Couldn't save the library.");
+  });
+
+  it("verify_show_them_filters_ranked_by_its_ids", async () => {
+    const n = $("#import-notice");
+    n.querySelector("[data-body]")!.innerHTML = `<p>1 image file has changed. <button type="button" data-show-refs="b gone">Show them</button></p>`;
+    n.hidden = false;
+    $<HTMLButtonElement>("[data-show-refs]").click();
+    expect($("#pane-ranked").textContent).toContain("Changed since added");
+    expect([...document.querySelectorAll<HTMLElement>("#pane-ranked .row:not(.linked)")].map((r) => r.dataset.go)).toEqual(["b"]);
+  });
+
+  it("clean_open_shows_no_integrity_notice", async () => {
+    store.reset({ ...library, integrity: null }, taxonomy);
+    await settle();
+    expect($("#import-notice").hidden).toBe(true);
+  });
+
+  // ---------- Plan 6 Task 3c: Details ----------
+  it("details_save_rerenders_the_record_readout_and_ranked", async () => {
+    vi.mocked(api.setField).mockImplementation(async (ids, patch) => ({
+      references: ids.map((id) => ({ ...store.refs.get(id)!, ...(patch as object) })),
+      removed: [], canUndo: true, canRedo: false,
+    }));
+    $<HTMLButtonElement>(".lab-actions .details-open").click();
+    const f = (n: string) => document.querySelector<HTMLInputElement>(`.details [name="${n}"]`)!;
+    f("title").value = "Harbour at dusk";
+    f("creator").value = "A. Painter";
+    document.querySelector<HTMLButtonElement>(".details [data-save]")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".details")).toBeNull());
+    expect(api.setField).toHaveBeenCalledWith(["a"], { title: "Harbour at dusk", creator: "A. Painter" });
+    await settle();
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Harbour at dusk");
+    expect($("#lab-meta").textContent).toContain("A. Painter");
+    view.show("b"); // A is in B's Ranked list
+    await settle();
+    expect($("#pane-ranked").textContent).toContain("Harbour at dusk");
+  });
+
+  it("renaming_a_linked_reference_updates_links_and_the_plate_alt", async () => {
+    // C is linked to A (the focus) and shares no technique with it (AGY #2).
+    store.apply({ references: [{ ...store.refs.get("c")!, title: "Renamed C" }], removed: [], canUndo: true, canRedo: false });
+    await settle();
+    expect($("#pane-links").textContent).toContain("Renamed C");
+    store.apply({ references: [{ ...store.refs.get("a")!, title: "Renamed A" }], removed: [], canUndo: true, canRedo: false });
+    await settle();
+    expect($("#plate img").getAttribute("alt")).toBe("Renamed A");
+  });
+
+  it("details_closes_when_the_focus_moves", async () => {
+    $<HTMLButtonElement>(".lab-actions .details-open").click();
+    expect(document.querySelector(".details")).not.toBeNull();
+    view.show("b");
+    expect(document.querySelector(".details")).toBeNull();
+  });
+
   const plateSrc = () => $("#plate img")?.getAttribute("src");
   const src = (r: Reference) => api.assetUrl(r.thumb1024);
 
@@ -395,13 +518,38 @@ describe("Reference view", () => {
     expect(api.getTaxonomy).not.toHaveBeenCalled();
   });
 
+  // ---------- Plan 6 Task 3b, design review F1 and F2 ----------
+  it("lab_actions_one_row (F1): Tag, Link, Boards and the lightbox share one row, apart from the readout", () => {
+    const row = $(".work > .lab-actions");
+    expect([...row.querySelectorAll("button")].map((b) => b.className)).toEqual(["tag-open", "link-handle", "boards-open", "lb-open", "details-open"]); // Task 3c adds Details…
+    expect(row.contains($("#lab-meta"))).toBe(false);
+    expect($("#lab").contains(row)).toBe(false); // design judgement #7: a toolbar above the card, not on it
+    expect(row.nextElementSibling).toBe($("#lab"));
+  });
+
+  it("readout_drops_what_the_credit_repeats (F2): only the credit shrinks, with its full text as a tooltip", async () => {
+    const credit = "Henri de Toulouse-Lautrec. Divan Japonais, 1893. The Art Institute of Chicago";
+    store.apply({ ...none, references: [{ ...A, creator: "Toulouse-Lautrec", year: "1893", credit }] });
+    await settle();
+    const spans = [...document.querySelectorAll<HTMLElement>("#lab-meta span")];
+    expect(spans.map((s) => s.textContent)).toEqual([credit, "Grey card N5", "Value view off"]);
+    expect(spans[0].classList.contains("lab-credit")).toBe(true);
+    expect(spans[0].title).toBe(credit);
+    // A credit that doesn't name them keeps the creator and year.
+    store.apply({ ...none, references: [{ ...A, creator: "Hokusai", year: "1831", credit: "The Art Institute of Chicago" }] });
+    await settle();
+    expect([...document.querySelectorAll("#lab-meta span")].map((s) => s.textContent)).toEqual(["Hokusai", "1831", "The Art Institute of Chicago", "Grey card N5", "Value view off"]);
+  });
+
   it("unknown_op_is_neutral", async () => {
     store.apply({ ...none, references: [ref("q", "Plate Q", [tag("q1", "provoke")])] });
     view.show("q");
     await settle();
     for (const el of [$("#pane-callouts .call"), $("#boxes .box")]) {
-      expect(el.getAttribute("style")).toContain("--c:var(--ink-2)");
+      // Set through the CSSOM (applyCss, Plan 6 CSP), so read the property, not the attribute text.
+      expect(el.style.getPropertyValue("--c").trim()).toBe("var(--ink-2)");
       expect(el.getAttribute("style")).not.toContain("--diff");
+      expect(el.hasAttribute("data-css")).toBe(false);
     }
   });
 
@@ -415,7 +563,7 @@ describe("Reference view", () => {
   });
 
   it("tag_button_on_the_plate_opens_the_picker", () => {
-    const btn = document.querySelector<HTMLButtonElement>("#lab .tag-open")!;
+    const btn = document.querySelector<HTMLButtonElement>(".lab-actions .tag-open")!;
     expect(btn.textContent).toBe("Tag…");
     btn.click();
     expect(document.querySelector<HTMLElement>(".margin .picker")?.dataset.ref).toBe("a");
@@ -489,7 +637,7 @@ describe("Reference view", () => {
   });
 
   it("open_lightbox_button_on_the_plate", () => {
-    const btn = $<HTMLButtonElement>("#lab .lb-open");
+    const btn = $<HTMLButtonElement>(".lab-actions .lb-open");
     expect(btn.textContent).toBe("Open lightbox");
     btn.focus();
     btn.click();
@@ -499,7 +647,7 @@ describe("Reference view", () => {
   });
 
   it("tagging a region drawn while zoomed in keeps the zoom (Task 8 F2)", async () => {
-    $<HTMLButtonElement>("#lab .lb-open").click();
+    $<HTMLButtonElement>(".lab-actions .lb-open").click();
     const stage = $(".lb-stage");
     stage.getBoundingClientRect = () =>
       ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON() {} }) as DOMRect;
@@ -519,7 +667,7 @@ describe("Reference view", () => {
 
   it("region_drag_docks_the_picker_inside_the_lightbox", async () => {
     keyOn("t", document.body); // a margin picker is open first
-    $<HTMLButtonElement>("#lab .lb-open").click();
+    $<HTMLButtonElement>(".lab-actions .lb-open").click();
     expect(document.querySelector(".margin .picker")).toBeNull(); // it would sit behind the modal
     const stage = $(".lb-stage");
     stage.getBoundingClientRect = () =>
@@ -547,7 +695,7 @@ describe("Reference view", () => {
 
   /** Opens the lightbox on "a" and drags a box, so a picker docks inside it. */
   function dockPickerInLightbox() {
-    $<HTMLButtonElement>("#lab .lb-open").click();
+    $<HTMLButtonElement>(".lab-actions .lb-open").click();
     const stage = $(".lb-stage");
     stage.getBoundingClientRect = () =>
       ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON() {} }) as DOMRect;
@@ -1025,7 +1173,7 @@ describe("links you draw", () => {
 
     it("dropping on a [data-ref-id] tile opens the editor with toRef set", async () => {
       await mount();
-      const handle = $("#lab .link-handle");
+      const handle = $(".lab-actions .link-handle");
       const target = $('#pane-ranked .row[data-ref-id="b"]');
       document.elementFromPoint = vi.fn(() => target);
       fire(handle, "pointerdown", 10, 10);
@@ -1045,7 +1193,7 @@ describe("links you draw", () => {
       const pin = $<HTMLButtonElement>("#pane-callouts .call .pin");
       pin.click();
       expect(pin.getAttribute("aria-pressed")).toBe("true");
-      const handle = $("#lab .link-handle");
+      const handle = $(".lab-actions .link-handle");
       fire(handle, "pointerdown", 10, 10);
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); // cancels the drag only
       expect(pin.getAttribute("aria-pressed")).toBe("true");
@@ -1056,7 +1204,7 @@ describe("links you draw", () => {
 
     it("dropping on empty space, or cancelling, opens nothing", async () => {
       await mount();
-      const handle = $("#lab .link-handle");
+      const handle = $(".lab-actions .link-handle");
       document.elementFromPoint = vi.fn(() => document.body);
       fire(handle, "pointerdown", 10, 10);
       fire(handle, "pointermove", 200, 120);
@@ -1071,7 +1219,7 @@ describe("links you draw", () => {
 
     it("Esc mid-drag aborts: the pointerup and the click after it open nothing", async () => {
       await mount();
-      const handle = $("#lab .link-handle");
+      const handle = $(".lab-actions .link-handle");
       document.elementFromPoint = vi.fn(() => $('#pane-ranked .row[data-ref-id="b"]'));
       fire(handle, "pointerdown", 10, 10);
       fire(handle, "pointermove", 200, 120);
@@ -1090,7 +1238,7 @@ describe("links you draw", () => {
 
     it("dropping on the focus itself opens nothing", async () => {
       await mount();
-      const handle = $("#lab .link-handle");
+      const handle = $(".lab-actions .link-handle");
       const self = document.createElement("div");
       self.dataset.refId = "a";
       document.body.append(self);
@@ -1237,7 +1385,7 @@ describe("board scope in the Reference view", () => {
     expect($(".margin .board-menu")).not.toBeNull();
     $(".board-menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(document.querySelector(".board-menu")).toBeNull();
-    $<HTMLButtonElement>("#lab .boards-open").click();
+    $<HTMLButtonElement>(".lab-actions .boards-open").click();
     expect($(".board-menu").getAttribute("aria-label")).toBe("Boards for Plate A");
   });
 });

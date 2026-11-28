@@ -6,7 +6,7 @@ import { esc } from "../esc";
 
 /** SPEC §5a, verbatim: the first-run question. */
 export const FIND_SIMILAR_COPY =
-  "Turn on Find similar? It downloads a 150–350 MB image model and indexes your library in the background. Recommended for machines with 8 GB of RAM or more.";
+  "Turn on Find similar? It downloads a 213 MB image model and indexes your library in the background. Recommended for machines with 8 GB of RAM or more.";
 /** The same sentence without the question, under the switch. */
 const DESCRIPTION = FIND_SIMILAR_COPY.replace(/^Turn on Find similar\? /, "");
 /** R11's catch-all, for a call that rejects. Matches Rust's copy table. */
@@ -46,6 +46,14 @@ function progress(s: SimilarStatus): { line: string; act?: [string, string]; bar
  *  its shape changes (phase, confirmation, disk used): a tick patches the line and bar in place,
  *  so a click mid-download still lands. One persistent status line speaks phase changes only. */
 export function renderFindSimilar(el: HTMLElement, s: SimilarStatus, api: Api): void {
+  // B1: a computer that can't run it gets one muted line in place of the switch, no Try again.
+  if (s.unsupported) {
+    el.innerHTML = `<div class="fs-head"><h2 class="st-h2" id="fs-label">Find similar</h2></div>
+    <p class="fs-desc" id="fs-desc">${esc(DESCRIPTION)}</p>
+    <p class="fs-unsupported" data-unsupported>${esc(s.unsupported)}</p>`;
+    delete el.dataset.shape;
+    return;
+  }
   // The status line and the switch persist (the knob animates); only the body below is rebuilt.
   if (!el.querySelector("[data-announce]")) {
     el.innerHTML = `<p class="sr-only" role="status" data-announce></p>
@@ -84,7 +92,7 @@ export function renderFindSimilar(el: HTMLElement, s: SimilarStatus, api: Api): 
     }`
         : ""
     }
-    <p class="fs-credit">${esc(CREDIT)}</p>`;
+    <p class="fs-credit">${esc(CREDIT)} · <button type="button" class="text-btn" data-act="about-model">About the model</button></p>`;
     el.dataset.shape = shape;
     if (focused) {
       // Same control if it's still there; Pause and Resume swap; anything else falls back to the switch.
@@ -126,6 +134,8 @@ export function renderFindSimilar(el: HTMLElement, s: SimilarStatus, api: Api): 
   };
   el.onclick = (e) => {
     const act = (e.target as Element).closest<HTMLElement>("[data-act]")?.dataset.act;
+    // P5-R13: the model's licence is in the bundled notices, the one file the app may open.
+    if (act === "about-model") return void api.noticesPath().then((p) => api.openPath(p)).catch(() => {});
     if (busy() && act !== "remove" && act !== "remove-cancel") return;
     if (act === "switch") void run(on(s) ? api.similarDisable : api.similarEnable);
     else if (act === "retry") void run(api.similarEnable);

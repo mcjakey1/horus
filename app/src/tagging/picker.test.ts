@@ -4,6 +4,9 @@ import type { Api, Change, DemoExample, NewTag, Reference, Tag, Taxonomy } from 
 import seedJson from "../../src-tauri/resources/taxonomy.json";
 import { createStore } from "../store";
 import { techniquesFor } from "./model";
+// @ts-expect-error type error without @types/node package (as vite.config.ts)
+import { readFileSync } from "node:fs";
+import axe from "axe-core";
 import { mountPicker, type PickerOpts } from "./picker";
 
 const seed = seedJson as unknown as Taxonomy;
@@ -94,6 +97,7 @@ const type = (el: HTMLElement, q: string) => {
 };
 const ops = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>(".pk-op")];
 const row = (el: HTMLElement) => el.querySelector<HTMLElement>(".pk-ops")!;
+const domainRow = (el: HTMLElement) => el.querySelector<HTMLElement>(".pk-domainrow")!;
 const chosen = (el: HTMLElement) => el.querySelector<HTMLElement>('.pk-op[aria-pressed="true"]')?.dataset.op;
 const cards = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(".pk-card[data-tech]")].map((c) => c.dataset.tech);
 const hi = (el: HTMLElement) => el.querySelector<HTMLElement>(".pk-card.is-hi");
@@ -102,6 +106,28 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const sent = (api: Api) => vi.mocked(api.addTags).mock.calls;
 
 describe("technique picker", () => {
+  it("each technique card draws its glyph, named by the icon description (Plan 6)", () => {
+    const { el } = mount();
+    key(row(el), "1"); // an operation's techniques show as cards
+    const card = el.querySelector<HTMLElement>(".pk-card[data-tech]")!;
+    const t = seed.techniques.find((x) => x.id === card.dataset.tech)!;
+    const icon = card.querySelector<HTMLElement>(".pk-icon")!;
+    expect(icon.querySelector("svg")).not.toBeNull();
+    expect(icon.getAttribute("role")).toBe("img");
+    expect(icon.getAttribute("aria-label")).toBe(t.icon);
+    expect(icon.textContent).toBe("");
+  });
+
+  it("the technique grid is a listbox only while it holds options (QA F1)", () => {
+    const { el } = mount();
+    const grid = el.querySelector<HTMLElement>(".pk-grid")!;
+    expect(grid.hasAttribute("role")).toBe(false); // "Choose an operation…" is no option
+    key(row(el), "1");
+    expect(grid.getAttribute("role")).toBe("listbox");
+    expect(grid.getAttribute("aria-label")).toBe("Techniques");
+    expect(grid.querySelector('[role="option"]')).not.toBeNull();
+  });
+
   it("seed_buttons: plain labels in taxonomy order, and 2 selects Group", () => {
     const { el } = mount();
     expect(ops(el).map((b) => b.querySelector(".serif")!.textContent)).toEqual([
@@ -110,7 +136,7 @@ describe("technique picker", () => {
       "Lead the eye",
       "Make them think",
     ]);
-    expect(ops(el).map((b) => b.querySelector(".mono")!.textContent)).toEqual(["Differentiate", "Group", "Sequence", "Infer"]);
+    expect(ops(el).map((b) => b.querySelector(".pk-opname")!.textContent)).toEqual(["Differentiate", "Group", "Sequence", "Infer"]);
     expect(ops(el)[0].style.getPropertyValue("--c")).toBe("var(--diff)");
     key(row(el), "2");
     expect(chosen(el)).toBe("group");
@@ -223,7 +249,7 @@ describe("technique picker", () => {
     const { el, api } = mount({}, { tax: withTexture() });
     key(row(el), "1");
     type(el, "chiaroscuro");
-    const radios = [...hi(el)!.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    const radios = [...domainRow(el).querySelectorAll<HTMLInputElement>('input[type="radio"]')];
     expect(radios.map((r) => r.value)).toEqual(["differentiate.feature", "differentiate.texture"]);
     key(search(el), "Enter");
     expect(api.addTags).not.toHaveBeenCalled();
@@ -264,7 +290,7 @@ describe("technique picker", () => {
   it("pointer_focus_on_a_tick_box_does_not_repaint_before_the_click (fix round 2, I3)", () => {
     const { el } = mount();
     key(row(el), "1");
-    const box = el.querySelectorAll<HTMLInputElement>(".pk-card[data-tech] .pk-tick")[1];
+    const box = el.querySelectorAll<HTMLElement>(".pk-card[data-tech] .pk-tick")[1];
     pointerdown(box);
     box.focus(); // the browser focuses on mousedown
     expect(box.isConnected).toBe(true); // a detached mousedown target loses its click
@@ -298,7 +324,7 @@ describe("technique picker", () => {
     const { el, api } = mount({}, { tax: withTexture() });
     key(row(el), "1");
     type(el, "chiaroscuro");
-    const radio = hi(el)!.querySelector<HTMLInputElement>('input[type="radio"]')!;
+    const radio = domainRow(el).querySelector<HTMLInputElement>('input[type="radio"]')!;
     radio.focus();
     expect(key(radio, " ").defaultPrevented).toBe(false); // the browser checks it
     expect(el.querySelector(".pk-msg")!.textContent).toBe("");
@@ -324,6 +350,19 @@ describe("technique picker", () => {
     const { el, api } = mount();
     key(row(el), "Enter");
     expect(api.addTags).not.toHaveBeenCalled();
+  });
+
+  it("apply_is_disabled_until_an_operation_is_chosen (design judgement #11)", () => {
+    const { el } = mount();
+    const apply = el.querySelector<HTMLButtonElement>(".pk-apply")!;
+    expect(apply.disabled).toBe(true);
+    key(row(el), "3");
+    expect(apply.disabled).toBe(false);
+    type(el, "zzz brand new");
+    newCard(el)!.click(); // the New technique form has its own Add button
+    expect(apply.disabled).toBe(true);
+    el.querySelector<HTMLButtonElement>(".pk-cancel")!.click();
+    expect(apply.disabled).toBe(false);
   });
 
   const twoDiff = (): NewTag[] =>
@@ -363,21 +402,97 @@ describe("technique picker", () => {
     const { el, api } = mount();
     key(row(el), "1");
     key(row(el), "ArrowDown"); // the first card is highlighted
-    el.querySelectorAll<HTMLInputElement>(".pk-card[data-tech] .pk-tick")[1].click();
+    el.querySelectorAll<HTMLElement>(".pk-card[data-tech] .pk-tick")[1].click();
     expect([...el.querySelectorAll<HTMLElement>(".pk-card.is-ticked")].map((c) => c.dataset.tech)).toEqual([cards(el)[1]]);
     key(row(el), "Enter");
     expect(sent(api)[0][1].map((t) => t.techniqueId)).toEqual([cards(el)[1]]);
   });
 
+  it("an option carries its tick as aria-selected and holds no control of its own (QA F4)", () => {
+    const { el } = mount();
+    key(row(el), "1");
+    const grid = el.querySelector<HTMLElement>(".pk-grid")!;
+    expect(grid.getAttribute("aria-multiselectable")).toBe("true");
+    const options = [...el.querySelectorAll<HTMLElement>('.pk-card[data-tech][role="option"]')];
+    expect(options.length).toBeGreaterThan(1);
+    for (const o of options) {
+      expect(o.querySelector("input, button, select, textarea, [tabindex]")).toBeNull(); // axe nested-interactive
+      expect(o.querySelector(".pk-tick")!.getAttribute("aria-hidden")).toBe("true");
+      expect(o.getAttribute("aria-selected")).toBe("false");
+    }
+    options[1].querySelector<HTMLElement>(".pk-tick")!.click(); // the tick still toggles on a click
+    const ticked = el.querySelectorAll<HTMLElement>('.pk-card[data-tech][aria-selected="true"]');
+    expect([...ticked].map((c) => c.dataset.tech)).toEqual([cards(el)[1]]);
+  });
+
+  it("a domain choice is a row under the grid, named for the highlighted technique (QA F4)", async () => {
+    const { el } = mount({}, { tax: withTexture() });
+    key(row(el), "1");
+    expect(domainRow(el).hidden).toBe(true); // nothing asks yet
+    type(el, "chiaroscuro");
+    const rowEl = domainRow(el);
+    expect(rowEl.hidden).toBe(false);
+    expect(hi(el)!.querySelector("input, fieldset")).toBeNull();
+    expect(rowEl.querySelector("legend")!.textContent).toBe("Domain for Chiaroscuro");
+    expect(rowEl.querySelector("legend")!.title).toBe("Domain for Chiaroscuro"); // the full name when it is cut
+    // Tab order: the grid's roving stop, then the domain row, then Apply.
+    const grid = el.querySelector(".pk-grid")!, apply = el.querySelector(".pk-apply")!;
+    expect(grid.compareDocumentPosition(rowEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rowEl.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const r = await axe.run(el, { runOnly: ["nested-interactive", "aria-required-children", "aria-required-parent"] });
+    expect(r.violations.map((v) => `${v.id} x${v.nodes.length}`)).toEqual([]);
+    const second = rowEl.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1];
+    second.focus();
+    search(el).value = "chiaroscuro "; // a repaint with the same highlight (focus stays put)
+    search(el).dispatchEvent(new Event("input", { bubbles: true }));
+    expect((document.activeElement as HTMLInputElement).value).toBe(second.value);
+    type(el, "");
+    expect(domainRow(el).hidden).toBe(true); // a highlight that does not ask clears it
+  });
+
+  it("the domain row's legend is a caption line of its own, cut with an ellipsis; its hairline matches the chips' (polish)", () => {
+    const css = readFileSync("src/styles.css", "utf8");
+    const rule = (sel: string) => css.split("\n").find((l: string) => l.startsWith(`${sel} {`)) ?? "";
+    const legend = rule(".pk-domainrow legend");
+    expect(legend).not.toMatch(/float/);
+    expect(legend).toMatch(/display: block/);
+    expect(legend).toMatch(/font-size: 12px/);
+    expect(legend).toMatch(/color: var\(--ink-2\)/);
+    expect(legend).toMatch(/text-overflow: ellipsis/);
+    expect(legend).toMatch(/white-space: nowrap/);
+    expect(rule(".pk-domains label")).toMatch(/white-space: nowrap/); // a radio and its name never part
+    const chips = rule(".pk-chips"), row = rule(".pk-domainrow");
+    expect(row).toMatch(/border-top: 1px solid var\(--line\)/);
+    expect(row.match(/padding[^;]*/)?.[0]).toBe("padding: 12px 0 0");
+    expect(chips).toMatch(/padding-top: 12px; border-top: 1px solid var\(--line\)/);
+  });
+
+  it("offers no New technique when the query is an existing technique's name (judge quick look 2)", () => {
+    const { el } = mount();
+    key(row(el), "1");
+    const name = el.querySelector(".pk-card[data-tech] .pk-name")!.textContent!;
+    type(el, `  ${name.toUpperCase().split(" ").join("   ")} `); // the backend's key: case and spacing only
+    expect(newCard(el)).toBeNull();
+    type(el, name.slice(0, -1)); // a part of a name is still new
+    expect(newCard(el)).not.toBeNull();
+  });
+
+  it("styles both picker-side search boxes' cancel buttons, not the native blue one (judge quick look 2)", () => {
+    const css = readFileSync("src/styles.css", "utf8");
+    const line = css.split("\n").find((l: string) => l.includes("::-webkit-search-cancel-button") && l.includes("appearance: none")) ?? "";
+    for (const sel of [".search input", ".pk-search", ".tx-search"]) expect(line).toContain(`${sel}::-webkit-search-cancel-button`);
+  });
+
   it("tick_box_on_an_ask_card_shows_its_radios_and_stays_unticked", () => {
     const { el } = mount({}, { tax: withTexture() });
     key(row(el), "1");
-    const box = el.querySelector<HTMLInputElement>('.pk-card[data-tech="chiaroscuro"] .pk-tick')!;
+    const box = el.querySelector<HTMLElement>('.pk-card[data-tech="chiaroscuro"] .pk-tick')!;
     box.click();
     const card = el.querySelector<HTMLElement>('.pk-card[data-tech="chiaroscuro"]')!;
     expect(card.classList.contains("is-hi")).toBe(true);
-    expect(card.querySelectorAll('input[type="radio"]')).toHaveLength(2);
-    expect(card.querySelector<HTMLInputElement>(".pk-tick")!.checked).toBe(false);
+    expect(domainRow(el).querySelectorAll('input[type="radio"]')).toHaveLength(2);
+    expect(card.getAttribute("aria-selected")).toBe("false");
+    expect(card.classList.contains("is-ticked")).toBe(false);
     expect(el.querySelector(".pk-msg")!.textContent).toBe("Choose a domain first.");
   });
 
@@ -411,6 +526,17 @@ describe("technique picker", () => {
     key(row(el), "1");
     expect(key(row(el), "ArrowRight").defaultPrevented).toBe(false);
     expect(hi(el)).toBeNull();
+  });
+
+  it("its Esc stays in the picker, so a lightbox around it stays open (D1)", () => {
+    const { el } = mount();
+    const host = el.parentElement!;
+    const outside = vi.fn();
+    host.addEventListener("keydown", outside);
+    key(search(el), "Escape"); // empty search: the picker closes itself
+    expect(el.isConnected).toBe(false);
+    expect(outside).not.toHaveBeenCalled();
+    host.removeEventListener("keydown", outside);
   });
 
   it("esc_clears_the_search_then_closes", () => {
@@ -457,18 +583,17 @@ describe("technique picker", () => {
 
     it("NameTaken shows the exact copy, and use it tags the existing one", async () => {
       const api = fakeApi();
-      vi.mocked(api.addTechnique).mockRejectedValueOnce("NameTaken:chiaroscuro");
+      // A name under another operation (Infer): New stays (an exact name in this operation is its card).
+      vi.mocked(api.addTechnique).mockRejectedValueOnce("NameTaken:scale-disparity");
       const { el } = mount({}, { api });
       key(row(el), "1");
-      type(el, "chiaroscuro ");
+      type(el, "scale disparity ");
       newCard(el)!.click();
       el.querySelector<HTMLFormElement>(".pk-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await flush();
-      expect(el.querySelector(".pk-msg")!.textContent).toBe("Already exists: Chiaroscuro — use it");
+      expect(el.querySelector(".pk-msg")!.textContent).toBe("Already exists: Scale disparity — use it");
       el.querySelector<HTMLButtonElement>(".pk-msg button")!.click();
-      expect(sent(api)).toEqual([
-        ["r", [{ operationId: "differentiate", techniqueId: "chiaroscuro", branchId: "differentiate.feature" }]],
-      ]);
+      expect(sent(api)).toEqual([["r", [{ operationId: "infer", techniqueId: "scale-disparity", branchId: "infer.semantic" }]]]);
     });
 
     it("TaxonomyReadOnly shows the copy", async () => {

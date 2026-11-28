@@ -16,8 +16,8 @@ const VERSION = "1.31.1";
 const NUPKG_URL = `https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/${VERSION}`;
 const NUPKG = { size: 159626394, sha256: "6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a" };
 
-// One CPU library per OS. macOS is arm64 only (B2).
-const BINARIES = {
+// One CPU library per OS. macOS is arm64 only (B2). Exported for release-check's checkBundle (R8).
+export const BINARIES = {
   "win32-x64": { path: "runtimes/win-x64/native/onnxruntime.dll", size: 17253728, sha256: "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c" },
   "darwin-arm64": { path: "runtimes/osx-arm64/native/libonnxruntime.dylib", size: 44830288, sha256: "2685dc296147c47b0dbd8e0615547b12fc0c445d158d1f374cbd0705d9626fdc" },
   "linux-x64": { path: "runtimes/linux-x64/native/libonnxruntime.so", size: 29345384, sha256: "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea" },
@@ -46,6 +46,10 @@ function extract(nupkg, members, dest) {
 }
 
 async function main() {
+  await fetchOrt();
+}
+
+async function fetchOrt() {
   const key = `${process.platform}-${process.arch}`;
   const binary = BINARIES[key];
   if (!binary) throw new Error(`no pinned ONNX Runtime build for ${key} (Windows x64, Linux x64 and macOS arm64 only)`);
@@ -92,10 +96,14 @@ async function main() {
   }
 }
 
-try {
-  await main();
-} catch (e) {
-  // A mismatched file was already deleted.
-  console.error(`fetch-ort: ${e.message}`);
-  process.exitCode = 1;
+// Run only as the script; release-check imports the pins.
+// ponytail: matched by file name, since D: here is a subst drive and the two paths differ.
+if (process.argv[1]?.endsWith("fetch-ort.mjs")) {
+  try {
+    await main();
+  } catch (e) {
+    // A mismatched file was already deleted.
+    console.error(`fetch-ort: ${e.message}`);
+    process.exitCode = 1;
+  }
 }

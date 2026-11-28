@@ -63,6 +63,9 @@ pub struct SimilarStatus {
     pub disk_bytes: u64,
     /// Artist copy from `similar/copy.rs` only.
     pub error: Option<String>,
+    /// Plan 6 B1: why this computer can't run Find similar (no AVX2, or macOS below 14), known
+    /// from start-up, so Settings and first run say so before any enable. Copy only.
+    pub unsupported: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -81,7 +84,8 @@ pub struct SimilarEnv {
     pub model_dir: PathBuf,
     pub spec: &'static ModelSpec,
     pub load: Box<Loader>,
-    pub has_avx2: fn() -> bool,
+    /// Plan 6 B1: set once at start-up (`unsupported_here`); read with no lock.
+    pub unsupported: Option<&'static str>,
     /// `download::agent` (HTTPS only); tests use a plain-http one for a local server.
     pub agent: fn() -> ureq::Agent,
 }
@@ -96,10 +100,40 @@ impl SimilarEnv {
                 SiglipEncoder::load(&ort_lib, dir, &SIGLIP_B16_Q8, INTRA_THREADS)
                     .map(|e| Box::new(e) as Box<dyn Embedder>)
             }),
-            has_avx2,
+            unsupported: unsupported_here(),
             agent: download::agent,
         }
     }
+}
+
+/// R1 and Plan 6 B1: why Find similar can't run here, or None. ORT is never loaded then.
+pub fn unsupported_here() -> Option<&'static str> {
+    if !has_avx2() {
+        return Some(copy::NO_AVX2);
+    }
+    #[cfg(target_os = "macos")]
+    if !macos_supported(os_version().as_deref()) {
+        return Some(copy::MACOS_14);
+    }
+    None
+}
+
+/// The OS version, or None when it can't be read. sysinfo 0.40 returns a Result here; compiled on
+/// every platform so the Windows build type-checks what the macOS guard calls (Linux CI and the
+/// macOS build found the mismatch first).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn os_version() -> Option<String> {
+    sysinfo::System::os_version().ok()
+}
+
+/// B1: the pinned ORT dylib needs macOS 14. The major version is parsed as a number, so 26 and
+/// later pass; an unreadable version fails open (Find similar then reports a load error, at worst).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // tested everywhere, called on macOS
+pub fn macos_supported(version: Option<&str>) -> bool {
+    version
+        .and_then(|v| v.split('.').next())
+        .and_then(|m| m.trim().parse::<u32>().ok())
+        .is_none_or(|major| major >= 14)
 }
 
 /// R1: ORT's x86_64 builds may need AVX2, and an illegal instruction can't be caught.
@@ -122,7 +156,7 @@ pub struct SimilarState {
     download_done: u64,
     indexed: usize,
     total: usize,
-    encoder: Option<Shared<Box<dyn Embedder>>>,
+    encoder: Option<Arc<dyn Embedder>>,
     store: Option<Shared<EmbStore>>,
     /// The library `store` (and the last pass) belongs to.
     root: Option<PathBuf>,
@@ -139,6 +173,9 @@ pub struct SimilarState {
     pending: Vec<String>,
     /// Hashes that failed to index in this library: not retried until it is reopened.
     failed: HashSet<String>,
+    /// Plan 6 Task 2: hashes whose thumbnail was rebuilt while a pass ran; its `Finished`
+    /// does not record them as failed.
+    retry: HashSet<String>,
     last_emit: Option<Instant>,
 }
 
@@ -191,6 +228,10 @@ fn build_status<R: Runtime>(app: &AppHandle<R>) -> SimilarStatus {
         total,
         disk_bytes: disk_bytes(model_dir.as_deref(), root.as_deref()),
         error,
+        unsupported: app
+            .try_state::<SimilarEnv>()
+            .and_then(|e| e.unsupported)
+            .map(String::from),
     }
 }
 
@@ -242,7 +283,8 @@ fn set_find_similar(st: &AppState, v: FindSimilar) -> Result<(), String> {
 enum Failure {
     Download(DlError),
     Load(LoadError),
-    NoAvx2,
+    /// No AVX2, or macOS below 14 (B1): the copy itself.
+    Unsupported(&'static str),
     Other(String),
 }
 
@@ -258,9 +300,9 @@ fn record_failure<R: Runtime>(app: &AppHandle<R>, run: u64, f: Failure) {
             eprintln!("Find similar: the model couldn't load: {e:?}");
             copy::load(e)
         }
-        Failure::NoAvx2 => {
-            eprintln!("Find similar: this processor has no AVX2");
-            copy::NO_AVX2
+        Failure::Unsupported(why) => {
+            eprintln!("Find similar: unsupported here: {why}");
+            why
         }
         Failure::Other(e) => {
             eprintln!("Find similar: {e}");
@@ -322,8 +364,8 @@ fn pipeline<R: Runtime>(app: &AppHandle<R>, run: u64, cancel: &AtomicBool) {
         );
     };
     // R1: before the download as well as the load.
-    if !(env.has_avx2)() {
-        return record_failure(app, run, Failure::NoAvx2);
+    if let Some(why) = env.unsupported {
+        return record_failure(app, run, Failure::Unsupported(why));
     }
     // A cancelled download from an earlier run may still sit in a read: wait it out, so two
     // writers never share one `.part` (task review).
@@ -372,11 +414,14 @@ fn pipeline<R: Runtime>(app: &AppHandle<R>, run: u64, cancel: &AtomicBool) {
         if s.run != run {
             return; // disabled meanwhile: the encoder drops here
         }
-        s.encoder = Some(Arc::new(Mutex::new(encoder)));
+        s.encoder = Some(Arc::from(encoder));
         s.phase = Phase::Ready;
     }
-    publish(app, true);
-    start_hook(app);
+    // N5: the start hook publishes Indexing (or Ready) itself; Ready goes out here only when it
+    // did not, so the status bar never flashes "ready" before "indexing 0 of N".
+    if !start_hook(app) {
+        publish(app, true);
+    }
 }
 
 /// The indexer's events. Takes `similar`, and the state lock in `publish`; never joins (the
@@ -384,13 +429,13 @@ fn pipeline<R: Runtime>(app: &AppHandle<R>, run: u64, cancel: &AtomicBool) {
 fn on_index<R: Runtime>(app: &AppHandle<R>, run: u64, base: usize) -> Box<dyn Fn(IdxEvent) + Send> {
     let app = app.clone();
     Box::new(move |e| match e {
-        IdxEvent::Progress { done, .. } => {
+        IdxEvent::Progress { embedded, .. } => {
             {
                 let mut s = similar_of(&app);
                 if s.indexer_run != run {
                     return;
                 }
-                s.indexed = base + done;
+                s.indexed = base + embedded; // only what is in the store (3b (b))
             }
             publish(&app, false);
         }
@@ -413,9 +458,13 @@ fn on_index<R: Runtime>(app: &AppHandle<R>, run: u64, base: usize) -> Box<dyn Fn
                     return;
                 }
                 for (hash, why) in failed {
+                    if s.retry.contains(&hash) {
+                        continue; // its thumbnail was rebuilt meanwhile (Plan 6 Task 2)
+                    }
                     eprintln!("Find similar: couldn't index {hash}: {why}");
                     s.failed.insert(hash);
                 }
+                s.retry.clear();
             }
             // A short thread takes this run's indexer and joins it, never the worker itself.
             let app = app.clone();
@@ -451,10 +500,11 @@ fn reap<R: Runtime>(app: &AppHandle<R>, run: u64) {
 /// B4: the start pass, with no lock held by the caller. Starts an indexer only when Find
 /// similar is ready and none runs, for whichever library is open. Single-flight. It prunes
 /// hashes no longer in the library (R7) and saves that before the indexer starts, so the
-/// indexer stays the only writer of `embeddings.bin` while it runs.
-pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) {
+/// indexer stays the only writer of `embeddings.bin` while it runs. `true` when it published a
+/// status (Ready or Indexing), so the caller need not (N5: no Ready flash before Indexing).
+pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) -> bool {
     let Some(env) = app.try_state::<SimilarEnv>() else {
-        return;
+        return false;
     };
     let st = app.state::<AppState>();
     let _one = lock(&st.similar_start);
@@ -476,7 +526,7 @@ pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) {
         })
     };
     let Some((root, items)) = snapshot else {
-        return;
+        return false;
     };
     let (gen_arc, encoder, store, failed) = {
         let mut s = lock(&st.similar);
@@ -484,10 +534,10 @@ pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) {
             || !s.phase.searchable()
             || s.indexer.is_some()
         {
-            return;
+            return false;
         }
         let Some(encoder) = s.encoder.clone() else {
-            return;
+            return false;
         };
         let same = s.root.as_deref() == Some(root.as_path());
         if !same {
@@ -511,7 +561,7 @@ pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) {
     };
     // Not after a switch or a disable (AGY #2): that library's pass is no longer ours to save.
     if gen_arc.load(Ordering::SeqCst) != generation {
-        return;
+        return false;
     }
     if let Some(bytes) = save
         && let Err(e) = crate::library::write_atomic(&embeddings_path(&root), &bytes)
@@ -523,7 +573,7 @@ pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) {
         || !s.phase.searchable()
         || s.indexer.is_some()
     {
-        return; // switched, disabled or started meanwhile: that path runs its own pass
+        return false; // switched, disabled or started meanwhile: that path runs its own pass
     }
     s.store = Some(store.clone());
     s.root = Some(root.clone());
@@ -534,7 +584,7 @@ pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) {
         s.phase = Phase::Ready;
         drop(s);
         publish(app, true);
-        return;
+        return true;
     }
     s.indexer_run += 1;
     let run = s.indexer_run;
@@ -560,6 +610,19 @@ pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) {
     s.indexer = Some(indexer);
     drop(s);
     publish(app, true);
+    true
+}
+
+/// Plan 6 Task 2: these hashes' thumbnails were just rebuilt, so the next pass indexes them.
+/// Takes `similar` only; the caller then runs the start hook with no lock held.
+pub(crate) fn retry<R: Runtime>(app: &AppHandle<R>, hashes: &[String]) {
+    let mut s = similar_of(app);
+    for h in hashes {
+        s.failed.remove(h);
+    }
+    if s.indexer.is_some() {
+        s.retry.extend(hashes.iter().cloned());
+    }
 }
 
 /// B4: takes the indexer out and bumps the generation, so the old worker's `still_current()`
@@ -569,6 +632,7 @@ pub(super) fn detach_indexer(st: &AppState) -> Option<Indexer> {
     s.generation.fetch_add(1, Ordering::SeqCst);
     s.indexer_run += 1;
     s.failed.clear(); // a reopened library retries what failed
+    s.retry.clear();
     if matches!(s.phase, Phase::Indexing | Phase::Paused) {
         s.phase = Phase::Ready;
     }
@@ -636,7 +700,7 @@ pub fn resume_on_start<R: Runtime>(app: &AppHandle<R>) {
 
 /// Stops everything: the pipeline goes stale, the download cancels, the indexer and the
 /// encoder come out. The caller joins and drops them with no state or `similar` lock held.
-fn shut_down(st: &AppState) -> (Option<Indexer>, Option<Shared<Box<dyn Embedder>>>) {
+fn shut_down(st: &AppState) -> (Option<Indexer>, Option<Arc<dyn Embedder>>) {
     let mut s = lock(&st.similar);
     s.run += 1;
     s.download_cancel.store(true, Ordering::SeqCst);
@@ -653,11 +717,7 @@ fn shut_down(st: &AppState) -> (Option<Indexer>, Option<Shared<Box<dyn Embedder>
 }
 
 /// The encoder, the store and the spec a search needs.
-type QueryParts = (
-    Shared<Box<dyn Embedder>>,
-    Shared<EmbStore>,
-    &'static ModelSpec,
-);
+type QueryParts = (Arc<dyn Embedder>, Shared<EmbStore>, &'static ModelSpec);
 
 /// The model's query parts, or `FindSimilarOff` unless the phase is Ready, Indexing or Paused.
 fn ready<R: Runtime>(app: &AppHandle<R>) -> Result<QueryParts, String> {
@@ -707,12 +767,12 @@ fn hits<R: Runtime>(
 }
 
 /// A file outside the library, decoded once in memory (R8): never copied or imported.
-fn file_vector(enc: &Shared<Box<dyn Embedder>>, path: &Path) -> Result<Vec<f32>, String> {
+fn file_vector(enc: &Arc<dyn Embedder>, path: &Path) -> Result<Vec<f32>, String> {
     let d = decode_srgb(path).map_err(|e| match e {
         Skip::TooLarge(_) => "TooLarge".to_string(),
         _ => "Unreadable".to_string(),
     })?;
-    lock(enc).image(&on_white(&d.rgba)).map_err(|e| {
+    enc.image(&on_white(&d.rgba)).map_err(|e| {
         eprintln!("Find similar: couldn't embed the dropped image: {e}");
         copy::UNKNOWN.to_string()
     })
@@ -759,7 +819,17 @@ pub fn similar_remove_model<R: Runtime>(app: AppHandle<R>) -> Result<SimilarStat
     if let Some(i) = indexer {
         i.stop();
     }
-    drop(encoder); // the model files are closed before they are deleted
+    // The model files are closed before they are deleted: a search (or a lazy text load) that
+    // cloned the encoder before shut_down still holds it, and Windows refuses to delete an open
+    // file. Wait for those to finish.
+    // ponytail: polls every 10 ms, capped at 2 s; a search takes well under that.
+    if let Some(enc) = encoder {
+        let until = Instant::now() + Duration::from_secs(2);
+        while Arc::strong_count(&enc) > 1 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(enc);
+    }
     if let Err(e) = set_find_similar(&st, FindSimilar::Off) {
         publish(&app, true); // the phase is Off already
         return Err(e);
@@ -831,7 +901,7 @@ pub fn similar_by_ref<R: Runtime>(app: AppHandle<R>, id: String) -> Result<Vec<S
 #[tauri::command(async)]
 pub fn similar_by_text<R: Runtime>(app: AppHandle<R>, q: String) -> Result<Vec<SimHit>, String> {
     let (encoder, store, spec) = ready(&app)?;
-    let v = lock(&encoder).text(&q).map_err(|e| {
+    let v = encoder.text(&q).map_err(|e| {
         eprintln!("Find similar: the text query failed: {e}");
         copy::UNKNOWN.to_string()
     })?;
@@ -897,7 +967,7 @@ mod tests {
     }
 
     impl Embedder for Fake {
-        fn image(&mut self, rgb: &image::RgbImage) -> Result<Vec<f32>, String> {
+        fn image(&self, rgb: &image::RgbImage) -> Result<Vec<f32>, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(self.sleep);
             let (w, h) = rgb.dimensions();
@@ -914,7 +984,7 @@ mod tests {
             crate::similar::encoder::l2(&mut v);
             Ok(v)
         }
-        fn text(&mut self, _q: &str) -> Result<Vec<f32>, String> {
+        fn text(&self, _q: &str) -> Result<Vec<f32>, String> {
             Ok(at_cos(1.0, 1))
         }
         fn dim(&self) -> usize {
@@ -1009,7 +1079,7 @@ mod tests {
                     Err(LoadError::Lib("LoadLibraryExW failed: raw ORT text".into()))
                 }
             }),
-            has_avx2: avx2,
+            unsupported: (!avx2()).then_some(copy::NO_AVX2),
             agent: download::local_test_agent,
         });
         let h = e.handle();
@@ -1101,10 +1171,10 @@ mod tests {
         s.phase = Phase::Ready;
         s.root = Some(r.root());
         s.store = Some(Arc::new(Mutex::new(store)));
-        s.encoder = Some(Arc::new(Mutex::new(Box::new(Fake {
+        s.encoder = Some(Arc::new(Fake {
             calls: r.calls.clone(),
             sleep: Duration::ZERO,
-        }) as Box<dyn Embedder>)));
+        }));
     }
 
     fn refs(r: &Rig) -> Vec<Reference> {
@@ -1173,7 +1243,13 @@ mod tests {
         let r = rig_with(Duration::ZERO, || true, false);
         similar_enable(r.h()).unwrap();
         let s = r.wait("error", |s| s.phase == Phase::Error);
-        assert_eq!(s.error.as_deref(), Some(copy::CANT_START));
+        // The rig's loader fails at the Lib stage (G9: Windows names Microsoft's runtime).
+        let want = if cfg!(windows) {
+            copy::NO_VCREDIST
+        } else {
+            copy::CANT_START
+        };
+        assert_eq!(s.error.as_deref(), Some(want));
         assert_eq!(r.e.settings().find_similar, FindSimilar::Off);
         assert_eq!(
             similar_by_text(r.h(), "x".into()),
@@ -1184,11 +1260,116 @@ mod tests {
     #[test]
     fn no_avx2_turns_off() {
         let r = rig_with(Duration::ZERO, || false, true);
+        // B1: known before any enable, so Settings and first run can say so.
+        assert_eq!(r.status().unsupported.as_deref(), Some(copy::NO_AVX2));
         similar_enable(r.h()).unwrap();
         let s = r.wait("error", |s| s.phase == Phase::Error);
         assert_eq!(s.error.as_deref(), Some(copy::NO_AVX2));
         assert_eq!(r.loads.load(Ordering::SeqCst), 0);
         assert_eq!(r.e.settings().find_similar, FindSimilar::Off);
+    }
+
+    #[test]
+    fn macos_guard_by_version() {
+        // B1: 13 is too old; 14 and 26 run; an unreadable version fails open.
+        assert!(!macos_supported(Some("13.6.1")));
+        assert!(macos_supported(Some("14.0")));
+        assert!(macos_supported(Some("26.1")));
+        assert!(macos_supported(None));
+        assert!(macos_supported(Some("unknown")));
+    }
+
+    #[test]
+    fn a_supported_computer_says_nothing() {
+        assert_eq!(rig().status().unsupported, None);
+    }
+
+    /// Every status the app emits from now on, as JSON.
+    fn statuses(r: &Rig) -> Arc<Mutex<Vec<serde_json::Value>>> {
+        use tauri::Listener;
+        let log = Arc::new(Mutex::new(vec![]));
+        let l = log.clone();
+        r.h().listen_any(STATUS_EVENT, move |e| {
+            lock(&l).push(serde_json::from_str(e.payload()).unwrap())
+        });
+        log
+    }
+
+    #[test]
+    fn text_search_never_waits_for_an_image_encode() {
+        // Plan 6 3b, the encoder lock split: a text query answers while the indexer is mid-encode.
+        let r = rig_with(Duration::from_millis(1500), || true, true);
+        r.import(&["small.jpg", "p3_red.png"]);
+        similar_enable(r.h()).unwrap();
+        r.wait("indexing", |s| s.phase == Phase::Indexing);
+        while r.calls.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t0 = Instant::now();
+        similar_by_text(r.h(), "a poster".into()).unwrap();
+        let took = t0.elapsed();
+        assert!(
+            took < Duration::from_millis(700),
+            "text search waited {took:?} on an image encode"
+        );
+    }
+
+    #[test]
+    fn loading_goes_straight_to_indexing() {
+        // N5: no "ready" flash between Loading and Indexing when the library needs indexing.
+        let r = rig();
+        r.import(&["small.jpg", "p3_red.png"]);
+        let log = statuses(&r);
+        similar_enable(r.h()).unwrap();
+        r.wait("indexed", |s| s.phase == Phase::Ready && s.indexed == 2);
+        let phases: Vec<String> = lock(&log)
+            .iter()
+            .map(|s| s["phase"].as_str().unwrap().to_string())
+            .collect();
+        let at = phases.iter().rposition(|p| p == "loading").unwrap();
+        assert_eq!(
+            phases.get(at + 1).map(String::as_str),
+            Some("indexing"),
+            "{phases:?}"
+        );
+    }
+
+    #[test]
+    fn remove_waits_for_a_search_still_holding_the_encoder() {
+        // 3b review: a search (or a lazy text load) can hold the encoder while Remove runs; the
+        // delete waits for it, so Windows never refuses an open model file.
+        let r = rig();
+        r.import(&["small.jpg"]);
+        enable_ready(&r);
+        let held = r.similar().encoder.clone().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            tx.send(Instant::now()).unwrap();
+            drop(held);
+        });
+        similar_remove_model(r.h()).unwrap();
+        let done = Instant::now();
+        let released = rx.recv().unwrap();
+        assert!(
+            done >= released,
+            "the delete ran while a search still held the encoder"
+        );
+        assert!(!r.model.path().exists());
+    }
+
+    #[test]
+    fn a_remove_never_publishes_the_old_size() {
+        // N2: every status a successful remove publishes reports no disk use.
+        let r = rig();
+        r.import(&["small.jpg"]);
+        enable_ready(&r);
+        r.wait("indexed", |s| s.indexed == 1);
+        let log = statuses(&r);
+        similar_remove_model(r.h()).unwrap();
+        let seen = lock(&log).clone();
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|s| s["diskBytes"] == 0), "{seen:?}");
     }
 
     #[test]
@@ -1459,7 +1640,8 @@ mod tests {
                 Failure::Load(LoadError::Model(raw.into())),
                 copy::CANT_START,
             ),
-            (Failure::NoAvx2, copy::NO_AVX2),
+            (Failure::Unsupported(copy::NO_AVX2), copy::NO_AVX2),
+            (Failure::Unsupported(copy::MACOS_14), copy::MACOS_14),
             (Failure::Other(raw.into()), copy::UNKNOWN),
         ];
         for (f, want) in cases {
@@ -1471,5 +1653,79 @@ mod tests {
             assert_eq!(e, want);
             assert!(!e.contains(raw) && !e.contains("503"));
         }
+    }
+
+    /// Plan 6 Task 2: opens `libB` (small.jpg, then p3_red.png) with small.jpg's thumbnails gone
+    /// and its rebuild slowed, so the first pass fails it before the rebuild lands.
+    fn open_with_missing_thumb(r: &Rig) -> String {
+        let b = other_library(r, "libB", &["small.jpg", "p3_red.png"]);
+        let (root, x) = {
+            let st = r.e.app.state::<AppState>();
+            let open = lock(&st.open);
+            let lib = &open.as_ref().unwrap().lib;
+            let x = lib
+                .data
+                .references
+                .iter()
+                .find(|x| x.title == "small")
+                .unwrap()
+                .hash
+                .clone();
+            (lib.root.clone(), x)
+        };
+        for size in [256, 1024] {
+            fs::remove_file(thumb_path_in(&root, &x, size).unwrap()).unwrap();
+        }
+        crate::integrity::tests::SLOW
+            .lock()
+            .unwrap()
+            .push((root, Duration::from_millis(300)));
+        open_library(r.h(), r.e.lib.clone()).unwrap();
+        enable_ready(r);
+        open_library(r.h(), b).unwrap();
+        x
+    }
+
+    /// Until `x`'s embedding is in the store and the phase is Ready. Not `indexed`: a pass's
+    /// progress counts failed images too (`indexer.rs`), until the next pass recounts.
+    fn wait_embedded(r: &Rig, x: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let done = {
+                let s = r.similar();
+                s.phase == Phase::Ready && s.store.as_ref().is_some_and(|st| lock(st).has(x))
+            };
+            if done {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{x} never embedded: {:?}",
+                r.status()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn rebuilt_thumb_is_indexed() {
+        let r = rig();
+        let x = open_with_missing_thumb(&r);
+        wait_embedded(&r, &x);
+        assert_eq!(r.status().total, 2);
+        assert!(!r.similar().failed.contains(&x));
+    }
+
+    #[test]
+    fn rebuilt_thumb_is_indexed_after_running_pass() {
+        // The pass fails small.jpg at once, then spends 1.5 s on p3_red.png: the rebuild lands
+        // while it runs, and its Finished must not record small.jpg as failed.
+        let r = rig_with(Duration::from_millis(1500), || true, true);
+        let x = open_with_missing_thumb(&r);
+        r.wait("indexing", |s| s.phase == Phase::Indexing);
+        wait_embedded(&r, &x);
+        assert_eq!(r.status().total, 2);
+        assert!(!r.similar().failed.contains(&x));
+        assert!(r.similar().retry.is_empty());
     }
 }

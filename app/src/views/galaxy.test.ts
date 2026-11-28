@@ -203,6 +203,14 @@ describe("Galaxy", () => {
     const names = [...row.querySelectorAll(".gx-shares i")].map((i) => i.textContent);
     expect(names).toEqual(["Chiaroscuro", seed.techniques.find((x) => x.id === "rim-light")!.name]);
     expect(row.querySelector(".mono")!.textContent).toBe("0.80");
+    // Design review F4: the selection's first tag path, as the Tree and Radial show it.
+    const cell = (l: string) => t.host.querySelector(`.insp-crumb .cell[data-level="${l}"] .v`)?.textContent;
+    expect(cell("tech")).toBe("Chiaroscuro");
+    expect(cell("ref")).toBe("Plate a");
+    expect(cell("op")).not.toBe("");
+    // One live line outside the re-rendered inspector says the selection (design review).
+    expect(t.host.querySelector("[data-gx-live]")!.textContent).toBe("Plate a");
+    expect(t.host.querySelector(".gx-insp [aria-live]")).toBeNull();
     t.host.querySelector<HTMLButtonElement>("[data-open-ref]")!.click();
     expect(t.openReference).toHaveBeenCalledWith("a");
   });
@@ -479,6 +487,25 @@ describe("Galaxy", () => {
     await settle();
     t.wk.finish();
     expect(t.host.textContent).toContain("Tag references to see them cluster.");
+  });
+
+  it("idle_inspector_and_faint_untagged (design judgement #3)", async () => {
+    const t = setup();
+    await settle();
+    const snap = snapOf(["a", "b", "c"], 2);
+    snap.refs.set("c", refOf("c", []));
+    t.change(snap);
+    await settle();
+    t.wk.finish();
+    await settle();
+    const nodes = t.sc.calls.nodes[t.sc.calls.nodes.length - 1];
+    const a = nodes.find((n) => n.id === "a")!, c = nodes.find((n) => n.id === "c")!;
+    expect(c.kind === "ref" && c.faint).toBe(true);
+    expect(a.kind === "ref" && !a.faint).toBe(true);
+    expect((c as { size: number }).size).toBeLessThan((a as { size: number }).size);
+    expect(t.host.textContent).toContain("Select a reference to see its strongest neighbours.");
+    expect(t.host.textContent).toContain("2 tagged · 1 untagged");
+    expect(t.host.textContent).toContain("Shift-click a second reference to compare");
   });
 
   it("destroy_terminates_worker", async () => {

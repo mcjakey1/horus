@@ -10,6 +10,7 @@ import { EXTRA_INKS, opInk, opLabel, SEED_INK } from "../ops";
 import { tileBox, type Box } from "../reference/tile";
 import { branchLabel, confirmDelete, openMoveBranches, openMoveTags, READ_ONLY, refsUsing, Said, sayError } from "./move-tags";
 import { mountTechniqueForm } from "./technique-form";
+import { glyphFor } from "../glyphs/glyphs";
 
 export { READ_ONLY, sayError } from "./move-tags";
 
@@ -28,6 +29,8 @@ export type InspectorOpts = {
   notice?(html: string): void;
   /** Task 10, additive: after Enter saves a field, focus goes back to the canvas (C19). */
   focusCanvas?(): void;
+  /** The Radial's centred operation: the crumb's operation while nothing is selected (design review F6). */
+  centreOp?: string;
 };
 
 /** Mirrors commands.rs DOMAIN_ICONS (C8); shown as their descriptions until Plan 6 draws them. */
@@ -61,7 +64,8 @@ const TILE = 64;
 const place = (el: HTMLElement, b: Box) =>
   Object.assign(el.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
 
-function crumbHTML(cells: (string | undefined)[]): string {
+/** The four-cell path (Principle 4); the Galaxy shows it too (design review F4). */
+export function crumbHTML(cells: (string | undefined)[]): string {
   const keys = [["op", "01 Operation"], ["domain", "02 Domain"], ["tech", "03 Technique"], ["ref", "04 Reference"]];
   return `<div class="record insp-crumb">${keys
     .map(([level, k], i) => `<div class="cell" data-level="${level}"><span class="k">${k}</span><span class="v${i === 1 ? "" : " serif"}">${esc(cells[i] ?? "")}</span></div>`)
@@ -119,7 +123,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
   // The path, to the depth of the selection.
   const branchId = node?.kind === "branch" ? node.branchId : node?.kind === "tech" ? node.parents[0] : node?.kind === "ref" ? node.via.branchId : undefined;
   const br = branchId ? N.branch(branchId) : undefined;
-  const opId = node?.kind === "op" ? node.opId : br?.operationId;
+  const opId = node?.kind === "op" ? node.opId : (br?.operationId ?? (sel ? undefined : opts.centreOp));
   const refNode = node?.kind === "ref" ? node : undefined;
   const crumb = crumbHTML([
     opId ? opLabel(tax, opId).name : undefined,
@@ -146,7 +150,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
   } else if (node.kind === "op") {
     const op = tax.operations.find((o) => o.id === node.opId)!;
     if (!E)
-      body = `<p class="insp-plain">${esc(op.plainLabel)}</p><h2 class="insp-title" tabindex="-1">${esc(op.name)}</h2>
+      body = `<h2 class="insp-title" tabindex="-1">${esc(op.name)}</h2><p class="insp-plain">${esc(op.plainLabel)}</p>
       <p class="insp-desc">${esc(op.description)}</p>`;
     else {
       // Every swatch's ink resolves through opInk: the current one, the seed ink back (I3, sent
@@ -157,7 +161,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
       if (Object.prototype.hasOwnProperty.call(SEED_INK, op.id) && inkAs(null) !== cur) swatches.push({ ink: "seed", base: inkAs(null) });
       for (const k of EXTRA_INKS)
         if (k !== op.color && !tax.operations.some((o) => o.id !== op.id && o.color === k)) swatches.push({ ink: k, base: inkAs(k) });
-      body = `<p class="insp-plain">${edit("plainLabel", op.plainLabel)}</p><h2 class="insp-title" tabindex="-1">${edit("name", op.name)}</h2>
+      body = `<h2 class="insp-title" tabindex="-1">${edit("name", op.name)}</h2><p class="insp-plain">${edit("plainLabel", op.plainLabel)}</p>
       ${area("Description", op.description)}
       <div class="insp-inks" role="group" aria-label="Ink">${swatches
         .map((w, i) => `<button class="insp-ink" data-ink="${w.ink}" aria-label="${INK_NAME[w.base] ?? "Neutral"}" aria-pressed="${i === 0}"></button>`)
@@ -173,7 +177,8 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
     body = E
       ? `<h2 class="insp-title" tabindex="-1">${edit("name", d?.name ?? node.domainId)}</h2>${area("Description", d?.description ?? "")}
       <h3 class="insp-h">Icon</h3><div class="insp-icons" role="group" aria-label="Icon">${DOMAIN_ICONS.map(
-        (i) => `<button class="insp-icon" data-icon="${esc(i)}" aria-pressed="${i === d?.icon}">${esc(i)}</button>`).join("")}</div>`
+        // The glyph, named (and titled) by its description (Plan 6 art).
+        (i) => `<button class="insp-icon" data-icon="${esc(i)}" aria-pressed="${i === d?.icon}" aria-label="${esc(i)}" title="${esc(i)}">${glyphFor(i)}</button>`).join("")}</div>`
       : `<h2 class="insp-title" tabindex="-1">${esc(d?.name ?? node.domainId)}</h2><p class="insp-desc">${esc(d?.description ?? "")}</p>`;
     body += `
       <div class="insp-list">${(g.children.get(node.id) ?? [])
@@ -185,7 +190,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
     const tiles = (g.children.get(node.id) ?? []).map((id) => {
       const r = g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>;
       const ref = s.refs.get(r.refId)!;
-      return `<button class="thumb" data-open="${esc(ref.id)}" title="${esc(ref.title)}"><span class="t"><span class="tplate">${opts.assetUrl ? `<img alt="" src="${esc(opts.assetUrl(ref.thumb256))}">` : ""}</span>${r.via.region ? `<span class="treg"></span>` : ""}</span></button>`;
+      return `<button class="thumb" data-open="${esc(ref.id)}" title="${esc(ref.title)}" aria-label="Open ${esc(ref.title)}"><span class="t"><span class="tplate">${opts.assetUrl ? `<img alt="" src="${esc(opts.assetUrl(ref.thumb256))}">` : ""}</span>${r.via.region ? `<span class="treg"></span>` : ""}</span></button>`;
     });
     const refsHTML = `<h3 class="insp-h">References ${count(node.count)}</h3>
       ${tiles.length ? `<div class="thumbs">${tiles.join("")}</div>` : `<p class="none">No reference has this technique yet.</p>`}`;

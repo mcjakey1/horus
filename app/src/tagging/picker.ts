@@ -4,10 +4,18 @@
 // Change, which goes through the store. Sections re-render on their own, so the search keeps focus.
 import type { Api, Change, DemoExample, NewTag, Region, Tag, TagFor, Technique } from "../api";
 import { esc } from "../esc";
+import { glyphFor } from "../glyphs/glyphs";
 import { digitOf, isTextEntry } from "../keys";
 import { opInk, opLabel } from "../ops";
 import type { Store } from "../store";
 import { domainChoice, examplesFor, rankByQuery, techniquesFor } from "./model";
+
+/** The technique's glyph (Plan 6 art), named by its icon description; a custom technique (no
+ * icon) draws the plain square, as decoration only. The SVGs are static repo data. */
+const glyphSpan = (icon: string) =>
+  icon
+    ? `<span class="pk-icon" role="img" aria-label="${esc(icon)}">${glyphFor(icon)}</span>`
+    : `<span class="pk-icon" aria-hidden="true">${glyphFor(icon)}</span>`;
 
 export type PickerOpts = {
   refId: string;
@@ -43,13 +51,14 @@ export function mountPicker(
   el.innerHTML = `
     <div class="pk-ops" role="group" aria-label="Operation"></div>
     <input class="pk-search" type="search" autocomplete="off" aria-label="Search techniques" placeholder="Search techniques — “moody”, “spotlight”…">
-    <div class="pk-grid" role="listbox" aria-label="Techniques"></div>
+    <div class="pk-grid"></div>
+    <div class="pk-domainrow" hidden></div>
     <div class="pk-form-slot"></div>
     <div class="pk-foot"><p class="pk-msg" role="status"></p><button type="button" class="text-btn pk-apply">Apply</button></div>
     <div class="pk-chips" role="group" aria-label="Tags on this reference"></div>`;
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => el.querySelector<T>(s)!;
-  const opsEl = $(".pk-ops"), search = $<HTMLInputElement>(".pk-search"), grid = $(".pk-grid");
-  const slot = $(".pk-form-slot"), msg = $(".pk-msg"), chips = $(".pk-chips");
+  const opsEl = $(".pk-ops"), search = $<HTMLInputElement>(".pk-search"), grid = $(".pk-grid"), domainRow = $(".pk-domainrow");
+  const slot = $(".pk-form-slot"), msg = $(".pk-msg"), chips = $(".pk-chips"), applyBtn = $<HTMLButtonElement>(".pk-apply");
 
   const tax = () => store.tax;
   const hasOp = (id: string) => tax().operations.some((o) => o.id === id);
@@ -73,7 +82,11 @@ export function mountPicker(
   };
   const withRegion = <T extends object>(t: T): T => (opts.region ? { ...t, region: opts.region } : t);
   const visible = (): Technique[] => (S.op ? rankByQuery(techniquesFor(tax(), S.op), S.q) : []); // best match first (QA F1)
-  const showNew = () => !!S.op && S.q.trim() !== "";
+  // The backend's name key (taxonomy.rs name_key): case and spacing only. An exact name in this
+  // operation is its card, not a new technique; one only under another operation keeps New, whose
+  // NameTaken answer offers "use it" (tags it under its own operation).
+  const nameKey = (s: string) => s.trim().split(/\s+/).join(" ").toLowerCase();
+  const showNew = () => !!S.op && S.q.trim() !== "" && !visible().some((t) => nameKey(t.name) === nameKey(S.q));
   const count = () => visible().length + (showNew() ? 1 : 0);
   const hiIndex = () => (S.nav ? Math.min(S.hi, count() - 1) : S.q.trim() ? 0 : -1);
   const tickOf = (techId: string) => S.ticks.findIndex((t) => t.operationId === S.op && t.techniqueId === techId);
@@ -100,7 +113,7 @@ export function mountPicker(
       opsEl.innerHTML = list
         .map((o, i) => {
           const l = opLabel(tax(), o.id);
-          return `<button type="button" class="pk-op" data-op="${esc(o.id)}" aria-pressed="${o.id === S.op}" aria-keyshortcuts="${i + 1}" tabindex="${o.id === stop ? 0 : -1}"><span class="pk-sw" aria-hidden="true"></span><span class="serif">${esc(l.plain)}</span><span class="mono">${esc(l.name)}</span></button>`;
+          return `<button type="button" class="pk-op" data-op="${esc(o.id)}" aria-pressed="${o.id === S.op}" aria-keyshortcuts="${i + 1}" tabindex="${o.id === stop ? 0 : -1}"><span class="pk-sw" aria-hidden="true"></span><span class="serif">${esc(l.plain)}</span><span class="pk-opname">${esc(l.name)}</span></button>`;
         })
         .join("");
       opsEl.querySelectorAll<HTMLElement>(".pk-op").forEach((b) => b.style.setProperty("--c", opInk(tax(), b.dataset.op!).base));
@@ -119,21 +132,53 @@ export function mountPicker(
       .join("");
   }
 
+  /** A technique with one domain names it on its card (plain text). */
   function domainHTML(t: Technique) {
     const d = domainChoice(tax(), S.op!, t.id);
-    if ("branchId" in d) return `<span class="pk-domain">${esc(domainName(d.branchId))}</span>`;
+    return "branchId" in d ? `<span class="pk-domain">${esc(domainName(d.branchId))}</span>` : "";
+  }
+
+  /** QA F4: a technique that asks for a domain gets its radios in a row under the grid, never inside
+   * its option (axe nested-interactive). The legend names the highlighted technique. */
+  function renderDomainRow(t: Technique | undefined) {
+    const d = t && S.op ? domainChoice(tax(), S.op, t.id) : null;
+    if (!t || !d || "branchId" in d) {
+      domainRow.hidden = true;
+      domainRow.innerHTML = "";
+      return;
+    }
     const picked = S.branch.get(t.id);
-    return `<fieldset class="pk-domains"><legend class="sr-only">Domain for ${esc(t.name)}</legend>${d.ask
+    const focused = domainRow.contains(document.activeElement) ? (document.activeElement as HTMLInputElement).value : null;
+    domainRow.hidden = false;
+    domainRow.innerHTML = `<fieldset class="pk-domains" data-tech="${esc(t.id)}"><legend title="Domain for ${esc(t.name)}">Domain for ${esc(t.name)}</legend>${d.ask
       .map(
         (b) =>
           `<label><input type="radio" name="${name}-domain" value="${esc(b.id)}"${b.id === picked ? " checked" : ""}> ${esc(domainName(b.id))}</label>`,
       )
       .join("")}</fieldset>`;
+    // A repaint while a radio has focus (a store update) keeps it, as keep() does for the grid.
+    if (focused !== null) [...domainRow.querySelectorAll<HTMLInputElement>("input")].find((r) => r.value === focused)?.focus();
+  }
+
+  /** QA F1: the grid is a listbox only while it holds options; a note alone is plain text. */
+  function listbox(on: boolean) {
+    if (on) {
+      grid.setAttribute("role", "listbox");
+      grid.setAttribute("aria-label", "Techniques");
+      grid.setAttribute("aria-multiselectable", "true"); // QA F4: an option's aria-selected is its tick
+    } else {
+      grid.removeAttribute("role");
+      grid.removeAttribute("aria-label");
+      grid.removeAttribute("aria-multiselectable");
+    }
   }
 
   function renderCards() {
+    syncApply();
     keep(grid, () => {
       if (!S.op) {
+        listbox(false);
+        renderDomainRow(undefined);
         const n = tax().operations.length;
         grid.innerHTML = `<p class="none">Choose an operation${n ? `, or press ${n > 1 ? `1–${n}` : "1"}` : ""}.</p>`;
         return;
@@ -145,20 +190,22 @@ export function mountPicker(
         const on = i === h;
         const ticked = tickOf(t.id) >= 0;
         const ex = exampleHTML(t);
-        return `<div class="pk-card${on ? " is-hi" : ""}${ticked ? " is-ticked" : ""}" role="option" aria-selected="${on}" data-tech="${esc(t.id)}" tabindex="${i === stop ? 0 : -1}">
-          <input type="checkbox" class="pk-tick" tabindex="-1" aria-label="Tick ${esc(t.name)}"${ticked ? " checked" : ""}>
+        return `<div class="pk-card${on ? " is-hi" : ""}${ticked ? " is-ticked" : ""}" role="option" aria-selected="${ticked}" data-tech="${esc(t.id)}" tabindex="${i === stop ? 0 : -1}">
+          <span class="pk-tick" aria-hidden="true"></span>
           <span class="pk-body"><span class="pk-head"><b class="pk-name">${esc(t.name)}</b>${on ? domainHTML(t) : ""}</span>
-          <span class="pk-icon">${esc(t.icon)}</span>
+          ${glyphSpan(t.icon)}
           <span class="pk-desc">${esc(t.description)}</span>
           ${ex ? `<span class="pk-exs">${ex}</span>` : ""}</span></div>`;
       });
       if (showNew()) {
         const on = h === vis.length;
         cards.push(
-          `<div class="pk-card pk-new${on ? " is-hi" : ""}" role="option" aria-selected="${on}" aria-disabled="${store.taxonomyReadOnly}" tabindex="${vis.length === stop ? 0 : -1}"${store.taxonomyReadOnly ? ` title="The technique list is read-only because taxonomy.json is damaged."` : ""}>+ New technique <span class="muted">“${esc(S.q.trim())}”</span></div>`,
+          `<div class="pk-card pk-new${on ? " is-hi" : ""}" role="option" aria-selected="false" aria-disabled="${store.taxonomyReadOnly}" tabindex="${vis.length === stop ? 0 : -1}"${store.taxonomyReadOnly ? ` title="The technique list is read-only because taxonomy.json is damaged."` : ""}>+ New technique <span class="muted">“${esc(S.q.trim())}”</span></div>`,
         );
       }
       grid.innerHTML = cards.join("") || `<p class="none">No technique matches.</p>`;
+      listbox(cards.length > 0);
+      renderDomainRow(vis[h]);
     });
   }
 
@@ -276,10 +323,16 @@ export function mountPicker(
     renderCards();
   }
 
+  /** Apply is live only when apply() would send something (design judgement #11). */
+  function syncApply() {
+    applyBtn.disabled = S.form || (!S.op && !S.ticks.length);
+  }
+
   function openForm() {
     if (store.taxonomyReadOnly || !S.op) return;
     const domains = [...new Set(tax().branches.filter((b) => b.operationId === S.op).map((b) => b.domainId))];
     S.form = true;
+    syncApply();
     slot.innerHTML = `<form class="pk-form">
       <label>Name <input name="name" type="text" required maxlength="80" autocomplete="off" value="${esc(S.q.trim())}"></label>
       <label>One-line description <input name="description" type="text" maxlength="200" autocomplete="off"></label>
@@ -294,6 +347,7 @@ export function mountPicker(
   function closeForm() {
     S.form = false;
     slot.innerHTML = "";
+    syncApply();
   }
 
   function submitForm(f: HTMLFormElement) {
@@ -338,6 +392,9 @@ export function mountPicker(
     const text = isTextEntry(t);
     if (e.key === "Escape") {
       e.preventDefault();
+      // D1: the picker's Esc is its own, so a lightbox it is docked in stays open (and keeps an
+      // unsaved region and its zoom).
+      e.stopPropagation();
       if (S.form) {
         closeForm();
         search.focus();
@@ -401,7 +458,7 @@ export function mountPicker(
   el.addEventListener("change", (e) => {
     const r = e.target as HTMLInputElement;
     if (r.type !== "radio") return;
-    const id = r.closest<HTMLElement>(".pk-card")?.dataset.tech;
+    const id = r.closest<HTMLElement>(".pk-domains")?.dataset.tech;
     if (!id) return;
     S.branch.set(id, r.value);
     const i = tickOf(id);

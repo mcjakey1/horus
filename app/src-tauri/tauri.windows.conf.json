@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "ort/*": null,
+      "ort/onnxruntime.dll": "ort/onnxruntime.dll",
+      "ort/ThirdPartyNotices.txt": "ort/ThirdPartyNotices.txt",
+      "ort/LICENSE": "ort/LICENSE"
+    }
+  }
+}

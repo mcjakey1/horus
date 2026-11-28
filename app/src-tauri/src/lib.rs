@@ -6,7 +6,9 @@ pub mod export;
 pub mod history;
 pub mod hooks;
 pub mod import;
+pub mod integrity;
 pub mod library;
+pub mod menu;
 pub mod model;
 pub mod saver;
 pub mod search;
@@ -30,6 +32,19 @@ fn ort_library_name() -> String {
 /// Absolute path of the bundled ORT library, for `ort::init_from` (Task 0 load rules: never a
 /// bare name). Find similar loads it only when the feature is on.
 pub fn ort_library(app: &tauri::AppHandle) -> tauri::Result<std::path::PathBuf> {
+    // Plan 6 B2: the bundle ships the dylib as a framework (Contents/Frameworks, which Tauri
+    // signs); a dev run has it in ort/ beside the binary.
+    #[cfg(target_os = "macos")]
+    {
+        let framework = app
+            .path()
+            .resource_dir()?
+            .join("../Frameworks")
+            .join(ort_library_name());
+        if framework.exists() {
+            return Ok(framework);
+        }
+    }
     app.path().resolve(
         format!("ort/{}", ort_library_name()),
         BaseDirectory::Resource,
@@ -39,6 +54,15 @@ pub fn ort_library(app: &tauri::AppHandle) -> tauri::Result<std::path::PathBuf> 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Plan 6 Task 2: first, so a second launch only focuses this window and exits; the
+        // startup sweep relies on one copy per library.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         // Plan 4 Task 5: "Open folder" after an export; the capability grants reveal-item-in-dir only.
         .plugin(tauri_plugin_opener::init())
@@ -72,6 +96,9 @@ pub fn run() {
             hooks::register(app.handle(), move |c| {
                 commands::similar::on_change(&handle, c)
             });
+            // Plan 6 Task 4: the native menu, after SimilarEnv and before the Find similar start.
+            app.set_menu(menu::build(app.handle())?)?;
+            app.on_menu_event(menu::on_event);
             commands::similar::resume_on_start(app.handle());
             Ok(())
         })
@@ -99,10 +126,14 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::create_library,
             commands::open_library,
+            commands::recover_orphans,
+            commands::verify_image_files,
+            commands::cancel_verify,
             commands::get_taxonomy,
             commands::related,
             commands::graph_edges,
             commands::import_paths,
+            commands::cancel_import,
             commands::import_bytes,
             commands::search,
             commands::get_settings,
@@ -181,23 +212,32 @@ mod tests {
         );
     }
 
-    /// B3: the opener plugin is back for "Open folder" only; no open-url or open-path grant.
+    /// B3, R10: the opener plugin may reveal a folder, and open exactly one file: the bundled
+    /// THIRD_PARTY_NOTICES.md (About and "About the model"). No open-url grant.
     #[test]
-    fn capability_grants_opener_reveal_only() {
+    fn capability_grants_reveal_and_notices_only() {
         let cap: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
-        let perms: Vec<&str> = cap["permissions"]
+        // A permission is a bare identifier or a scoped object `{ identifier, allow }`.
+        let opener: Vec<&serde_json::Value> = cap["permissions"]
             .as_array()
             .unwrap()
             .iter()
-            .filter_map(|p| p.as_str())
+            .filter(|p| {
+                p.as_str()
+                    .or_else(|| p["identifier"].as_str())
+                    .is_some_and(|id| id.starts_with("opener:"))
+            })
             .collect();
-        let opener: Vec<&str> = perms
-            .iter()
-            .copied()
-            .filter(|p| p.starts_with("opener:"))
-            .collect();
-        assert_eq!(opener, ["opener:allow-reveal-item-in-dir"]);
+        assert_eq!(opener.len(), 2, "{opener:?}");
+        assert_eq!(opener[0], "opener:allow-reveal-item-in-dir");
+        assert_eq!(
+            *opener[1],
+            serde_json::json!({
+                "identifier": "opener:allow-open-path",
+                "allow": [{ "path": "$RESOURCE/THIRD_PARTY_NOTICES.md" }]
+            })
+        );
     }
 
     #[test]

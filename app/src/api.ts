@@ -2,7 +2,9 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { getVersion } from "@tauri-apps/api/app";
+import { resolveResource } from "@tauri-apps/api/path";
 
 export type Region = { x: number; y: number; w: number; h: number };
 
@@ -52,6 +54,26 @@ export type LibraryView = {
   seedWarnings?: string[];
   /** The seed fallback after a damaged taxonomy.json; taxonomy edits are refused. */
   taxonomyReadOnly: boolean;
+  /** Plan 6 Task 2: what the open found on disk; absent or null when nothing. */
+  integrity?: IntegrityReport | null;
+};
+
+/** Plan 6 Task 4: Help > Verify image files… `changed`: reference ids whose file no longer matches. */
+export type VerifyReport = { changed: string[]; checked: number; total: number };
+
+/** Plan 6 Task 4: the Help menu's items, as Rust emits them on `menu://action`. */
+export type MenuId = "play-intro" | "about" | "verify";
+
+/** Plan 6 Task 2. Paths are absolute; ids are reference ids. */
+export type IntegrityReport = {
+  sweptTmp: string[];
+  /** Never removed from the library: "Show them" lists them. */
+  missingOriginals: string[];
+  /** Rebuilt in the background; `onThumbsRebuilt` reports the ids. */
+  missingThumbs: string[];
+  /** Image files no reference points to: "Add them" makes them Inbox references. */
+  orphans: string[];
+  taxonomyBackupInvalid: boolean;
 };
 
 export type Operation = { id: string; name: string; plainLabel: string; color?: string | null; icon: string; description: string };
@@ -83,8 +105,15 @@ export type DemoExample = { techniqueId: string; title: string; path: string };
 export type NewTechnique = { name: string; description: string; operationId: string; domainId: string };
 /** Tag this reference with the new technique in the same undo step. */
 export type TagFor = { refId: string; region?: Region };
-/** Absent keeps the field, `null` clears it; Rust trims, and `""` clears too. */
-export type FieldPatch = { note?: string | null; sourceUrl?: string | null };
+/** Absent keeps a field, null (or "") clears it; Rust trims. Plan 6 Task 3c adds the four detail fields (title can't be cleared). */
+export type FieldPatch = {
+  note?: string | null;
+  sourceUrl?: string | null;
+  title?: string | null;
+  creator?: string | null;
+  year?: string | null;
+  credit?: string | null;
+};
 /** Optional intake metadata (SPEC §2); stored as text, never fetched. */
 export type IntakeMeta = { note?: string; sourceUrl?: string };
 /** What a mutating command changed. `taxonomy` is set only when it changed. */
@@ -130,7 +159,11 @@ export type ImportReport = {
   duplicates: [string, string][];
   skipped: [string, Skip][];
   warnings?: [string, string][];
+  /** Plan 6 D15: Cancel stopped it between files; what was imported before stays. */
+  cancelled?: boolean;
 };
+/** `import://progress`: files done of the import's total (Plan 6 D15). */
+export type ImportProgress = { done: number; total: number };
 /** An import saves at once and is one undo step; `change` holds the new references. */
 export type ImportResult = { report: ImportReport; change: Change };
 /** The background saver's result after each debounced flush. */
@@ -145,6 +178,8 @@ export type Settings = {
   lastLibrary: string | null;
   theme: "system" | "light" | "dark";
   findSimilar: "unset" | "on" | "off";
+  /** Plan 6 Task 4: the intro played once (or was skipped); "Play intro" never changes it. */
+  introSeen: boolean;
 };
 
 /** Plan 5 Find similar. `error` is artist copy from Rust's one copy table, never raw error text. */
@@ -159,6 +194,8 @@ export type SimilarStatus = {
   /** The model folder plus the open library's embeddings.bin. */
   diskBytes: number;
   error: string | null;
+  /** Plan 6 B1: why this computer can't run Find similar (copy), known from start-up. */
+  unsupported?: string | null;
 };
 /** Highest first; the UI shows rank order only, never the score (it differs by mode). */
 export type SimHit = { id: string; score: number };
@@ -171,7 +208,27 @@ export interface Api {
   related(id: string): Promise<Scored[]>;
   /** The union of every visible reference's top `k` neighbours among those sharing a technique, deduplicated. */
   graphEdges(k: number): Promise<Edge[]>;
+  /** Plan 6 Task 2, "Add them": the open library's orphans as Inbox references, one undo step. */
+  recoverOrphans(): Promise<Change>;
+  /** Plan 6 Task 2: the reference ids whose thumbnails were rebuilt after an open. */
+  onThumbsRebuilt(cb: (ids: string[]) => void): Promise<() => void>;
+  // Plan 6 Task 4: the native menu, About and "Verify image files…".
+  /** A Help menu item was chosen (File > Open library folder is handled in Rust). */
+  onMenu(cb: (id: MenuId) => void): Promise<() => void>;
+  appVersion(): Promise<string>;
+  /** Absolute path of the bundled THIRD_PARTY_NOTICES.md ($RESOURCE). */
+  noticesPath(): Promise<string>;
+  /** The capability allows exactly one path: the notices (R10). */
+  openPath(path: string): Promise<void>;
+  /** Hashes every original; `checked < total` when cancelled. Never changes the library. */
+  verifyImageFiles(): Promise<VerifyReport>;
+  cancelVerify(): Promise<void>;
+  onVerifyProgress(cb: (p: { done: number; total: number }) => void): Promise<() => void>;
   importPaths(paths: string[], meta?: IntakeMeta): Promise<ImportResult>;
+  /** Plan 6 D15: stops the running import before its next file. */
+  cancelImport(): Promise<void>;
+  /** Plan 6 D15: the running import's progress. */
+  onImportProgress(cb: (p: ImportProgress) => void): Promise<() => void>;
   /** A pasted image: `name` is a file name (only its last part is kept). */
   importBytes(name: string, bytes: ArrayBuffer | Uint8Array, meta?: IntakeMeta): Promise<ImportResult>;
   search(q: string): Promise<Hit[]>;
@@ -291,7 +348,7 @@ export const tauriApi: Api = {
     return typeof p === "string" ? p : null;
   },
   pickImages: async () =>
-    (await open({ multiple: true, title: "Import images", filters: [{ name: "Images", extensions: IMAGE_EXTS }] })) ?? [],
+    (await open({ multiple: true, title: "Add images", filters: [{ name: "Images", extensions: IMAGE_EXTS }] })) ?? [],
   revealFolder: (path) => revealItemInDir(path),
   assetUrl: (path) => convertFileSrc(path),
   undo: () => invoke("undo"),
@@ -342,4 +399,15 @@ export const tauriApi: Api = {
   similarByText: (q) => invoke("similar_by_text", { q }),
   similarByFile: (path) => invoke("similar_by_file", { path }),
   onSimilarStatus: (cb) => listen<SimilarStatus>("similar://status", (e) => cb(e.payload)),
+  recoverOrphans: () => invoke("recover_orphans"),
+  onThumbsRebuilt: (cb) => listen<string[]>("library://thumbs-rebuilt", (e) => cb(e.payload)),
+  onMenu: (cb) => listen<MenuId>("menu://action", (e) => cb(e.payload)),
+  appVersion: () => getVersion(),
+  noticesPath: () => resolveResource("THIRD_PARTY_NOTICES.md"),
+  openPath: (path) => openPath(path),
+  verifyImageFiles: () => invoke("verify_image_files"),
+  cancelVerify: () => invoke("cancel_verify"),
+  onVerifyProgress: (cb) => listen<{ done: number; total: number }>("verify://progress", (e) => cb(e.payload)),
+  cancelImport: () => invoke("cancel_import"),
+  onImportProgress: (cb) => listen<ImportProgress>("import://progress", (e) => cb(e.payload)),
 };
