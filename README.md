@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/icon.png" alt="The Horus app icon: four colored dots in a white frame on a dark tile" width="128">
+</p>
+
 <h1 align="center">Horus</h1>
 
 <p align="center">
@@ -6,7 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="#how-it-works"><strong>How it works</strong></a> ·
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#how-it-works">How it works</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#run-it-locally">Run it locally</a>
 </p>
@@ -15,8 +20,9 @@
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB">
   <img alt="Rust core" src="https://img.shields.io/badge/core-Rust-B7410E">
   <img alt="TypeScript UI" src="https://img.shields.io/badge/UI-TypeScript-3178C6">
-  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-0078D6">
-  <img alt="Status: early beta" src="https://img.shields.io/badge/status-early%20beta-777776">
+  <img alt="Platforms: Windows, macOS (Apple Silicon), Linux" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-0078D6">
+  <img alt="Release: 1.0 beta, unsigned" src="https://img.shields.io/badge/release-1.0%20beta%20(unsigned)-777776">
+  <img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-3DA639">
 </p>
 
 <p align="center">
@@ -34,6 +40,22 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 ## Screenshots
 
 <table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/intro.png" alt="The intro card: the title Horus, the line Your references, and why they connect, and a grey card with four numbered region boxes in the operation colors">
+      <br><sub><strong>Intro.</strong> At the first start, a short card shows the main idea: regions of an image, each with a technique. Press a key to skip it.</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/images/details.png" alt="The Details dialog for Divan Japonais, with the fields Title, Creator, Year, and Credit, and the buttons Save and Cancel">
+      <br><sub><strong>Details.</strong> Edit the title, creator, year, and credit of a reference. One save is one undo step.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/about.png" alt="The About dialog: the version, the offline statement, the license and source link, the fonts, Third-party notices, and the credits of the demo set" width="640">
+      <br><sub><strong>About.</strong> The version, the license with a link to the source code, the fonts, the third-party notices, and the credit of each demo image.</sub>
+    </td>
+  </tr>
   <tr>
     <td width="50%">
       <img src="docs/images/first-run.png" alt="The first-run screen with the library, demo set, and Find similar steps. The Find similar step shows Download: 213 MB and the RAM of the computer">
@@ -135,6 +157,15 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 - **Safe saves.** Horus writes each save to a temporary file first. It keeps a backup copy of the last good library file. It can open a library from its backup.
 - **Demo set.** The app includes 50 public-domain works with suggested tags. Use them to learn the app before you add your own images.
 - **Local and offline.** Horus does not use a server or an account. The library is a folder that you own. The only network use is the one model download for Find similar.
+- **Intro card.** At the first start, a short animation shows the main idea of Horus. Press a key or click to skip it. **Help → Play intro** shows it again. With reduced motion, Horus shows the last frame only.
+- **App menu and About.** The menu has **Open library folder**, **Play intro**, **About Horus**, and **Verify image files…**. About shows the version, the license, the fonts, the third-party notices, and the credit of each demo image.
+- **Details.** Select **Details…** on a reference to edit its title, creator, year, and credit. The title cannot be empty. Each save is one undo step.
+- **Library checks at the start.** Horus deletes temporary files that a stopped save left. It finds images that are in `images/` but not in `library.json`, and it can add them back. It makes thumbnails again if they are missing.
+- **Verify image files.** **Help → Verify image files…** compares each image with its BLAKE3 hash. It shows progress, and you can cancel it.
+- **One instance.** If you start Horus a second time, the open window comes to the front. A second copy does not open.
+- **Import progress.** A long import shows its progress and a **Cancel** button.
+- **Technique glyphs.** Each technique has a small line drawing. The drawings show in the tag picker and the inspector.
+- **Narrow windows.** At a width of 760 px or less, the views stack: the canvas is above the inspector, and the view tabs have their own row.
 - **Light and dark themes.** The image card stays the same neutral grey in both themes. This keeps the colors of your references accurate.
 
 ## How it works
@@ -223,6 +254,18 @@ These values come from the Plan 5 checks on a Windows 11 computer with 16 GB of 
 
 For all the measured values, read [`app/README.md`](app/README.md#find-similar-verification-numbers-plan-5-task-8).
 
+## Install
+
+Get the installers from the [GitHub Releases page](https://github.com/mcjakey1/horus/releases). The release has a `SHA256SUMS` file. Use it to make sure that your download is correct.
+
+| System | File |
+|---|---|
+| Windows 10 and 11 (x64) | `Horus_1.0.0_x64-setup.exe` or the `.msi` file |
+| macOS 11 and later (Apple Silicon) | `Horus_1.0.0_aarch64.dmg` |
+| Linux (x64) | The `.AppImage` file or the `.deb` file |
+
+The 1.0 beta is not code-signed. When you open Horus for the first time, Windows and macOS show a warning. This warning does not mean that Horus is not safe. [`docs/release/INSTALL-UNSIGNED.md`](docs/release/INSTALL-UNSIGNED.md) tells you how to check the download and how to open Horus on each system.
+
 ## Run it locally
 
 ### Prerequisites
@@ -287,7 +330,7 @@ The installers are not signed. Windows SmartScreen can show "Windows protected y
 
 ## Project status
 
-Horus is an early beta. The project has six plans in [`docs/superpowers/plans/`](docs/superpowers/plans/).
+Horus 1.0 is a beta. The project has six plans in [`docs/superpowers/plans/`](docs/superpowers/plans/).
 
 | Plan | Scope | Status |
 |---|---|---|
@@ -296,7 +339,7 @@ Horus is an early beta. The project has six plans in [`docs/superpowers/plans/`]
 | 3 | Tree, Galaxy, and Radial views; taxonomy editing | Done |
 | 4 | Boards, Lightbox, Compare, and links between references | Done |
 | 5 | Find similar (local SigLIP image model) and Settings | Done |
-| 6 | Intro card, macOS and Linux builds, release checks | Planned |
+| 6 | Intro, app menu, About, Details, library checks, macOS and Linux builds, release checks | Done: released as 1.0 beta (unsigned) |
 
 ## Architecture
 
@@ -312,6 +355,8 @@ Horus is an early beta. The project has six plans in [`docs/superpowers/plans/`]
 | `app/src-tauri/src/commands/taxonomy_edit.rs` | Tauri commands for taxonomy edits |
 | `app/src-tauri/src/export.rs` | Board export to a folder, with `credits.txt` |
 | `app/src-tauri/src/demo.rs` | Demo set seed |
+| `app/src-tauri/src/integrity.rs` | Library checks at the start: temporary files, images not in the library, missing thumbnails, and hash verification |
+| `app/src-tauri/src/menu.rs` | The native app menu (File, Edit, and Help) |
 | `app/src-tauri/src/similar/` | Find similar: the model table, the download, the SigLIP encoder, the index store, the indexer, and the error text |
 | `app/src-tauri/src/commands/similar.rs` | Tauri commands and status events for Find similar, and the index start and stop around a library change |
 | `app/scripts/fetch-ort.mjs` | Downloads and checks the pinned ONNX Runtime library (`npm run fetch:ort`) |
@@ -323,6 +368,11 @@ Horus is an early beta. The project has six plans in [`docs/superpowers/plans/`]
 | `app/src/compare/` | Compare view |
 | `app/src/lightbox/` | Lightbox: zoom and pan (`zoom.ts`), and the tag picker docked in the lightbox (`dock.ts`) |
 | `app/src/similar-ui.ts`, `app/src/settings/` | The "Looks similar" tab, the drop target, the status line, and the Settings panel |
+| `app/src/modal.ts` | The shared dialog behavior: focus stays in the dialog, and `Esc` closes it |
+| `app/src/glyphs/` | The technique glyphs (`glyphs.json`) and the code that shows them |
+| `app/scripts/release-check.mjs` | Release checks: no remote URLs, no inline styles, no third-party marks, and the open release gates |
+| `app/scripts/notices.mjs` | Makes `THIRD_PARTY_NOTICES.md` from the licenses of the Rust and npm packages |
+| `.github/workflows/release.yml` | CI builds for Windows, macOS, and Linux, and a draft release for a `v*` tag |
 | `taxonomy/` | Seed taxonomy and its check script |
 | `demo/` | Demo images, manifest, and rights record |
 | `prototype/` | HTML prototype of the Reference view |
@@ -332,20 +382,19 @@ For the product design, read [`SPEC.md`](SPEC.md), [`PRODUCT.md`](PRODUCT.md), a
 
 ## Limits
 
-- You cannot edit the title, creator, year, or credit of a reference yet.
+- The 1.0 beta is not code-signed. Windows and macOS show a warning at the first start. Read [`docs/release/INSTALL-UNSIGNED.md`](docs/release/INSTALL-UNSIGNED.md).
+- On macOS, Horus supports Apple Silicon only, on macOS 11 and later. Find similar needs macOS 14 or later. There is no build for Intel Macs.
+- On Windows, Find similar needs the Microsoft Visual C++ Redistributable (x64). Most computers have it.
+- Only CI builds and tests the macOS and Linux versions. We tested the Windows version by hand.
 - Compare opens from the Reference view and the Galaxy only. It does not open from the Tree or the Radial.
 - **Show in folder** opens the parent folder and selects the export folder in it. It does not open the export folder.
-- Plan 6 fixes two small problems from Plan 4 QA. In the lightbox, `Esc` in the **Add technique** form closes the lightbox. In the Boards view, the first column cuts off the tile tools that show on hover.
-- At the zoom that fits the full graph, the Tree and the Radial hide the names of items. Zoom in to read them. Plan 6 adds a minimum name size.
+- At the zoom that fits the full graph, the Tree and the Radial show only the names that have space. Zoom in to read the other names.
 - In the Tree, **Show all references** draws the references of each technique as one thin column.
-- A long import shows "Importing…" only. It does not show a count or a Cancel button yet.
-- Only Windows builds are available. Plan 6 adds macOS and Linux builds. On macOS, Horus supports Apple Silicon only. There is no build for Intel Macs.
 - On x86 computers, Find similar needs a processor with AVX2. Without AVX2, Settings tells you that the processor cannot run Find similar.
 - Find similar search with words works best in English.
 - While the index runs, a search with words can be slower (about 0.3 s).
 - The first search with words after a start takes up to 0.9 s, because Horus loads the text part of the model at that time.
 - Nobody has tested the installers on a computer without a network connection yet.
-- The security policy (CSP) still allows inline styles. Plan 6 removes this permission.
 
 ## Data and privacy
 
@@ -361,10 +410,10 @@ For the product design, read [`SPEC.md`](SPEC.md), [`PRODUCT.md`](PRODUCT.md), a
 
 - **Demo images:** The Art Institute of Chicago (CC0) and the Library of Congress (no known restrictions on publication). Each item has its rights record in [`demo/README.md`](demo/README.md).
 - **Fonts:** Source Serif 4 (Adobe) and Red Hat Mono (Red Hat), under the SIL Open Font License 1.1.
-- **Taxonomy:** The seed technique names come from the Iris™ taxonomy by Modern Art Direction. The descriptions and links are original. [`SPEC.md`](SPEC.md) §7 records the IP position. A legal review must occur before a public release.
+- **Taxonomy:** The seed technique names come from the Iris™ taxonomy by Modern Art Direction. The descriptions and links are original. [`SPEC.md`](SPEC.md) §7 records the IP position. [The G2 review](docs/release/evidence/g2-iris/review-2026-11-28.md) compares the shipped taxonomy with the reel. It is not legal advice.
 
 ## License
 
-Horus is free software under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`). If you give a copy of Horus to other persons, or let them use a changed version over a network, you must also give them its source code.
+Horus is free software under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`). If you give a copy of Horus to other persons, or let them use a changed version over a network, you must also give them its source code. The source code is at [github.com/mcjakey1/horus](https://github.com/mcjakey1/horus).
 
 The third-party parts keep their own licences. See `app/THIRD_PARTY_NOTICES.md`.
