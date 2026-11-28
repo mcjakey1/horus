@@ -1,3 +1,5 @@
+**Horus — a local reference workbench for visual artists (1.0 beta, unsigned)**
+
 # Installing the Horus unsigned beta
 
 This version of Horus is not code-signed yet. Code signing tells the operating system who made an app. Without it, Windows and macOS show a warning the first time you open Horus. This page tells you how to open Horus safely.
