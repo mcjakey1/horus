@@ -7,7 +7,7 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,39 +45,8 @@ function extract(nupkg, members, dest) {
   }
 }
 
-/** Plan 6 B4: the Visual C++ runtime DLLs onnxruntime.dll needs, shipped app-local. */
-export const VC_DLLS = ["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
-
-/** B4: copies the VC++ runtime DLLs from this machine's Visual Studio (found through vswhere)
- * into src-tauri/ort/, beside onnxruntime.dll, when any is missing. No SHA pin: the build
- * machines' copies change; release-check's checkBundle checks each is version 14 or later. */
-function copyVcRuntime() {
-  if (VC_DLLS.every((d) => existsSync(join(OUT, d)))) return;
-  const pf = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
-  const vswhere = join(pf, "Microsoft Visual Studio", "Installer", "vswhere.exe");
-  if (!existsSync(vswhere)) throw new Error(`vswhere not found at ${vswhere}: install Visual Studio with the C++ tools`);
-  const vs = execFileSync(vswhere, ["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"], { encoding: "utf8" }).trim();
-  if (!vs) throw new Error("vswhere found no Visual Studio with the C++ tools");
-  const redist = join(vs, "VC", "Redist", "MSVC");
-  if (!existsSync(redist)) throw new Error(`no ${redist}: install the MSVC redistributable component`);
-  // The newest MSVC version (numerically: 14.42 after 14.9; not the v143 alias folder) that
-  // has an x64 CRT folder (AGY #2).
-  const versions = readdirSync(redist).filter((v) => /^\d+\./.test(v)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-  for (const ver of versions) {
-    const x64 = join(redist, ver, "x64");
-    const crt = existsSync(x64) && readdirSync(x64).find((n) => /^Microsoft\.VC14\d*\.CRT$/.test(n));
-    if (!crt) continue;
-    mkdirSync(OUT, { recursive: true });
-    for (const d of VC_DLLS) copyFileSync(join(x64, crt, d), join(OUT, d));
-    console.log(`fetch-ort: the VC++ runtime copied from ${join(x64, crt)}`);
-    return;
-  }
-  throw new Error(`no x64 Microsoft.VC14*.CRT under ${redist}`);
-}
-
 async function main() {
   await fetchOrt();
-  if (process.platform === "win32") copyVcRuntime();
 }
 
 async function fetchOrt() {

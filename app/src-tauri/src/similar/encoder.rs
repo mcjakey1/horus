@@ -100,8 +100,8 @@ fn environment(ort_lib: &Path) -> Result<&'static Environment, LoadError> {
             ort_lib.display()
         )));
     }
-    // B4: Windows only searches ort/ for onnxruntime.dll's own dependencies (the app-local
-    // VC++ DLLs in dev runs) when the DLL is loaded this way first.
+    // B4: Windows only searches ort/ for onnxruntime.dll's own dependencies when the DLL is
+    // loaded this way first. Harmless since the G9 ruling (the VC++ runtime is the system's).
     #[cfg(windows)]
     preload(ort_lib)?;
     // `LoadDynamicError` becomes a String here: no `ort` call before init_from succeeded.

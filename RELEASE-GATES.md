@@ -50,23 +50,24 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
 
 ## G4. No third-party material and no foreign marks in the build
 
-- [ ] **G4. No third-party material, and no foreign marks, in the build** — owner: release engineer. Automated.
+- [x] **G4. No third-party material, and no foreign marks, in the build** — owner: release engineer. Automated. PASSED 2026-11-28 on CI run 46078049599.
 - **Pass criteria:** release-check's `checkNoThirdParty` and `checkNoForeignMarks` pass on every final artefact's unpacked resources.
 - **Evidence wanted:** the release-check output from the tag build's CI log (`.github/workflows/release.yml`, "release-check, with the bundles"), for all three platforms.
 - **Evidence so far:** both checks pass on the sources (`npm run release-check`, 2026-11-28). The final artefacts are not built yet.
-- **Date closed:** —
+- **Evidence (2026-11-28):** CI run 46078049599 (https://github.com/mcjakey1/horus/actions/runs/46078049599, `ci/plan6-release` at `a54e17b`, conclusion success): on windows, macos-arm64 and linux, "release-check" and "release-check, with the bundles" both passed after "Build the installers". `checkNoThirdParty` and `checkNoForeignMarks` scan `dist/` and every file the bundle config maps (the files the installers carry), not the unpacked installers themselves. The tag build runs the same steps with `--final`.
+- **Date closed:** 2026-11-28
 
 ## G5. Licences
 
-- [ ] **G5. Licences** — owner: release engineer. Automated.
+- [x] **G5. Licences** — owner: release engineer. Automated. PASSED 2026-11-28 on CI run 46078049599.
 - **Pass criteria:** the OFL texts ship with the fonts; `THIRD_PARTY_NOTICES.md` is complete, with no unaccepted licence, and includes Plan 5's model entries; About links both.
 - **Evidence wanted:** the tag build's generated `app/THIRD_PARTY_NOTICES.md` (CI step "Generate THIRD_PARTY_NOTICES.md") with release-check's `checkNotices` passing.
 - **Evidence so far:**
   - the OFL texts: `app/src/fonts/OFL-SourceSerif4.txt`, `app/src/fonts/OFL-RedHatMono.txt` (release-check `checkFonts` passes);
   - the hand-written part: `app/notices/manual.md` (SigLIP, ONNX Runtime, tokenizers);
   - About shows the font licences and links the notices, and Find similar's "About the model" opens the same file (Plan 6 Task 4);
-  - not yet: the generated notices file (Task 5 adds `about.toml` and `about.hbs`; CI generates the file).
-- **Date closed:** —
+  - the generated notices file: CI run 46078049599 (https://github.com/mcjakey1/horus/actions/runs/46078049599) ran "Generate THIRD_PARTY_NOTICES.md" (cargo-about plus license-checker) on all three platforms, and release-check's `checkNotices` passed after it, so no unaccepted licence and SigLIP's entry is present. Since then: `Apache-2.0 WITH LLVM-exception` was accepted (fb6140c), and the VC++ runtime section left `manual.md` with the G9 ruling (no Microsoft file ships).
+- **Date closed:** 2026-11-28
 
 ## G6. Signed builds, or a properly labelled unsigned beta
 
@@ -82,6 +83,10 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
 - **Evidence so far:**
   - `.github/workflows/release.yml` makes the draft prerelease "Horus <tag> (unsigned beta)" with `--notes-file docs/release/INSTALL-UNSIGNED.md` and one `SHA256SUMS` (written, not run);
   - `docs/release/INSTALL-UNSIGNED.md` exists (Task 10 prep).
+- **Check 2026-11-28 (not closed):**
+  - **Met, as configured:** the release job makes a **draft prerelease** (`--draft --prerelease`) titled from the tag, "Horus 1.0 beta (unsigned)" for `v1.0.0-beta.1` (the user's ruling replaced "(unsigned beta)"), with `--notes-file docs/release/INSTALL-UNSIGNED.md` and one `SHA256SUMS` over every artefact; About shows "Version 1.0 beta"; release-check holds About's label to the tag's.
+  - **Not met:** QA row 1a (the unsigned-download path: SmartScreen, Gatekeeper, `SHA256SUMS`) is NOT CHECKED on all three systems (a local build carries no Mark of the Web), and the release page exists only after the tag. `app/README.md`'s "Installing the unsigned beta" section is not checked here.
+  - Both missing items can only come after the draft exists, while `--final` runs before it. Closing this gate before the tag means accepting row 1a as a post-draft check.
 - **Date closed:** —
 
 ## G7. The privacy statement is accurate
@@ -93,6 +98,9 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
   - About says: "Works offline. No account, no telemetry. Find similar downloads an image model from huggingface.co only if you turn it on." (`PRIVACY` in `app/src/about.ts`; `app/src/about.test.ts` checks it);
   - `checkNoRemoteUrls` passes on the sources (2026-11-28);
   - not yet: QA row 9 (Task 8).
+- **Check 2026-11-28 (not closed):**
+  - **Met, from the code:** the only network client is `ureq` in `app/src-tauri/src/similar/download.rs`. Its shipped agent is `https_only(true)`; the two `https_only(false)` agents are `#[cfg(test)]`. It runs only when Find similar is turned on and fetches the model from huggingface.co (`similar/model.rs`). The webview's CSP allows `connect-src ipc: http://ipc.localhost` only, and the app has no HTTP or updater plugin (`tauri.conf.json` `plugins` is empty; Cargo has dialog, opener and single-instance). ONNX Runtime telemetry is off (`.with_telemetry(false)`, encoder.rs, guarded by a test). About names huggingface.co. `checkNoRemoteUrls` passed in CI run 46078049599 on all three platforms.
+  - **Not met:** QA row 9 (offline) passed on Windows only, simulated (`HTTPS_PROXY` to a closed port: the demo set loads, Find similar shows the network copy). macOS and Linux are NOT CHECKED, and so is a real network-off VM.
 - **Date closed:** —
 
 ## G8. Licence of the Find similar model export
@@ -110,7 +118,7 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
 
 ## G9. The Visual C++ runtime may ship app-local
 
-- [ ] **G9. The Visual C++ runtime may ship app-local** (B4) — owner: **USER**, or counsel.
+- [x] **G9. The Visual C++ runtime may ship app-local** (B4) — owner: **USER**, or counsel. PASSED as not applicable: Horus distributes no Microsoft runtime files (ruling 2026-11-28). Evidence: `docs/release/evidence/g9-vcredist/check-2026-11-28.md`.
 - **The issue:** the ruling that Microsoft's terms allow app-local copies of `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` was made from recall, not from the terms.
 - **Pass criteria:** the Microsoft licence terms for the Visual Studio edition and version the DLLs come from (the build machine's, and the CI runner's `windows-latest`) are read. Their distributable-code list names those four files. Any condition they set (for example, distributing them only with your program) is met and recorded.
 - **Evidence wanted:** a copy of or link to the terms and the distributable-code list, the Visual Studio version, and the date, in `docs/release/evidence/g9-vcredist/`.
@@ -119,7 +127,8 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
   - 2026-11-28 check (`docs/release/evidence/g9-vcredist/check-2026-11-28.md`, **not ticked**): the VS 2026 list allows `VC\redist` files unmodified "with your program", and ours qualify. But the licence terms' body could not be read (it loads dynamically), and the Distribution Requirements (as a community Q&A reads them) want distributors and end users to agree to protective terms, which Horus's installers do not have. Risk: medium. Options there: drop the DLLs and point to Microsoft's official redistributable (recommended), add installer terms after a written answer from Microsoft, or ask Microsoft first.
   - That installation's `Licenses\1033\Redist.txt` holds no list. It says only: "For the latest version of this Redist.txt file, please visit https://aka.ms/vs/18/redistribution." That page is the list to read. The CI runner's Visual Studio version can differ, so its list must be read too.
 - **If it fails:** the Windows bundle drops the four DLLs (`tauri.windows.conf.json` and `checkBundle`); `docs/release/INSTALL-UNSIGNED.md` and the release notes say that Find similar needs Microsoft's Visual C++ Redistributable on Windows; and QA row 9a records what a machine without it shows.
-- **Date closed:** —
+- **Ruling (2026-11-28): option 1.** Horus ships no Microsoft file. The four DLLs left the Windows bundle (`tauri.windows.conf.json`), `fetch-ort.mjs` no longer copies them, and release-check's `checkBundle` now refuses any `msvcp*`, `vcruntime*`, `vccorlib*` or `concrt*` DLL in the bundle. On Windows, a library that won't load shows "Find similar needs Microsoft's Visual C++ Redistributable. Install the x64 version from Microsoft (aka.ms/vs/17/release/vc_redist.x64.exe), then choose Try again." (`copy::NO_VCREDIST`), and `INSTALL-UNSIGNED.md` says so.
+- **Date closed:** 2026-11-28
 
 ## G10. The source is offered with every binary (AGPL)
 
