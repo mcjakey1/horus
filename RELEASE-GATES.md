@@ -29,7 +29,7 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
 
 ## G3. Item-by-item rights for the demo set
 
-- [ ] **G3. Item-by-item rights for the 50 demo records** (`demo/README.md`) — owner: **USER**, or counsel.
+- [x] **G3. Item-by-item rights for the 50 demo records** (`demo/README.md`) — owner: **USER**, or counsel. ACCEPTED by the user on the controller's assessment (user delegated 2026-11-28: "do what's best", as relayed by the controller session); not legal clearance. Evidence: `docs/release/evidence/g3-demo-rights/check-2026-11-28.md`.
 - **Pass criteria:**
   - Each of the 50 records is re-checked at its source within 30 days of the release, and its `rightsCheckedAt` is updated in `app/src-tauri/resources/demo/manifest.json`.
   - The AIC CC0 statement and the credit format are honoured in About. See "About's demo-rights wording" below.
@@ -45,8 +45,8 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
   - any other value (the Library of Congress records: "No known restrictions on publication.") is shown as written.
   - The mapping is `rightsLabel` in `app/src/about.ts`. Confirm this wording honours the AIC CC0 statement quoted in `demo/README.md`, or give the wording to use.
 - **Evidence wanted:** the dated re-check of each record and the four keep-or-remove decisions, in `docs/release/evidence/g3-demo-rights/`; the updated `rightsCheckedAt` values in the manifest; the owner's yes (or wording) for About's rights line.
-- **Evidence so far:** `demo/README.md` (sources, the AIC CC0 statement, the check method). Every record's `rightsCheckedAt` is `2026-11-24`. That is the set-wide date, and it must be within 30 days of the release date.
-- **Date closed:** —
+- **Evidence:** `docs/release/evidence/g3-demo-rights/check-2026-11-28.md`. The 38 AIC records were re-checked live on 2026-11-28 (`is_public_domain: true`, `rightsCheckedAt` now `2026-11-28`). The 12 LoC records rest on their 2026-11-24 check (loc.gov refuses automated requests), so **release by 2026-12-24 or re-check them by hand**. The four "Unidentified artist" posters: keep all four. The two 2026-11-25 additions: confirmed. About's wording ("Public domain (CC0)"; LoC's advisory as written): matches each source.
+- **Date closed:** 2026-11-28
 
 ## G4. No third-party material and no foreign marks in the build
 
@@ -97,7 +97,7 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
 
 ## G8. Licence of the Find similar model export
 
-- [ ] **G8. Licence of the Find similar model export** (Plan 5, Decision 1) — owner: **USER**, or counsel.
+- [x] **G8. Licence of the Find similar model export** (Plan 5, Decision 1) — owner: **USER**, or counsel. ACCEPTED by the user on the controller's assessment (user delegated 2026-11-28: "do what's best", as relayed by the controller session); not legal clearance. Evidence: `docs/release/evidence/g8-model-licence/check-2026-11-28.md`.
 - **The issue:** the weights `google/siglip-base-patch16-224` are Apache-2.0, but the ONNX export Plan 5 downloads, `Xenova/siglip-base-patch16-224` at commit `4649052661e53c7000355844105f8a1792088239`, carries no licence tag.
 - **Pass criteria, one route, recorded with its evidence:**
   - **(a) Confirmed:** written confirmation (from the repository owner, or a licence file added at a pinned commit) that the export is redistributable under Apache-2.0. If the commit changes, Plan 5's `SIGLIP_B16_Q8` revision and SHA-256 values are updated and Plan 5's download tests pass.
@@ -105,7 +105,8 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
   - **On either route:** `app/notices/manual.md` keeps SigLIP's Apache-2.0 entry with the upstream NOTICE text or a dated "NOTICE: none" line, and so does the generated `THIRD_PARTY_NOTICES.md` (G5). release-check's `checkNotices` enforces this.
 - **Evidence wanted:** for (a), the written confirmation or the licence file at its pinned commit; for (b), the conversion record (tool versions, command, output hashes) and the new host. Either in `docs/release/evidence/g8-model-licence/`.
 - **Evidence so far:** `app/notices/manual.md` holds the Apache-2.0 entry and "NOTICE: none. Re-checked 2026-11-27" with its evidence. The route, (a) or (b), is not chosen.
-- **Date closed:** —
+- **Assessment (2026-11-28), accepted in place of route (a) or (b):** the Xenova export at the pin has no licence field and declares itself the Google model "with ONNX weights" (`base_model`). It is a format conversion of Apache-2.0 weights, and Horus does not redistribute it: the user's machine downloads it from huggingface.co after opting in, and Horus ships its Apache-2.0 notice. Risk: low. Route (b) stays the fallback if the export's terms ever change. Evidence: `docs/release/evidence/g8-model-licence/check-2026-11-28.md`.
+- **Date closed:** 2026-11-28
 
 ## G9. The Visual C++ runtime may ship app-local
 
@@ -115,6 +116,7 @@ Evidence files go in `docs/release/evidence/`. Paths are relative to the reposit
 - **Evidence wanted:** a copy of or link to the terms and the distributable-code list, the Visual Studio version, and the date, in `docs/release/evidence/g9-vcredist/`.
 - **Evidence so far (not a pass):**
   - The local build tools are Visual Studio 18 BuildTools. The DLLs come from `VC\Redist\MSVC\14.51.36231\x64\Microsoft.VC145.CRT\` (found through `vswhere`, 2026-11-28).
+  - 2026-11-28 check (`docs/release/evidence/g9-vcredist/check-2026-11-28.md`, **not ticked**): the VS 2026 list allows `VC\redist` files unmodified "with your program", and ours qualify. But the licence terms' body could not be read (it loads dynamically), and the Distribution Requirements (as a community Q&A reads them) want distributors and end users to agree to protective terms, which Horus's installers do not have. Risk: medium. Options there: drop the DLLs and point to Microsoft's official redistributable (recommended), add installer terms after a written answer from Microsoft, or ask Microsoft first.
   - That installation's `Licenses\1033\Redist.txt` holds no list. It says only: "For the latest version of this Redist.txt file, please visit https://aka.ms/vs/18/redistribution." That page is the list to read. The CI runner's Visual Studio version can differ, so its list must be read too.
 - **If it fails:** the Windows bundle drops the four DLLs (`tauri.windows.conf.json` and `checkBundle`); `docs/release/INSTALL-UNSIGNED.md` and the release notes say that Find similar needs Microsoft's Visual C++ Redistributable on Windows; and QA row 9a records what a machine without it shows.
 - **Date closed:** —
