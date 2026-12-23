@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod correlate;
+pub mod decode;
 pub mod demo;
 pub mod duplicates;
 pub mod edit;
@@ -12,6 +13,7 @@ pub mod library;
 pub mod menu;
 pub mod model;
 pub mod pending;
+pub mod previews;
 pub mod saver;
 pub mod search;
 pub mod settings;

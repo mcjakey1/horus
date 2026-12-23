@@ -69,6 +69,10 @@ impl Library {
             recovered_from_backup: false,
         };
         lib.save()?;
+        // Nothing to rebuild here. A failure costs one needless look on the next open.
+        if let Err(e) = crate::previews::set_current(root) {
+            eprintln!("Couldn't write thumbs/version: {e}");
+        }
         Ok(lib)
     }
 
@@ -183,16 +187,18 @@ fn is_hash(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// `file` is the bare `Reference.file` name: `<hash>.<ext>`, the ext 2-5 of `[a-z0-9]`.
+/// The extensions an import writes, and no others.
+const IMAGE_EXTS: [&str; 23] = [
+    "jpg", "png", "gif", "webp", "tiff", "bmp", "tga", "hdr", "exr", "psd", "psb", "svg", "pdf",
+    "nef", "dng", "cr2", "cr3", "arw", "raf", "orf", "rw2", "pef", "srw",
+];
+
+/// `file` is the bare `Reference.file` name: `<hash>.<ext>`, the ext one of `IMAGE_EXTS`.
 /// Anything else (`..`, a separator, a drive) is refused, so library.json can't point outside.
 pub fn image_path_in(root: &Path, file: &str) -> Result<PathBuf, LibraryError> {
-    let ok = file.split_once('.').is_some_and(|(hash, ext)| {
-        is_hash(hash)
-            && (2..=5).contains(&ext.len())
-            && ext
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    });
+    let ok = file
+        .split_once('.')
+        .is_some_and(|(hash, ext)| is_hash(hash) && IMAGE_EXTS.contains(&ext));
     if !ok {
         return Err(LibraryError::InvalidFile(file.into()));
     }
