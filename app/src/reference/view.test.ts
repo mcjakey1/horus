@@ -1060,6 +1060,38 @@ describe("Reference view", () => {
     expect(press("j").defaultPrevented).toBe(false); // not a shortcut: left alone
   });
 
+  it("d3 d9: the Reference view gives search its board, and says which field matched", async () => {
+    store.apply({ ...none, references: [{ ...B, creator: "Claude Monet", folder: "Harbour/night" }], boards: [{ id: "bd", name: "Night", referenceIds: ["b"] }] });
+    store.setScope("bd");
+    await searchFor("monet", [{ kind: "reference", id: "b" }]);
+    expect(api.search).toHaveBeenLastCalledWith("monet", "bd");
+    const why = () => $('#q-results li[data-r="b"] small').textContent;
+    expect(why()).toBe("artist: Claude Monet");
+    await searchFor("harbour", [{ kind: "reference", id: "b" }]);
+    expect(why()).toBe("folder: Harbour/night");
+    await searchFor("plate b", [{ kind: "reference", id: "b" }]);
+    expect(why()).toBe("title");
+    await searchFor("sil", [SIL, { kind: "reference", id: "b" }]);
+    expect(why()).toBe("tagged Silhouette");
+  });
+
+  it("t4: a tag chip and its region box light each other", () => {
+    press("t");
+    const chip = $('.margin .pk-chip[data-i="1"]');
+    const box = $('.box[data-i="1"]');
+    chip.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(box.classList.contains("is-hot")).toBe(true);
+    chip.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    expect(box.classList.contains("is-hot")).toBe(false);
+    box.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(chip.classList.contains("is-hot")).toBe(true);
+    box.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    chip.focus();
+    expect(box.classList.contains("is-hot")).toBe(true);
+    $(".pk-search").focus();
+    expect(box.classList.contains("is-hot")).toBe(false);
+  });
+
   it("t6: choosing a search result closes an open Tag, Link or Boards panel", async () => {
     for (const [k, panel] of [["t", ".picker"], ["k", ".link-editor"], ["b", ".board-menu"]]) {
       (document.activeElement as HTMLElement).blur();

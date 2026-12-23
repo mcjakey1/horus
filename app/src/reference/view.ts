@@ -275,7 +275,7 @@ export function mountReference(
         return `<article class="call" data-i="${i}" data-css="--op-text:${opText(op)};--hot:${opColor(op)};--c:${opColor(op)};--on:${opOn(op)}">
         <span class="num" aria-hidden="true">${i + 1}</span>
         <div><h3><button class="pin" aria-pressed="false" aria-label="Pin callout ${i + 1}: ${esc(name)}">${esc(name)}</button><span class="state">${stateLabel[stateOf(t)]}</span></h3>
-          <div class="path"><span class="op">${esc(opName(op))}</span>${domain ? ` · ${esc(domain)}` : ""} · ${esc(opPlain(op))}</div>
+          <div class="path"><span class="op">${esc(opPlain(op))}</span> · ${esc(opName(op))}${domain ? ` · ${esc(domain)}` : ""}</div>
           ${def ? `<p class="pane-note">${esc(def)}</p>` : ""}
           ${t.techniqueId ? `<button class="text-btn filter-by" data-filter="${esc(t.techniqueId)}" aria-label="Filter the Ranked list by ${esc(name)}">Filter by this</button>` : ""}
           ${
@@ -396,7 +396,7 @@ export function mountReference(
     $("#ref-id")!.title = ref.id;
     set("ref", ref.title);
     const cells: [string, string | undefined][] = [
-      ["op", tag ? opName(tag.operationId) : undefined],
+      ["op", tag ? opPlain(tag.operationId) : undefined], // the plain label; the callout and picker add the formal name
       ["domain", tag ? domainOf(tag.branchId) : undefined],
       ["tech", tag ? techName(tag.techniqueId) : undefined],
     ];
@@ -553,17 +553,23 @@ export function mountReference(
     const tab = target.closest<HTMLElement>(".m-tab");
     if (tab) selectPane(tab.dataset.pane!);
   }, { signal });
+  /** What lights a tag: its callout, its region box, its chip in the docked picker. */
+  const LIT = ".call, .box, .margin .pk-chip";
   root.addEventListener("mouseover", (e) => {
-    const el = (e.target as Element).closest<HTMLElement>(".call, .box");
+    const el = (e.target as Element).closest<HTMLElement>(LIT);
     if (el) hot(+el.dataset.i!);
   }, { signal });
   root.addEventListener("mouseout", (e) => {
-    const el = (e.target as Element).closest(".call, .box");
+    const el = (e.target as Element).closest(LIT);
     if (el && !el.contains(e.relatedTarget as Node | null)) unhot();
   }, { signal });
   root.addEventListener("focusin", (e) => {
-    const el = (e.target as Element).closest<HTMLElement>(".call");
+    const el = (e.target as Element).closest<HTMLElement>(".call, .margin .pk-chip");
     if (el) hot(+el.dataset.i!);
+  }, { signal });
+  root.addEventListener("focusout", (e) => {
+    const el = (e.target as Element).closest(".margin .pk-chip");
+    if (el && !el.contains(e.relatedTarget as Node | null)) unhot();
   }, { signal });
   $("#back")!.addEventListener("click", () => {
     const id = S.trail.pop();
@@ -633,6 +639,17 @@ export function mountReference(
     operationLabel: (id) => ({ ...opLabel(store.tax, id), color: opColor(id) }),
     // Under a board scope, an out-of-board reference hit is dropped (search.ts drops undefined).
     referenceTitle: (id) => (store.inScope(id) ? store.refs.get(id)?.title : undefined),
+    scope: () => store.boards.find((b) => b.id === store.scope) ?? null,
+    matchedIn: (id, q, techniques) => {
+      const r = store.refs.get(id)!;
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const has = (v?: string) => !!v && words.some((w) => v.toLowerCase().includes(w));
+      if (has(r.title)) return "title";
+      if (has(r.creator)) return `artist: ${r.creator}`;
+      if (has(r.folder)) return `folder: ${r.folder}`;
+      const tech = r.tags.find((t) => t.techniqueId && techniques.includes(t.techniqueId))?.techniqueId;
+      return tech ? `tagged ${techName(tech)}` : "";
+    },
     // R5: search works from any view; onNavigate (the shell's select("reference")) runs first.
     // The search box has been left (search.ts): focus lands beside the results, so the view's keys work.
     onTechnique: (id) => (opts.onNavigate?.(), applyFilter(id), $<HTMLElement>('.m-tab[data-pane="ranked"]')?.focus()),

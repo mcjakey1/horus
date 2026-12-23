@@ -192,14 +192,135 @@ describe("technique picker", () => {
     expect(cards(el)).toEqual([]);
   });
 
-  it("custom_domain_listed: a branch to a new domain appears in the form's select", () => {
+  // ---------- artist update ----------
+  const T1 = () => tag("t1", "differentiate", "chiaroscuro", "differentiate.feature");
+  const cardOf = (el: HTMLElement, id: string) => el.querySelector<HTMLElement>(`.pk-card[data-tech="${id}"]`)!;
+  const applyBtn = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".pk-apply")!;
+  const CHIARO = { operationId: "differentiate", techniqueId: "chiaroscuro", branchId: "differentiate.feature" };
+
+  it("t7: one click selects a card and names it on Apply; a double click applies it", async () => {
+    const { el, api } = mount();
+    key(row(el), "1");
+    cardOf(el, "chiaroscuro").click();
+    expect(cardOf(el, "chiaroscuro").classList.contains("is-hi")).toBe(true);
+    expect(applyBtn(el).textContent).toBe("Apply Chiaroscuro");
+    expect(sent(api)).toHaveLength(0);
+    cardOf(el, "chiaroscuro").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+    expect(sent(api)).toEqual([["r", [CHIARO]]]);
+    await flush();
+  });
+
+  it("t7: Apply says how many ticked techniques, or the plain label alone, it will add", () => {
+    const { el } = mount();
+    expect(applyBtn(el).textContent).toBe("Apply");
+    key(row(el), "1");
+    expect(applyBtn(el).textContent).toBe("Apply “Stand out” only");
+    for (const id of cards(el).slice(0, 2)) cardOf(el, id!).querySelector<HTMLElement>(".pk-tick")!.click();
+    expect(applyBtn(el).textContent).toBe("Apply 2 techniques");
+  });
+
+  it("t4: a chip carries its callout number", () => {
+    const { el } = mount({}, { refs: [ref("r", [T1(), tag("t2", "sequence")])] });
+    const chips = [...el.querySelectorAll<HTMLElement>(".pk-chip")];
+    expect(chips.map((c) => [c.dataset.i, c.querySelector(".num")!.textContent])).toEqual([["0", "1"], ["1", "2"]]);
+    expect(chips[0].querySelector(".pk-remove")!.getAttribute("aria-label")).toBe("Remove tag 1: Stand out › Chiaroscuro");
+  });
+
+  it("e14: a whole-picture tag the picture already has is refused in plain words; its region twin is not", async () => {
+    const refs = [ref("r", [T1()])];
+    const a = mount({}, { refs });
+    key(row(a.el), "1");
+    cardOf(a.el, "chiaroscuro").click();
+    applyBtn(a.el).click();
+    expect(sent(a.api)).toHaveLength(0);
+    expect(a.el.querySelector(".pk-msg")!.textContent).toBe("This picture already has Stand out › Chiaroscuro.");
+    const b = mount({ region: { x: 0, y: 0, w: 0.5, h: 0.5 } }, { refs });
+    key(row(b.el), "1");
+    cardOf(b.el, "chiaroscuro").click();
+    applyBtn(b.el).click();
+    expect(sent(b.api)).toHaveLength(1);
+    await flush();
+  });
+
+  it("e14: of a ticked set, only what is new is sent", async () => {
+    const rim = { operationId: "differentiate", techniqueId: "rim-light", branchId: "differentiate.feature" };
+    const { el, api } = mount({ preset: [CHIARO, rim] }, { refs: [ref("r", [T1()])] });
+    applyBtn(el).click();
+    expect(sent(api)).toEqual([["r", [rim]]]);
+    await flush();
+  });
+
+  it("e14: after a new technique in the Inbox, focus is on the picker's row, so the next arrow moves on", async () => {
+    const { el } = mount({ inbox: true });
+    key(row(el), "1");
+    type(el, "Halo glow");
+    newCard(el)!.click();
+    expect(el.querySelector(".pk-form")!.contains(document.activeElement)).toBe(true);
+    el.querySelector(".pk-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(document.activeElement).toBe(el.querySelector('.pk-ops [tabindex="0"]'));
+  });
+
+  it("e14: Cancel in the form puts focus back in the search", () => {
+    const { el } = mount();
+    key(row(el), "1");
+    type(el, "Halo glow");
+    newCard(el)!.click();
+    el.querySelector<HTMLButtonElement>(".pk-cancel")!.click();
+    expect(document.activeElement).toBe(search(el));
+  });
+
+  it("onApply: the tags go to the caller, never to addTags; title names the panel, and no one picture's chips show", async () => {
+    const onApply = vi.fn(), onDone = vi.fn();
+    const { el, api } = mount({ onApply, onDone, title: "Tag 3 pictures" }, { refs: [ref("r", [T1()])] });
+    expect(el.getAttribute("aria-label")).toBe("Tag 3 pictures");
+    expect(el.querySelector(".pk-title")!.textContent).toBe("Tag 3 pictures");
+    expect(el.querySelectorAll(".pk-chip")).toHaveLength(0);
+    key(row(el), "1");
+    cardOf(el, "chiaroscuro").click();
+    applyBtn(el).click(); // already on "r": the caller decides, not this picture
+    expect(onApply).toHaveBeenCalledWith([CHIARO]);
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(sent(api)).toHaveLength(0);
+  });
+
+  it("onApply: a new technique is added without a tag, then handed to the caller", async () => {
+    const onApply = vi.fn();
+    const { el, api } = mount({ onApply });
+    key(row(el), "1");
+    type(el, "Halo glow");
+    newCard(el)!.click();
+    el.querySelector(".pk-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(vi.mocked(api.addTechnique).mock.calls[0][1]).toBeUndefined();
+    expect(onApply).toHaveBeenCalledWith([{ operationId: "differentiate", techniqueId: "halo-glow", branchId: "differentiate.feature" }]);
+  });
+
+  it("a preset with only an operation opens that operation and ticks nothing", () => {
+    const { el } = mount({ preset: [{ operationId: "group" }] });
+    expect(chosen(el)).toBe("group");
+    expect(applyBtn(el).textContent).toBe("Apply “Hold together” only");
+  });
+
+  it("t12: the form explains each domain in plain words, and starts on the operation's busiest one", () => {
+    const { el } = mount();
+    key(row(el), "4"); // Infer: most of its techniques are Semantic, not its first branch
+    type(el, "Halo glow");
+    newCard(el)!.click();
+    const form = el.querySelector<HTMLFormElement>(".pk-form")!;
+    expect(form.querySelector<HTMLInputElement>('[name="domain"]:checked')!.value).toBe("semantic");
+    for (const r of form.querySelectorAll<HTMLInputElement>('[name="domain"]'))
+      expect(r.closest("label")!.textContent).toContain(seed.domains.find((d) => d.id === r.value)!.description);
+    expect(form.textContent).toContain("You can move it later in the Tree.");
+  });
+
+  it("custom_domain_listed: a branch to a new domain appears in the form's choices", () => {
     const { el } = mount({}, { tax: withTexture() });
     key(row(el), "1");
     type(el, "Halo glow");
     newCard(el)!.click();
-    const options = [...el.querySelectorAll<HTMLOptionElement>(".pk-form select option")];
-    expect(options.map((o) => o.value)).toContain("texture");
-    expect(options.find((o) => o.value === "texture")!.textContent).toBe("Texture");
+    const texture = el.querySelector<HTMLInputElement>('.pk-form [name="domain"][value="texture"]')!;
+    expect(texture.closest("label")!.textContent!.trim()).toBe("Texture");
   });
 
   it("filter_then_enter: 1, then moody, leaves Chiaroscuro highlighted; Enter tags it", () => {

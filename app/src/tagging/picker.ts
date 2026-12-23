@@ -2,7 +2,7 @@
 // examples, synonym search, an inferred domain, ticks for "Tag like this", inline custom
 // techniques, and the reference's current tags as chips. Rust owns the data: every call returns a
 // Change, which goes through the store. Sections re-render on their own, so the search keeps focus.
-import type { Api, Change, DemoExample, NewTag, Region, Tag, TagFor, Technique } from "../api";
+import type { Api, Change, DemoExample, NewTag, Region, Tag, Technique } from "../api";
 import { esc } from "../esc";
 import { glyphFor } from "../glyphs/glyphs";
 import { digitOf, isTextEntry } from "../keys";
@@ -20,8 +20,13 @@ const glyphSpan = (icon: string) =>
 export type PickerOpts = {
   refId: string;
   region?: Region;
+  /** Starts ticked; one with no technique only chooses its operation. */
   preset?: NewTag[];
   inbox?: boolean;
+  /** The panel's name, shown at its top ("Tag 12 pictures"). */
+  title?: string;
+  /** Takes the chosen tags instead of `api.addTags` (several pictures, or a tag being changed). */
+  onApply?(tags: NewTag[]): void;
   onDone?: () => void;
   /** Every close (Esc, `close()`, its reference removed), once. */
   onClose?: () => void;
@@ -47,14 +52,14 @@ export function mountPicker(
   const el = document.createElement("section");
   el.className = "picker";
   el.dataset.ref = opts.refId;
-  el.setAttribute("aria-label", "Tag this reference");
-  el.innerHTML = `
+  el.setAttribute("aria-label", opts.title ?? "Tag this reference");
+  el.innerHTML = `${opts.title ? `<h3 class="pk-title">${esc(opts.title)}</h3>` : ""}
     <div class="pk-ops" role="group" aria-label="Operation"></div>
     <input class="pk-search" type="search" autocomplete="off" aria-label="Search techniques" placeholder="Search techniques — “moody”, “spotlight”…">
     <div class="pk-grid"></div>
-    <div class="pk-domainrow" hidden></div>
     <div class="pk-form-slot"></div>
-    <div class="pk-foot"><p class="pk-msg" role="status"></p><button type="button" class="text-btn pk-apply">Apply</button></div>
+    <div class="pk-bar"><div class="pk-domainrow" hidden></div>
+    <div class="pk-foot"><p class="pk-msg" role="status"></p><button type="button" class="pk-apply">Apply</button></div></div>
     <div class="pk-chips" role="group" aria-label="Tags on this reference"></div>`;
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => el.querySelector<T>(s)!;
   const opsEl = $(".pk-ops"), search = $<HTMLInputElement>(".pk-search"), grid = $(".pk-grid"), domainRow = $(".pk-domainrow");
@@ -67,7 +72,7 @@ export function mountPicker(
     q: "",
     hi: -1,
     nav: false, // arrows or a click chose the highlight; otherwise it follows the search
-    ticks: [...(opts.preset ?? [])],
+    ticks: (opts.preset ?? []).filter((t) => t.techniqueId),
     branch: new Map<string, string>(), // technique id → the domain branch picked when asked
     form: false,
     busy: false, // an addTags or addTechnique is in flight
@@ -138,7 +143,7 @@ export function mountPicker(
     return "branchId" in d ? `<span class="pk-domain">${esc(domainName(d.branchId))}</span>` : "";
   }
 
-  /** QA F4: a technique that asks for a domain gets its radios in a row under the grid, never inside
+  /** QA F4: a technique that asks for a domain gets its radios in a row above Apply, never inside
    * its option (axe nested-interactive). The legend names the highlighted technique. */
   function renderDomainRow(t: Technique | undefined) {
     const d = t && S.op ? domainChoice(tax(), S.op, t.id) : null;
@@ -209,40 +214,45 @@ export function mountPicker(
     });
   }
 
-  const chipLabel = (t: Tag) => {
+  const chipLabel = (t: Tag | NewTag) => {
     const plain = opLabel(tax(), t.operationId).plain;
     return t.techniqueId ? `${plain} › ${techName(t.techniqueId)}` : plain;
   };
   function renderChips() {
     keep(chips, () => {
-      chips.innerHTML = (store.refs.get(opts.refId)?.tags ?? [])
-        .map((t) => {
+      // The number is the tag's callout and region number; the view that shows the regions lights them.
+      chips.innerHTML = (opts.onApply ? [] : (store.refs.get(opts.refId)?.tags ?? []))
+        .map((t, i) => {
           const label = esc(chipLabel(t));
-          return `<span class="pk-chip${t.suggested ? " is-suggested" : ""}" tabindex="0" data-tag="${esc(t.id)}"><span class="pk-chip-label">${label}</span>${
-            t.suggested ? `<button type="button" class="pk-confirm" aria-label="Confirm ${label}">✓</button>` : ""
-          }<button type="button" class="pk-remove" aria-label="Remove ${label}">×</button></span>`;
+          return `<span class="pk-chip${t.suggested ? " is-suggested" : ""}" tabindex="0" data-tag="${esc(t.id)}" data-i="${i}"><span class="num">${i + 1}</span><span class="pk-chip-label">${label}</span>${
+            t.suggested ? `<button type="button" class="pk-confirm" aria-label="Confirm tag ${i + 1}: ${label}">✓</button>` : ""
+          }<button type="button" class="pk-remove" aria-label="Remove tag ${i + 1}: ${label}">×</button></span>`;
         })
         .join("");
     });
   }
 
   // ---------- actions ----------
-  /** Applies a command's Change. `done`: the tagging is finished, so reset and tell the caller. */
-  function run(p: Promise<Change>, done: boolean) {
+  /** The tagging is finished: reset and tell the caller. */
+  function finish() {
+    const had = el.contains(document.activeElement); // before the form, which may hold the focus, goes
+    S.ticks = [];
+    S.form = false;
+    slot.innerHTML = "";
+    setQuery("");
+    // In the Inbox the next key is usually →: take focus off the search so it reaches the Inbox.
+    if (had) opsEl.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+    opts.onDone?.();
+  }
+
+  /** Applies a command's Change, then `after`. `done`: it was the tagging itself. */
+  function run(p: Promise<Change>, done: boolean, after: (c: Change) => void = done ? finish : () => {}) {
     say("");
     return p.then(
       (c) => {
         if (done) S.busy = false;
         store.apply(c);
-        if (!done || S.closed) return; // a late result must not close a picker opened since
-        S.ticks = [];
-        S.form = false;
-        slot.innerHTML = "";
-        setQuery("");
-        // In the Inbox the next key is usually →: take focus off the search so it reaches the Inbox.
-        if (opts.inbox && el.contains(document.activeElement))
-          opsEl.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
-        opts.onDone?.();
+        if (!S.closed) after(c); // a late result must not close a picker opened since
       },
       (err) => {
         if (done) S.busy = false;
@@ -261,8 +271,15 @@ export function mountPicker(
 
   function send(tags: NewTag[]) {
     if (S.busy || !tags.length) return;
+    if (opts.onApply) return (opts.onApply(tags.map(withRegion)), finish());
+    // The same whole-picture tag twice says nothing new; the same one on another region does.
+    const have = opts.region ? [] : (store.refs.get(opts.refId)?.tags ?? []).filter((t) => !t.region);
+    const fresh = tags.filter(
+      (t) => !have.some((h) => h.operationId === t.operationId && h.techniqueId === t.techniqueId && h.branchId === t.branchId),
+    );
+    if (!fresh.length) return say(`This picture already has ${tags.map(chipLabel).join(", ")}.`);
     S.busy = true;
-    void run(api.addTags(opts.refId, tags.map(withRegion)), true);
+    void run(api.addTags(opts.refId, fresh.map(withRegion)), true);
   }
 
   /** Enter: the ticked set, else the highlighted card, else a partial tag for the operation. */
@@ -278,6 +295,13 @@ export function mountPicker(
     }
     if (h >= 0 && showNew()) return openForm();
     send([{ operationId: S.op }]);
+  }
+
+  /** A double click: this card, with anything ticked. */
+  function applyCard(id: string) {
+    const t = tagFor(id);
+    if (!t) return say("Choose a domain first.");
+    send(tickOf(id) >= 0 ? S.ticks : [...S.ticks, t]);
   }
 
   function setQuery(q: string) {
@@ -323,42 +347,61 @@ export function mountPicker(
     renderCards();
   }
 
-  /** Apply is live only when apply() would send something (design judgement #11). */
+  /** Apply is live only when apply() would send something (design judgement #11), and says what. */
   function syncApply() {
     applyBtn.disabled = S.form || (!S.op && !S.ticks.length);
+    const h = hiIndex(), vis = visible();
+    const what = S.ticks.length > 1
+      ? `${S.ticks.length} techniques`
+      : S.ticks.length
+        ? techName(S.ticks[0].techniqueId)
+        : (vis[h]?.name ?? (S.op && h < 0 ? `“${opLabel(tax(), S.op).plain}” only` : ""));
+    applyBtn.textContent = !applyBtn.disabled && what ? `Apply ${what}` : "Apply";
   }
 
   function openForm() {
     if (store.taxonomyReadOnly || !S.op) return;
-    const domains = [...new Set(tax().branches.filter((b) => b.operationId === S.op).map((b) => b.domainId))];
+    const branches = tax().branches.filter((b) => b.operationId === S.op);
+    const size = (b: { id: string }) => tax().branchTechniques.filter((l) => l.branchId === b.id).length;
+    const first = branches.reduce((best, b) => (size(b) > size(best) ? b : best), branches[0]); // where most of its techniques are
     S.form = true;
     syncApply();
     slot.innerHTML = `<form class="pk-form">
       <label>Name <input name="name" type="text" required maxlength="80" autocomplete="off" value="${esc(S.q.trim())}"></label>
       <label>One-line description <input name="description" type="text" maxlength="200" autocomplete="off"></label>
-      <label>Domain <select name="domain">${domains
-        .map((d) => `<option value="${esc(d)}">${esc(tax().domains.find((x) => x.id === d)?.name ?? d)}</option>`)
-        .join("")}</select></label>
+      <fieldset class="pk-where"><legend>What is it about? You can move it later in the Tree.</legend>${branches
+        .map((b) => {
+          const d = tax().domains.find((x) => x.id === b.domainId);
+          return `<label><input type="radio" name="domain" value="${esc(b.domainId)}"${b === first ? " checked" : ""}><span>${esc(d?.name ?? b.domainId)}<small>${esc(d?.description ?? "")}</small></span></label>`;
+        })
+        .join("")}</fieldset>
       <div class="pk-form-actions"><button type="submit" class="text-btn">Add technique</button><button type="button" class="text-btn pk-cancel">Cancel</button></div>
     </form>`;
     slot.querySelector<HTMLInputElement>('[name="name"]')!.focus();
+    slot.scrollIntoView?.({ block: "nearest" });
   }
 
   function closeForm() {
+    const had = slot.contains(document.activeElement);
     S.form = false;
     slot.innerHTML = "";
+    if (had) search.focus();
     syncApply();
   }
 
   function submitForm(f: HTMLFormElement) {
-    const val = (n: string) => (f.elements.namedItem(n) as HTMLInputElement | HTMLSelectElement | null)?.value.trim() ?? "";
+    const val = (n: string) => (f.elements.namedItem(n) as HTMLInputElement | RadioNodeList | null)?.value.trim() ?? "";
     const techName = val("name");
     const domainId = val("domain");
     if (!techName || S.busy || !S.op) return;
     if (!domainId) return say("This operation has no domains yet.");
     S.busy = true;
-    const tag: TagFor = withRegion({ refId: opts.refId });
-    void run(api.addTechnique({ name: techName, description: val("description"), operationId: S.op, domainId }, tag), true);
+    const operationId = S.op;
+    const made = { name: techName, description: val("description"), operationId, domainId };
+    if (!opts.onApply) return void run(api.addTechnique(made, withRegion({ refId: opts.refId })), true);
+    // The caller tags: the technique is added on its own first.
+    void run(api.addTechnique(made), true, (c) =>
+      send([{ operationId, techniqueId: c.created!, branchId: tax().branches.find((b) => b.operationId === operationId && b.domainId === domainId)?.id }]));
   }
 
   /** "use it" after NameTaken: tag the existing technique, or show its card when its domain must be picked. */
@@ -395,10 +438,8 @@ export function mountPicker(
       // D1: the picker's Esc is its own, so a lightbox it is docked in stays open (and keeps an
       // unsaved region and its zoom).
       e.stopPropagation();
-      if (S.form) {
-        closeForm();
-        search.focus();
-      } else if (S.q) setQuery("");
+      if (S.form) closeForm();
+      else if (S.q) setQuery("");
       else close();
       return;
     }
@@ -488,9 +529,12 @@ export function mountPicker(
     if (card.classList.contains("pk-new")) return openForm();
     S.nav = true;
     S.hi = [...grid.querySelectorAll(".pk-card")].indexOf(card);
-    if (t.classList.contains("pk-tick")) toggleTick(card.dataset.tech);
-    else renderCards();
+    if (t.classList.contains("pk-tick")) return toggleTick(card.dataset.tech);
+    renderCards();
+    // Not a dblclick event: the repaint above removes its target, so the browser never sends one.
+    if (e.detail === 2) applyCard(card.dataset.tech!);
   });
+
 
   const unsubscribe = store.subscribe((c) => {
     if (c.reset) demoCache.delete(api); // technique ids resolve against the new library's taxonomy
