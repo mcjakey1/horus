@@ -346,7 +346,7 @@ The signature of the path.
 - **Callouts:** numbered 26px circular badges in operation ink, with a 2px card-coloured halo, set at the top-left corner of each region box. On a region less than 52px wide or high, the badge sits just outside the box, inside the plate, so it never covers the region.
 - **Readout:** a panel-filled chip at the bottom-left, set in mono 12px secondary ink. It reads credit, then "Grey card", then the Value view state, separated by middots.
 - **Hover/pin:** the hot box takes its operation ink and the Hot ring, and the other boxes dim to 22% card ink. On desktop a curved leader draws out to the callout card (stroke-dash, 0.55s, 1.75px).
-- **Value view:** turns the plate and every thumbnail to grayscale.
+- **Value view:** turns the plate and every thumbnail, in every view, to true-luminance grey through the one SVG filter `#value-filter`. Never use `grayscale(1)`: it works on encoded values and makes reds and blues too dark.
 
 ### Callout card
 - **Style:** a square card with the shell fill, a hairline border and 12px padding, in a 26px badge column plus a content column. The tag state label (mono) sits beside the technique title. Below them come the operation path (caption, with the operation name in its `-text` ink at weight 600), the definition and the related thumbnails.
@@ -361,6 +361,14 @@ The primary action.
 - **Style:** a 52px thumbnail, then the title (Item serif) and subline (caption), then a mono score at 14px. Rows are separated by hairlines.
 - **Hover:** underlines the title. A newly arrived row flashes a 12% Sequence Blue fill that fades over 0.6s.
 - **Links:** sit in a shell-filled, hairline-bordered card with the "why" note set in italic serif.
+
+### Library grid
+- **Tiles:** a 160px square on Grey Card N5, the title below in Item serif with its end kept when it is shortened, and the folder in caption under it. A GIF badge marks an animated picture.
+- **Selection:** a 2px ink outline and a square tick. The bar above the grid says how many are selected and holds every action for them.
+- **Trash:** the same grid. Restore and Delete permanently replace the other actions. Only what can't be undone asks in a dialog with Cancel in focus.
+
+### Present
+A black, grey or white ground over the whole screen, one picture at a time, with a thin panel bar for title, place, credit and controls. H hides the bar's text. The picture is never cropped.
 
 ### Status bar
 A panel strip with a hairline top rule, 13px caption text and 16px strong-hairline separators. It holds the mono library count, the Value view checkbox (accent in ink) and the Find similar state.

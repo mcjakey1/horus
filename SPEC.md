@@ -155,8 +155,8 @@ The default view on launch is the **Reference view**, once the library has any r
 | **Taxonomy tree** | Learn the system; browse by operation | Bands: operation → domain → technique → references. Our own layout grammar is a top-down tree with a docked inspector; the breadcrumb path is docked in the inspector. **The taxonomy is edited here**: select a node to rename it, define it, add synonyms or delete it; drag a technique onto a domain to re-link it; use "+" on any band to add a node. Deleting a node that is in use asks where its tags should move. |
 | **Galaxy** | See the whole library's shape | A force layout driven by the correlation scores, so clusters mean something. Edges appear only on hover or selection, which keeps it from turning into a hairball. |
 | **Radial** | A different look at one operation | A thin layout mode over the same graph, not a separate system. |
-| **Library** (its Inbox) | Triage new references | A grid of untagged references with keyboard-driven tagging (§6). |
-| **Boards** | Working sets for a piece | A named subset, "Show only this board", and "Export board to folder". |
+| **Library** | Triage and manage references | One grid with four lists: Inbox (untagged), All, Trash and the matches of a search. Keyboard-driven tagging (§6); one selection model for bulk tagging, boards, details and Trash (artist update, 2026-12-23). |
+| **Boards** | Working sets for a piece | A named subset, "Show only this board", "Present" (full screen, one at a time) and "Export board to folder" (a new dated folder each time). |
 | **Lightbox** | Study the pixels | Full resolution, zoom, value toggle, region overlays. |
 | **Intro card** | First impression | Plays once on first launch and can be replayed from a menu. Any key or click skips it. It uses our own identity. |
 
@@ -271,7 +271,7 @@ The full look is decided in a design pass after you approve the approach. This i
   - A rolling `library.bak.json`.
   - Undo and redo.
   - Images are copied into the library. Originals are never moved or modified.
-- **Duplicates.** A BLAKE3 hash on import catches the same image saved twice, and the app offers to merge the two.
+- **Duplicates.** A BLAKE3 hash on import catches the same image saved twice, and the app offers to merge the two or to keep the repeat as its own reference. Look-alikes are found only by a scan the artist starts, or named after an import; nothing merges without review.
 - **Speed at 2,000+ references.**
   - Two thumbnail sizes, 256 px and 1024 px, generated on Rust background threads.
   - Originals are decoded only in the lightbox.
