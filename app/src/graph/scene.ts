@@ -92,7 +92,7 @@ function strokeRect(g: PixiNS.Graphics, r: { left: number; top: number; width: n
 
 type Obj = {
   root: PixiNS.Container;
-  dot?: PixiNS.Graphics;
+  dot?: PixiNS.Sprite;
   body?: PixiNS.Container; // the tile or shape drawn in "thumb" LOD
   sprite?: PixiNS.Sprite;
   outline?: PixiNS.Graphics;
@@ -228,13 +228,19 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       o.root.destroy({ children: true });
     }
     objs.clear();
-    dotShape?.destroy();
-    dotShape = null;
+    dotImage?.destroy(true);
+    dotImage = null;
     shown = new Set();
   }
 
-  let dotShape: PixiNS.GraphicsContext | null = null; // one for every dot, in the theme's ink
-  const dotContext = () => (dotShape ??= new PIXI.GraphicsContext().circle(0, 0, 1.5).fill(resolveColor("var(--ink-2)"))); // C3: neutral dots
+  let dotImage: PixiNS.Texture | null = null; // one for every dot, in the theme's ink (C3: neutral dots)
+  const dotTexture = () => {
+    if (dotImage) return dotImage;
+    const target = new PIXI.Graphics().circle(0, 0, 1.5).fill(resolveColor("var(--ink-2)"));
+    dotImage = app.renderer.generateTexture({ target, resolution: 2 * app.renderer.resolution, antialias: true });
+    target.destroy();
+    return dotImage;
+  };
 
   /** Builds a node's display objects once; colours are read from the current theme. A reference
    * gets its tile only when it is first drawn as one: most of a big library stays dots. */
@@ -250,7 +256,8 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       o.label.anchor.set(0.5, 0);
       root.addChild(o.label);
     } else {
-      o.dot = new PIXI.Graphics(dotContext());
+      o.dot = new PIXI.Sprite(dotTexture());
+      o.dot.anchor.set(0.5);
       root.addChild(o.dot);
       if (n.kind === "ref") {
         if (n.faint) root.alpha = 0.5;
