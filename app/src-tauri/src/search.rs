@@ -1094,6 +1094,10 @@ mod tests {
             ("grid", "grid-system"),
             ("margins", "grid-system"),
             ("whitespace", "isolation-in-void"),
+            ("white space", "isolation-in-void"),
+            ("negative space", "isolation-in-void"),
+            ("analogous", "limited-palette"),
+            ("monochrome", "limited-palette"),
             ("color palette", "limited-palette"),
             ("colour palette", "limited-palette"),
         ] {
