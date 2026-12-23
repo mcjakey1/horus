@@ -829,6 +829,7 @@ const REBUILD_BATCH: usize = 64;
 
 /// Where Find similar has a file, it is written (whole: 3 KB a picture) once in this many
 /// batches, and only then are their pictures noted as done.
+// ponytail: a stop in between makes up to 512 thumbnails again; note less at once if that hurts.
 const NOTE_BATCHES: usize = 8;
 
 /// What the window has wrong about a picture: id, width, height, animated.

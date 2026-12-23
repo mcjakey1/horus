@@ -7,7 +7,7 @@
 
 use crate::decode::{self, Decoded};
 use crate::edit::Field;
-use crate::import::{MAX_BYTES, Skip, capped, now_iso, on_card, write_thumbs};
+use crate::import::{MAX_BYTES, Skip, capped, ext_of, now_iso, on_card, write_thumbs};
 use crate::library::{Library, image_path_in, images_dir, thumb_path_in};
 use crate::model::Reference;
 use crate::pending;
@@ -170,8 +170,7 @@ pub fn rebuild_thumbs(root: &Path, hash: &str, file: &str) -> Result<Decoded, Re
         return Err(bad("the file is too large".into()));
     }
     let bytes = fs::read(&path).map_err(RebuildError::Io)?;
-    let ext = file.rsplit('.').next().unwrap_or_default();
-    let d = decode::decode(bytes, ext).map_err(|e| match e {
+    let d = decode::decode(bytes, &ext_of(&path)).map_err(|e| match e {
         Skip::Unreadable(why) if why == decode::BUSY => RebuildError::Io(io::Error::other(why)),
         e => bad(format!("{e:?}")),
     })?;

@@ -199,7 +199,7 @@ struct Batch {
 }
 
 /// Lower case, without the dot.
-fn ext_of(path: &Path) -> String {
+pub(crate) fn ext_of(path: &Path) -> String {
     let ext = path.extension().unwrap_or_default();
     ext.to_string_lossy().to_ascii_lowercase()
 }
