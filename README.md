@@ -46,14 +46,24 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
       <br><sub><strong>Intro.</strong> At the first start, a short card shows the main idea: regions of an image, each with a technique. Press a key to skip it.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/details.png" alt="The Details dialog for Divan Japonais, with the fields Title, Creator, Year, and Credit, and the buttons Save and Cancel">
-      <br><sub><strong>Details.</strong> Edit the title, creator, year, and credit of a reference. One save is one undo step.</sub>
+      <img src="docs/images/details.png" alt="The Details dialog for Divan Japonais, with the fields Title, Creator, Year, Credit, Note, and Source, and the buttons Save and Cancel">
+      <br><sub><strong>Details.</strong> Edit the title, creator, year, credit, note, and source of a reference. One save is one undo step.</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center">
       <img src="docs/images/about.png" alt="The About dialog: the version, the offline statement, the license and source link, the fonts, Third-party notices, and the credits of the demo set" width="640">
       <br><sub><strong>About.</strong> The version, the license with a link to the source code, the fonts, the third-party notices, and the credit of each demo image.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/library-view.png" alt="The Library with eight posters selected, and the commands Tag, Same tags as last, Add to board, Details, and Move to Trash above the grid">
+      <br><sub><strong>Library.</strong> Select many images, then tag them, add them to a board, or edit their details in one step.</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/images/present-view.png" alt="Present: one poster of a board on a black screen, with its title, 3 of 8, its credit, and the buttons Previous, Next, Backdrop, Hide text, and Close">
+      <br><sub><strong>Present.</strong> Show the images of a board one at a time on the full window. Change the backdrop or hide the text.</sub>
     </td>
   </tr>
   <tr>
@@ -68,7 +78,7 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/import-summary.png" alt="A notice that tells how many references Horus added and which files have warnings">
+      <img src="docs/images/import-summary.png" alt="A notice that tells how many references Horus added, which file looks cut off, and which file is a picture that the library already has">
       <br><sub><strong>Import summary.</strong> Horus tells you what it added, what it skipped, and why.</sub>
     </td>
     <td width="50%">
@@ -78,8 +88,8 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/tree-view.png" alt="The Tree view with the path Differentiate, Feature, Rim light selected, its four references below it, and the inspector on the right">
-      <br><sub><strong>Tree view.</strong> Select a technique to show its path. The inspector shows its definition, synonyms, branches, and references.</sub>
+      <img src="docs/images/tree-view.png" alt="The Tree view with one branch, Stand out and Feature, its techniques in a row, their references below them, and Rim light in the inspector on the right">
+      <br><sub><strong>Tree view.</strong> Choose a branch to see its techniques with their references. The inspector shows its definition, synonyms, branches, and references.</sub>
     </td>
     <td width="50%">
       <img src="docs/images/tree-edit.png" alt="The dialog 4 references use Rim light, with a list of other techniques and the option to keep the tags with no technique chosen yet">
@@ -92,8 +102,8 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
       <br><sub><strong>Galaxy.</strong> Edges show for the selected reference. The inspector lists related references with a score and a shared technique.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/radial-view.png" alt="The Radial view with Differentiate at the center, its domains and techniques on rings, operation tabs at the top, and the operation list on the right">
-      <br><sub><strong>Radial.</strong> Differentiate ("Stand out") at the center, with its domains and techniques on rings. Use the tabs to change the operation.</sub>
+      <img src="docs/images/radial-view.png" alt="The Radial view with Stand out at the center, its domains and techniques on rings, operation tabs at the top, and the operation list on the right">
+      <br><sub><strong>Radial.</strong> "Stand out" at the center, with its domains and techniques on rings. Use the tabs to change the operation.</sub>
     </td>
   </tr>
   <tr>
@@ -102,8 +112,8 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
       <br><sub><strong>Boards.</strong> The board "Harbour light" has 8 references. Only this board shows in the other views, and the line at the bottom tells you this.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/compare-view.png" alt="Compare: Zodiaque (La Plume) and The Great Wave side by side, with a score of 0.49 and two shared techniques in the middle">
-      <br><sub><strong>Compare.</strong> Zodiaque ("La Plume") and The Great Wave, with a score of 0.49. Two shared techniques are in the middle. The unique techniques are on each side.</sub>
+      <img src="docs/images/compare-view.png" alt="Compare: Divan Japonais and Zodiaque (La Plume) side by side, with a score of 0.40 and one shared technique in the middle">
+      <br><sub><strong>Compare.</strong> Divan Japonais and Zodiaque ("La Plume"), with a score of 0.40. The shared technique, "Genre quotation", is in the middle. The unique techniques are on each side.</sub>
     </td>
   </tr>
   <tr>
