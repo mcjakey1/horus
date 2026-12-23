@@ -74,7 +74,7 @@ export function openDetails(root: HTMLElement, ref: Reference, api: Api, store: 
       if (v !== was[k]) patch[k] = k === "title" || v.trim() ? v : null; // an emptied optional field clears
     }
     if (patch.sourceUrl && !isWebUrl(patch.sourceUrl)) {
-      err.textContent = "A source is a web address that starts with https:// or http://.";
+      err.textContent = "A source is a web address, starting with https or http.";
       err.hidden = false;
       return el.querySelector<HTMLElement>('[name="sourceUrl"]')!.focus();
     }

@@ -797,12 +797,13 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .pk-chips { border-top: 0; padding-top: 0; }
 .pk-chip .num { position: static; width: 20px; height: 20px; margin-right: 4px; font-size: 11px; background: var(--ink-2); color: var(--panel); box-shadow: none; }
 .pk-chip.is-hot { border-color: var(--hot, var(--ink)); box-shadow: inset 0 0 0 1px var(--hot, var(--ink)); }
-.ref-about { display: grid; gap: 4px; margin: 0; padding: 6px 16px 0; font-size: 13px; }
+.lab-actions .trash-open { padding: 4px 10px; background: var(--panel); color: var(--ink); font-weight: 500; font-size: 13px; }
+.ref-about { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 6px 16px 0; font-size: 13px; }
 .ref-about[hidden] { display: none; }
 .ref-about p { margin: 0; }
 .ref-note { max-height: 6.5em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.45 var(--serif); }
 .ref-source { display: flex; align-items: baseline; gap: 6px; }
-.ref-source .k, .ref-source [role="status"] { color: var(--ink-2); font-size: 12px; }
+.ref-source .k, .ref-source [role="status"] { font: 400 12px/1.4 var(--sans); letter-spacing: normal; text-transform: none; color: var(--ink-2); }
 .ref-url { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .ref-source .text-btn { flex: none; }
 .call .crop-it { display: block; margin: 4px 0; }

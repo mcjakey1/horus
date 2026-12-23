@@ -51,7 +51,7 @@ describe("the Details dialog (Plan 6 Task 3c)", () => {
     for (const bad of ["javascript:alert(1)", "file:///c:/x", "a.example/x", "https://"]) {
       field("sourceUrl").value = bad;
       $<HTMLButtonElement>(".details [data-save]").click();
-      expect($(".dt-err").textContent).toBe("A source is a web address that starts with https:// or http://.");
+      expect($(".dt-err").textContent).toBe("A source is a web address, starting with https or http.");
       expect(document.activeElement).toBe(field("sourceUrl"));
       expect(field("sourceUrl").value).toBe(bad);
     }

@@ -3,7 +3,7 @@
 // starts paused when the system asks for less of it, and a visible button stops it (WCAG 2.2.2).
 
 /** The mark and its button; unhidden by `playIn`. `p`, not Space: Space pans the lightbox. */
-export const ANIM_HTML = `<span class="anim" hidden><span class="anim-mark">Animated</span><button type="button" class="text-btn anim-btn" aria-keyshortcuts="p" title="p plays and pauses"></button></span>`;
+export const ANIM_HTML = `<span class="anim" hidden><span class="anim-mark">Animated</span><button type="button" class="text-btn anim-btn" aria-keyshortcuts="p" title="p plays and pauses">Play animation</button></span>`;
 
 const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
