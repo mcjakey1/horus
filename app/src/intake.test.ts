@@ -350,7 +350,7 @@ describe("intake", () => {
     vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n1"], similar: [["n1", "e"]], restored: ["r1"] }, [ref("n1")]));
     dropAt(1, 1);
     await flush();
-    expect(body().textContent).toContain("Plate n1 looks the same as Plate e. Both were kept.");
+    expect(body().textContent).toContain("Plate n1 is the same picture as Plate e, in a different file. Both were kept.");
     expect(body().textContent).toContain("1 picture was in the Trash and is back");
     body().querySelector<HTMLButtonElement>("[data-review-similar]")!.click();
     expect(review).toHaveBeenCalledWith([{ ids: ["n1", "e"], certainty: "same" }]);

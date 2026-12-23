@@ -72,11 +72,12 @@ const SKIPPED: [Skip["kind"], (paths: string[]) => string][] = [
   ["rawPaired", (p) => `${n(p.length, "RAW file was", "RAW files were")} left out, because the JPEG of the same shot was added.`],
   ["insideLibrary", (p) => `${n(p.length, "item is", "items are")} already inside the library folder${names(p)}.`],
 ];
-/** Rust's warnings are plain text for a log; these are what they mean for the picture (e10, p8). */
+/** Rust's warnings are plain text for a log; these are what they mean for the picture (e10, p8).
+ * The first match wins: a profile that ends early is a colour problem, not a cut-off picture. */
 const WARNED: [RegExp, (paths: string[]) => string, short: string][] = [
-  [/cut|truncat|incomplete|premature|end of|end marker/i, (p) => `${n(p.length, "picture looks", "pictures look")} cut off, so part of ${p.length === 1 ? "it is" : "them is"} missing${names(p)}. Copy or download ${p.length === 1 ? "it" : "them"} again.`, "looks cut off"],
   [/icc|colou?r|profile|cmyk|ycck/i, (p) => `${n(p.length, "picture shows", "pictures show")} approximate colours and tones, because the colour profile could not be used${names(p)}.`, "approximate colours"],
   [/orientation/i, (p) => `${n(p.length, "picture", "pictures")} may be turned the wrong way${names(p)}.`, "may be turned the wrong way"],
+  [/cut|truncat|incomplete|premature|end of|end marker/i, (p) => `${n(p.length, "picture looks", "pictures look")} cut off, so part of ${p.length === 1 ? "it is" : "them is"} missing${names(p)}. Copy or download ${p.length === 1 ? "it" : "them"} again.`, "looks cut off"],
 ];
 
 /** One readable line, one line per kind of problem, then the files behind "Show files". */
@@ -149,8 +150,8 @@ export function intakeHTML(r: ImportReport, { dups, similar = [] }: Found, saved
   const alike = similar.length
     ? `<p class="intake-similar">${
         similar.length <= 3
-          ? similar.map(([a, b]) => `<i>${esc(a)}</i> looks the same as <i>${esc(b)}</i>.`).join(" ")
-          : `${similar.length} new pictures look the same as pictures you had.`
+          ? similar.map(([a, b]) => `<i>${esc(a)}</i> is the same picture as <i>${esc(b)}</i>, in a different file.`).join(" ")
+          : `${similar.length} new pictures are the same as pictures you had, in different files.`
       } Both were kept. <button type="button" class="text-btn" data-review-similar>Review…</button></p>`
     : "";
   return summaryHTML(r) + note + alike + dupBlock;

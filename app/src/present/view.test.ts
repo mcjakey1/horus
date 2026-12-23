@@ -129,12 +129,16 @@ describe("Present (s11, t10)", () => {
     expect($<HTMLElement>("main").inert).toBeFalsy();
   });
 
-  it("p6: starts in the value view when it is on; V switches it", () => {
-    document.body.className = "value";
+  it("p6: V is the status bar's Value view, on any keyboard layout", () => {
     open();
-    expect($(".present").classList.contains("is-value")).toBe(true);
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.id = "value";
+    document.body.append(box);
     key("v");
-    expect($(".present").classList.contains("is-value")).toBe(false);
+    expect(box.checked).toBe(true);
+    key("м", { code: "KeyV" });
+    expect(box.checked).toBe(false);
   });
 
   it("another library closes it", () => {

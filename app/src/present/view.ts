@@ -2,6 +2,7 @@
 // webview allows it and over the whole window where it doesn't. Animated pictures play and can
 // always be paused (WCAG 2.2.2); under reduced motion they start still.
 import type { Api, Reference } from "../api";
+import { letterOf } from "../keys";
 import { holdModal } from "../modal";
 import type { Store } from "../store";
 
@@ -26,7 +27,6 @@ export function openPresent(api: Api, store: Store, ids: string[], start: string
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", "Present");
-  el.classList.toggle("is-value", document.body.classList.contains("value")); // starts as the artist was looking
   const btn = (act: string, label: string, keys: string) => `<button type="button" class="text-btn" data-pr="${act}" aria-keyshortcuts="${keys}">${label}</button>`;
   el.innerHTML = `<div class="pr-stage" tabindex="0" aria-label="Picture. Arrow keys or Space move, Escape closes."><img class="pr-img" alt="" draggable="false"></div>
     <p class="sr-only" role="status" data-said></p>
@@ -95,20 +95,20 @@ export function openPresent(api: Api, store: Store, ids: string[], start: string
       dress();
       if (look.bare) $(".pr-stage").focus(); // the bar shows while the keyboard is in it
     },
-    value: () => void el.classList.toggle("is-value"),
+    value: () => document.querySelector<HTMLElement>("#value")?.click(), // the status bar's one switch (p6)
     close,
   };
   const KEYS: Record<string, string> = {
     ArrowRight: "next", ArrowDown: "next", PageDown: "next", " ": "next",
     ArrowLeft: "prev", ArrowUp: "prev", PageUp: "prev",
     Home: "first", End: "last", Escape: "close", F5: "close",
-    p: "play", b: "back", h: "bare", v: "value",
   };
+  const LETTERS: Record<string, string> = { p: "play", b: "back", h: "bare", v: "value" };
   el.addEventListener("keydown", (e) => {
     e.stopPropagation(); // the board behind never hears it, Ctrl+Z included
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === " " && (e.target as Element).tagName === "BUTTON") return; // presses it
-    const act = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    const act = KEYS[e.key] ?? LETTERS[letterOf(e)];
     if (!act) return;
     e.preventDefault();
     ACTS[act]();

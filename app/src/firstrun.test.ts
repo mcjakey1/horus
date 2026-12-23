@@ -405,6 +405,26 @@ describe("boot wiring (Task 9)", () => {
     view.destroy();
   });
 
+  it("horus:show-matches opens the Library on those pictures, from any view", async () => {
+    const mk = (id: string): Reference => ({
+      id, title: `Plate ${id}`, file: `images/${id}.jpg`, hash: id, width: 3, height: 4,
+      addedAt: "2026-11-25T00:00:00Z", tags: [], thumb256: id, thumb1024: id,
+    });
+    const library: LibraryView = { root: "C:/lib", references: ["a", "b", "c"].map(mk), links: [], boards: [], warning: null, taxonomyReadOnly: false };
+    const api: Api = { ...fakeApi("C:/lib"), openLibrary: vi.fn(async () => library), getTaxonomy: vi.fn(async () => seedJson as unknown as Taxonomy) };
+    const view = await boot(document.body, api);
+    await view.ready;
+    const fire = () => document.dispatchEvent(new CustomEvent("horus:show-matches", { detail: { ids: ["c", "a"], label: "moody" } }));
+    fire();
+    expect(document.body.dataset.view).toBe("inbox");
+    expect($('[data-mode="matches"]').getAttribute("aria-pressed")).toBe("true");
+    expect([...document.querySelectorAll<HTMLElement>(".inbox-tile")].map((t) => t.dataset.id)).toEqual(["c", "a"]);
+    view.destroy();
+    document.body.dataset.view = "reference";
+    fire(); // the listener left with the app
+    expect(document.body.dataset.view).toBe("reference");
+  });
+
   it("a finished Inbox shows the empty copy on return, with no picker docked (QA F2)", async () => {
     const full: Tag = { id: "t1", operationId: "differentiate", techniqueId: "chiaroscuro", branchId: "differentiate.feature", suggested: false };
     const mk = (id: string, tags: Tag[] = []): Reference => ({

@@ -81,11 +81,15 @@ describe("importer", () => {
     const { all } = lines({ added: ["a", "b", "c"], warnings: [
       ["C:/in/cut.jpg", "the file ends early: truncated scan"],
       ["C:/in/grey.jpg", "ICC profile is not an RGB profile; colours left unconverted"],
+      ["C:/in/tag.jpg", "could not read ICC profile: unexpected end of file"],
+      ["C:/in/turn.jpg", "could not read EXIF orientation: truncated"],
       ["C:/in/odd.jpg", "something <new>"],
     ] });
-    expect(all[0]).toContain("1 picture looks cut off, so part of it is missing: cut.jpg.");
-    expect(all[1]).toContain("1 picture shows approximate colours and tones");
-    expect(all[2]).toBe("1 picture added with a warning: odd.jpg (something <new>).");
+    expect(all).toHaveLength(4);
+    expect(all[0]).toContain("2 pictures show approximate colours and tones");
+    expect(all[1]).toContain("1 picture may be turned the wrong way: turn.jpg.");
+    expect(all[2]).toContain("1 picture looks cut off, so part of it is missing: cut.jpg.");
+    expect(all[3]).toBe("1 picture added with a warning: odd.jpg (something <new>).");
   });
 
   it("e4: pictures that came back from the Trash are reported", () => {
