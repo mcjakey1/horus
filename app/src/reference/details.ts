@@ -1,23 +1,32 @@
 // Plan 6 Task 3c (R27, user ruling): edit a reference's title, creator, year and credit. A modal
 // on holdModal; Enter in a one-line field saves, Esc cancels. Only changed fields are sent, as one
 // `setField` call: one undo step. Rust trims, checks the caps and returns artist copy on a refusal.
+// Artist update t9 d10: the note and the source too; the folder and the size are only read.
 import type { Api, FieldPatch, Reference } from "../api";
 import { esc } from "../esc";
 import { holdModal } from "../modal";
 import type { Store } from "../store";
 
-type Key = "title" | "creator" | "year" | "credit";
-/** Label, and the cap Rust enforces (`Field::cap` in edit.rs); maxlength is only a hint here. */
+type Key = "title" | "creator" | "year" | "credit" | "note" | "sourceUrl";
+/** Label, and the cap Rust enforces (`Field::cap` in edit.rs; 0 for none); maxlength is only a hint here. */
 const FIELDS: [Key, string, number][] = [
   ["title", "Title", 200],
   ["creator", "Creator", 120],
   ["year", "Year", 40],
   ["credit", "Credit", 400],
+  ["note", "Note", 0],
+  ["sourceUrl", "Source", 0],
 ];
+const HINTS: Partial<Record<Key, string>> = {
+  year: "As the source gives it, such as c. 1906 or 1892–95.", // free text: museums give ranges and circa dates (Task 3c)
+  sourceUrl: "The web address the picture came from.",
+};
+/** The only sources Horus treats as addresses: never `javascript:`, `file:` or bare text. */
+export const isWebUrl = (s: string) => /^https?:\/\/[^\s/]/i.test(s.trim());
 
 export function openDetails(root: HTMLElement, ref: Reference, api: Api, store: Pick<Store, "apply">): { close(): void } {
   const opener = document.activeElement as HTMLElement | null;
-  const was: Record<Key, string> = { title: ref.title, creator: ref.creator ?? "", year: ref.year ?? "", credit: ref.credit ?? "" };
+  const was: Record<Key, string> = { title: ref.title, creator: ref.creator ?? "", year: ref.year ?? "", credit: ref.credit ?? "", note: ref.note ?? "", sourceUrl: ref.sourceUrl ?? "" };
   const el = document.createElement("div");
   el.className = "settings details";
   el.setAttribute("role", "dialog");
@@ -26,18 +35,19 @@ export function openDetails(root: HTMLElement, ref: Reference, api: Api, store: 
   el.tabIndex = -1;
   const row = ([k, label, max]: [Key, string, number]) => {
     const id = `dt-${k}`;
+    const cap = max ? ` maxlength="${max}"` : "";
     const input =
-      k === "credit"
-        ? `<textarea id="${id}" name="${k}" rows="5" maxlength="${max}">${esc(was[k])}</textarea>`
-        : `<input id="${id}" name="${k}" type="text" maxlength="${max}" value="${esc(was[k])}"${k === "year" ? ` aria-describedby="dt-year-hint"` : ""}>`;
-    // Year is free text: museums give ranges and circa dates (Task 3c).
-    const hint = k === "year" ? `<p class="dt-hint" id="dt-year-hint">As the source gives it, such as c. 1906 or 1892–95.</p>` : "";
+      k === "credit" || k === "note"
+        ? `<textarea id="${id}" name="${k}" rows="${k === "note" ? 4 : 3}"${cap}>\n${esc(was[k])}</textarea>`
+        : `<input id="${id}" name="${k}" type="text"${cap} value="${esc(was[k])}"${HINTS[k] ? ` aria-describedby="${id}-hint"` : ""}>`;
+    const hint = HINTS[k] ? `<p class="dt-hint" id="${id}-hint">${HINTS[k]}</p>` : "";
     return `<div class="dt-row"><label for="${id}">${label}</label>${input}${hint}</div>`;
   };
   el.innerHTML = `<div class="st-sheet dt-sheet">
     <div class="st-head"><h1 class="st-title" id="dt-heading">Details</h1></div>
     <div class="st-section dt-body">
       ${FIELDS.map(row).join("")}
+      <p class="dt-facts dt-hint">${ref.folder ? `<span>Folder: ${esc(ref.folder)}</span>` : ""}<span>Size: ${ref.width} × ${ref.height} pixels</span></p>
       <p class="dt-err" role="status" hidden></p>
       <div class="dt-actions"><button type="button" class="fr-btn" data-save>Save</button><button type="button" class="text-btn" data-cancel>Cancel</button></div>
     </div>
@@ -62,6 +72,11 @@ export function openDetails(root: HTMLElement, ref: Reference, api: Api, store: 
     for (const [k] of FIELDS) {
       const v = value(k);
       if (v !== was[k]) patch[k] = k === "title" || v.trim() ? v : null; // an emptied optional field clears
+    }
+    if (patch.sourceUrl && !isWebUrl(patch.sourceUrl)) {
+      err.textContent = "A source is a web address that starts with https:// or http://.";
+      err.hidden = false;
+      return el.querySelector<HTMLElement>('[name="sourceUrl"]')!.focus();
     }
     if (!Object.keys(patch).length) return close();
     saving = true;

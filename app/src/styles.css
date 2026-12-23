@@ -797,6 +797,16 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .pk-chips { border-top: 0; padding-top: 0; }
 .pk-chip .num { position: static; width: 20px; height: 20px; margin-right: 4px; font-size: 11px; background: var(--ink-2); color: var(--panel); box-shadow: none; }
 .pk-chip.is-hot { border-color: var(--hot, var(--ink)); box-shadow: inset 0 0 0 1px var(--hot, var(--ink)); }
+.ref-about { display: grid; gap: 4px; margin: 0; padding: 6px 16px 0; font-size: 13px; }
+.ref-about[hidden] { display: none; }
+.ref-about p { margin: 0; }
+.ref-note { max-height: 6.5em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.45 var(--serif); }
+.ref-source { display: flex; align-items: baseline; gap: 6px; }
+.ref-source .k, .ref-source [role="status"] { color: var(--ink-2); font-size: 12px; }
+.ref-url { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.ref-source .text-btn { flex: none; }
+.call .crop-it { display: block; margin: 4px 0; }
+.dt-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; overflow-wrap: anywhere; }
 .insp-scope { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
 .tree-bar { gap: 16px; }
 .pk-where { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }

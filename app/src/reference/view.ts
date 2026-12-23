@@ -17,7 +17,8 @@ import { toggleValue } from "../value";
 import { type Filter, matchesFilter, toggle } from "./filter";
 import { drawLeaders, highlight } from "./leaders";
 import { tileHTML } from "./tile";
-import { openDetails } from "./details";
+import { cropRegion } from "./crop";
+import { isWebUrl, openDetails } from "./details";
 
 const fmt = (n: number) => n.toFixed(2);
 const stateLabel = { full: "full tag", partial: "partial", region: "region" } as const;
@@ -155,6 +156,7 @@ export function mountReference(
     renderRecord(ref, S.arrival);
     readout();
     renderBoardsLine(ref);
+    renderAbout(ref);
     // Review Focus 5: a focused reference outside the scoped board stays focused, marked.
     offBoard.hidden = store.inScope(ref.id);
     spec.classList.remove("is-leaving");
@@ -187,7 +189,7 @@ export function mountReference(
     linkEditor?.close(); // nothing left to link from
     boardMenu?.close();
     details?.close();
-    boardsLine.hidden = true;
+    boardsLine.hidden = about.hidden = true;
     S.focus = S.pinned = S.hot = S.arrival = null;
     S.filter = noFilter();
     S.related = [];
@@ -278,6 +280,7 @@ export function mountReference(
         <div><h3><button class="pin" aria-pressed="false" aria-label="Pin callout ${i + 1}: ${esc(name)}">${esc(name)}</button><span class="state">${stateLabel[stateOf(t)]}</span></h3>
           <div class="path"><span class="op">${esc(opPlain(op))}</span> · ${esc(opName(op))}${domain ? ` · ${esc(domain)}` : ""}</div>
           ${def ? `<p class="pane-note">${esc(def)}</p>` : ""}
+          ${t.region ? `<button type="button" class="text-btn crop-it" data-crop="${esc(t.id)}">Use this region on its own</button>` : ""}
           ${t.techniqueId ? `<button class="text-btn filter-by" data-filter="${esc(t.techniqueId)}" aria-label="Filter the Ranked list by ${esc(name)}">Filter by this</button>` : ""}
           ${
             !t.techniqueId
@@ -477,7 +480,19 @@ export function mountReference(
     const go = target.closest<HTMLElement>("[data-go]");
     // Shift-click (or Shift+Enter, which arrives as a shifted click) compares it with the focus (C23).
     if (go && e.shiftKey && opts.openCompare && S.focus && go.dataset.go !== S.focus) return opts.openCompare(S.focus, go.dataset.go!);
-    if (go) return show(go.dataset.go!, { via: go.dataset.via ?? null, keepFilter: !!go.closest("#pane-ranked") });
+    if (go) {
+      const said = go.closest<HTMLElement>("#import-notice");
+      if (said) {
+        said.hidden = true; // its one offer was taken
+        opts.onNavigate?.();
+      }
+      return show(go.dataset.go!, { via: go.dataset.via ?? null, keepFilter: !!go.closest("#pane-ranked") });
+    }
+    const crop = target.closest<HTMLButtonElement>("[data-crop]");
+    if (crop) return void cropOut(crop);
+    const restore = target.closest<HTMLElement>("[data-restore]");
+    if (restore) return void untrash(restore.dataset.restore!);
+    if (target.closest("[data-copy-source]")) return void copySource();
     if (target.closest("[data-link-new]")) return openLinkEditor();
     const edit = target.closest<HTMLElement>("[data-link-edit]");
     if (edit) return openLinkEditor({ linkId: edit.dataset.linkEdit! });
@@ -800,6 +815,31 @@ export function mountReference(
     boardsLine.querySelector("[data-v]")!.textContent = names.length ? names.join(" · ") : "On no board";
     boardsLine.hidden = false;
   }
+  // ---------- the note and the source (artist update t9 d10), under the boards ----------
+  boardsLine.insertAdjacentHTML("afterend", `<div class="ref-about" hidden></div>`);
+  const about = $<HTMLElement>(".margin .ref-about")!;
+  function renderAbout(ref: Reference) {
+    const { note, sourceUrl: from } = ref;
+    about.hidden = !note && !from;
+    // Copy link, never <a href>: a link would navigate the app's own window.
+    about.innerHTML =
+      (note ? `<p class="ref-note" tabindex="0" role="note" aria-label="Note">${esc(note)}</p>` : "") +
+      (from
+        ? `<p class="ref-source"><span class="k">Source:</span> <span class="ref-url" title="${esc(from)}">${esc(from)}</span>${isWebUrl(from) ? ` <button type="button" class="text-btn" data-copy-source>Copy link</button>` : ""} <span role="status"></span></p>`
+        : "");
+  }
+  async function copySource() {
+    const from = focusRef()?.sourceUrl;
+    if (!from) return;
+    const said = about.querySelector('[role="status"]')!;
+    try {
+      await navigator.clipboard.writeText(from);
+      said.textContent = "Copied";
+    } catch {
+      said.textContent = "Couldn't copy. Select the address and copy it.";
+    }
+  }
+  signal.addEventListener("abort", () => about.remove());
   const boardsOpen = $<HTMLButtonElement>(".lab-actions .boards-open")!;
   const offBoard = $<HTMLElement>("#lab .off-board")!;
   boardsOpen.addEventListener("click", openBoardMenu, { signal });
@@ -844,6 +884,57 @@ export function mountReference(
     details?.close();
     detailsOpen.remove();
   });
+
+  // ---------- Move to Trash, and a region as its own picture (artist update t9, t11) ----------
+  actions.insertAdjacentHTML("beforeend", `<button type="button" class="trash-open">Move to Trash</button>`);
+  const trashOpen = $<HTMLButtonElement>(".lab-actions .trash-open")!;
+  const said = $<HTMLElement>("#import-notice")!;
+  async function trash() {
+    const ref = focusRef();
+    if (!ref) return;
+    const names = store.boards.filter((b) => b.referenceIds.includes(ref.id)).map((b) => `“${esc(b.name)}”`);
+    const ids = [...store.refs.keys()].filter((id) => id === ref.id || store.inScope(id));
+    const at = ids.indexOf(ref.id);
+    trashOpen.disabled = true;
+    try {
+      const c = await api.trashReferences([ref.id]);
+      // Back to where the artist came from; from nowhere, on to the next picture (or the one before).
+      if (S.focus === ref.id && !S.trail.some((id) => id !== ref.id && store.refs.has(id))) S.trail = [ids[at + 1] ?? ids[at - 1]].filter(Boolean);
+      store.apply(c);
+      const boards = names.length ? ` It is off the board${names.length > 1 ? "s" : ""} ${names.join(", ")} too.` : "";
+      notify(`<p>Moved “${esc(ref.title)}” to the Trash.${boards}</p><button type="button" class="text-btn" data-restore="${esc(ref.id)}">Undo</button>`);
+    } catch (e) {
+      notify(`<p>Couldn't move it to the Trash: ${esc(String(e))}</p>`);
+    } finally {
+      trashOpen.disabled = false;
+    }
+  }
+  /** Not `api.undo()`: the last step may be another one by now. */
+  async function untrash(id: string) {
+    try {
+      if (!store.refs.has(id)) store.apply(await api.restoreReferences([id])); // Ctrl+Z may have done it already
+      said.hidden = true;
+      show(id);
+    } catch (e) {
+      notify(`<p>Couldn't bring it back: ${esc(String(e))}</p>`);
+    }
+  }
+  async function cropOut(btn: HTMLButtonElement) {
+    const ref = focusRef();
+    const region = ref?.tags.find((t) => t.id === btn.dataset.crop)?.region;
+    if (!ref || !region) return;
+    btn.disabled = true; // a large picture takes a moment
+    try {
+      const { id, title } = await cropRegion(api, store, ref, region);
+      notify(`<p>Saved “${esc(title)}” as its own picture, linked to this one.</p>${id ? `<button type="button" class="text-btn" data-go="${esc(id)}">Open it</button>` : ""}`);
+    } catch (e) {
+      notify(`<p>Couldn't save that region: ${esc(String(e))}</p>`);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  trashOpen.addEventListener("click", () => void trash(), { signal });
+  signal.addEventListener("abort", () => trashOpen.remove());
 
   // ---------- the Store ----------
   const start = () => {

@@ -476,6 +476,98 @@ describe("Reference view", () => {
     expect($("#plate img").getAttribute("alt")).toBe("Renamed A");
   });
 
+  // ---------- artist update t9 d10 t11: note and source, Move to Trash, a region on its own ----------
+  it("t9 d10: the note and the source show beside the picture; only a web address can be copied", async () => {
+    const about = () => $(".margin .ref-about");
+    expect(about().hidden).toBe(true); // nothing to say
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    store.apply({ ...none, references: [{ ...A, note: "Rim light\nfrom the left", sourceUrl: "https://a.example/x" }] });
+    await settle();
+    expect(about().hidden).toBe(false);
+    expect(about().querySelector(".ref-note")!.textContent).toBe("Rim light\nfrom the left");
+    expect(about().textContent).toContain("https://a.example/x");
+    expect(about().querySelector("a")).toBeNull(); // a link would navigate the app's own window
+    about().querySelector<HTMLButtonElement>("[data-copy-source]")!.click();
+    await settle();
+    expect(writeText).toHaveBeenCalledWith("https://a.example/x");
+    expect(about().querySelector('[role="status"]')!.textContent).toBe("Copied");
+    store.apply({ ...none, references: [{ ...A, sourceUrl: "javascript:alert(1)" }] });
+    await settle();
+    expect(about().textContent).toContain("javascript:alert(1)");
+    expect(about().querySelector("[data-copy-source]")).toBeNull();
+  });
+
+  it("t9: Move to Trash says which boards it was on, moves to the next picture, and Undo brings it back", async () => {
+    store.apply({ ...none, boards: [{ id: "x", name: "Harbour <i>", referenceIds: ["b"] }] });
+    view.show("b");
+    await settle();
+    $("#back").click(); // the trail is empty now
+    await settle();
+    view.show("b");
+    await settle();
+    const gone = { ...none, removed: ["b"], boards: [{ id: "x", name: "Harbour <i>", referenceIds: [] }] };
+    vi.mocked(api.trashReferences).mockResolvedValue(gone);
+    vi.mocked(api.restoreReferences).mockResolvedValue({ ...none, references: [B] });
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect(api.trashReferences).toHaveBeenCalledWith(["b"]);
+    expect($("#import-notice").textContent).toContain("Moved “Plate B” to the Trash. It is off the board “Harbour <i>” too.");
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate A"); // where the artist came from
+    $<HTMLButtonElement>("#import-notice [data-restore]").click();
+    await settle();
+    expect(api.restoreReferences).toHaveBeenCalledWith(["b"]);
+    expect($("#import-notice").hidden).toBe(true);
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate B");
+  });
+
+  it("t9: with nowhere to go back to, trashing moves on to the next picture in the library", async () => {
+    view.destroy();
+    view = mountReference(document.body, api, store);
+    await view.ready;
+    await settle();
+    store.apply({ ...none, references: [], removed: [] });
+    vi.mocked(api.trashReferences).mockImplementation(async (ids) => ({ ...none, removed: ids }));
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate A");
+    view.show("b");
+    await settle();
+    $("#back").click();
+    await settle();
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate B");
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate C");
+  });
+
+  it("t9: a refused trash says so and keeps the picture", async () => {
+    vi.mocked(api.trashReferences).mockRejectedValueOnce("The disk is full");
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect($("#import-notice").textContent).toContain("Couldn't move it to the Trash: The disk is full");
+    expect(store.refs.has("a")).toBe(true);
+  });
+
+  it("t11: a region callout makes a picture of its own, then offers to open it", async () => {
+    const region = { x: 0.1, y: 0.2, w: 0.3, h: 0.4 };
+    store.apply({ ...none, references: [{ ...A, tags: [{ ...A.tags[0], region }, A.tags[1]] }] });
+    await settle();
+    const crops = [...document.querySelectorAll<HTMLButtonElement>("#pane-callouts [data-crop]")];
+    expect(crops).toHaveLength(1); // the whole-image tag has none
+    expect(crops[0].textContent).toBe("Use this region on its own");
+    vi.mocked(api.cropReference).mockResolvedValue({ ...none, references: [ref("n", "Plate A, detail", [])], created: "n" });
+    crops[0].click();
+    crops[0].click(); // while it works: once only
+    await settle();
+    expect(vi.mocked(api.cropReference).mock.calls).toEqual([["a", region, "Plate A, detail"]]);
+    expect($("#import-notice").textContent).toContain("Saved “Plate A, detail” as its own picture, linked to this one.");
+    $<HTMLButtonElement>("#import-notice [data-go]").click();
+    await settle();
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate A, detail");
+    expect($("#import-notice").hidden).toBe(true);
+  });
+
   it("details_closes_when_the_focus_moves", async () => {
     $<HTMLButtonElement>(".lab-actions .details-open").click();
     expect(document.querySelector(".details")).not.toBeNull();
@@ -541,7 +633,7 @@ describe("Reference view", () => {
   // ---------- Plan 6 Task 3b, design review F1 and F2 ----------
   it("lab_actions_one_row (F1): Tag, Link, Boards and the lightbox share one row, apart from the readout", () => {
     const row = $(".work > .lab-actions");
-    expect([...row.querySelectorAll("button")].map((b) => b.className)).toEqual(["tag-open", "link-handle", "boards-open", "lb-open", "details-open"]); // Task 3c adds Details…
+    expect([...row.querySelectorAll("button")].map((b) => b.className)).toEqual(["tag-open", "link-handle", "boards-open", "lb-open", "details-open", "trash-open"]); // Task 3c adds Details…, the artist update Move to Trash
     expect(row.contains($("#lab-meta"))).toBe(false);
     expect($("#lab").contains(row)).toBe(false); // design judgement #7: a toolbar above the card, not on it
     expect(row.nextElementSibling).toBe($("#lab"));
