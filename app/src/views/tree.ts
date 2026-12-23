@@ -37,10 +37,12 @@ function layoutBranch(g: TaxGraph): Placed {
   const p: Placed = new Map();
   const techs = [...g.nodes.values()].filter((n) => n.kind === "tech");
   for (const n of g.nodes.values()) if (n.kind === "op" || n.kind === "branch") p.set(n.id, { x: 0, y: n.kind === "op" ? 0 : ZOOM_NODE });
+  // The 3 rows of names keep their size on screen while a wide branch is drawn smaller.
+  const names = Math.max(140, 16 * techs.length);
   techs.forEach((t, i) => {
     const x = (i - (techs.length - 1) / 2) * 1.25 * ZOOM_NODE;
     p.set(t.id, { x, y: 2 * ZOOM_NODE });
-    (g.children.get(t.id) ?? []).forEach((r, k) => p.set(r, { x, y: (3.5 + 1.1 * k) * ZOOM_NODE }));
+    (g.children.get(t.id) ?? []).forEach((r, k) => p.set(r, { x, y: 2 * ZOOM_NODE + names + (0.5 + 1.1 * k) * ZOOM_NODE }));
   });
   return p;
 }

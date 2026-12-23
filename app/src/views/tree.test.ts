@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import type { Api, Reference } from "../api";
 import type { DataSource, Snapshot, SourceEvent } from "../data";
 import { refOf, seed, snap, tagOf } from "../graph/fixtures.test-util";
-import { WebGLUnavailable, type Mods, type Scene, type SceneEdge, type SceneNode } from "../graph/frame";
+import { fit } from "../graph/camera";
+import { LABEL_ROW_PX } from "../graph/constants";
+import { LABEL_PX, WebGLUnavailable, type Mods, type Scene, type SceneEdge, type SceneNode } from "../graph/frame";
 import type { ViewHandle } from "../views";
 import { mountTree } from "./tree";
 
@@ -153,6 +155,25 @@ describe("Tree view", () => {
     expect(fake.scene.fitAll).toHaveBeenCalledWith(80);
     expect(refIds(fake.last())).toEqual(["ref:chiaroscuro:a", "ref:chiaroscuro:b"]); // back to the one technique
     expect(drawn()).toContain("op:group");
+  });
+
+  it("in a zoomed branch the pictures start below the three rows of names, wide branch or narrow", () => {
+    const many = Array.from({ length: 4 }, (_, i) => refOf(`m${i}`, [tagOf(seed, { tech: "chiaroscuro" }), tagOf(seed, { tech: "closure" }, 1)]));
+    src.set({ ...snap(seed, many), version: 1 });
+    for (const b of ["differentiate.feature", seed.branches.find((x) => x.id === seed.branchTechniques.find((l) => l.techniqueId === "closure")!.branchId)!.id]) {
+      fake.emit("select", `op:${b.split(".")[0]}`);
+      host.querySelector<HTMLElement>(`.insp [data-sel="br:${b}"]`)!.click();
+      const ns = fake.last(), at = ns.filter((n) => n.kind !== "label"), refs = at.filter((n) => n.kind === "ref"), tech = at.find((n) => n.kind === "tech")!;
+      expect(refs.length).toBeGreaterThan(0);
+      const [x, y] = [at.map((n) => n.x), at.map((n) => n.y)];
+      const bounds = { x: Math.min(...x) - 48, y: -14, w: Math.max(...x) - Math.min(...x) + 96, h: Math.max(...y) + 62 };
+      for (const view of [{ w: 640, h: 420 }, { w: 940, h: 500 }]) {
+        const { scale } = fit(bounds, view, 60);
+        const top = Math.min(...refs.map((n) => n.y)) - refs[0].size / 2;
+        // 4 px, two more rows, and the height of a name
+        expect((top - tech.y - tech.size / 2) * scale).toBeGreaterThan(4 + 2 * LABEL_ROW_PX + LABEL_PX * 1.25);
+      }
+    }
   });
 
   it("in a zoomed branch the arrow keys stay on the pictures that are drawn", () => {
