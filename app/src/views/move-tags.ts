@@ -149,7 +149,7 @@ export function openMoveTags(host: HTMLElement, ctx: { s: Snapshot; techId: stri
     }));
   return sheet(host, {
     title,
-    options: [...targets, { value: "partial", label: "Keep them as partial tags (operation only)" }],
+    options: [...targets, { value: "partial", label: "Keep the tags, with no technique chosen yet" }],
     ok: ctx.branchId ? "Move and unlink" : "Move and delete",
     search: true,
   }).then((v) => {
@@ -174,7 +174,7 @@ export function openMoveBranches(host: HTMLElement, ctx: { s: Snapshot; kind: "o
   const name = op ? opLabel(tax, ctx.id).plain : (tax.domains.find((d) => d.id === ctx.id)?.name ?? ctx.id);
   return sheet(host, {
     title: `Delete ${name}?`,
-    options: [...others, { value: "delete", label: op ? `Delete them and their tags: ${counts}` : `Delete; tags become partial: ${counts}` }],
+    options: [...others, { value: "delete", label: op ? `Delete them and their tags: ${counts}` : `Delete; their tags keep only the operation: ${counts}` }],
     ok: op ? "Delete operation" : "Delete domain",
   }).then((v) => {
     if (v === null) return null;

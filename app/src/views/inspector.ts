@@ -53,8 +53,8 @@ const INK_NAME: Record<string, string> = {
 const FIELD_LABEL: Record<string, string> = { name: "Name", plainLabel: "Plain label", synonym: "New synonym" };
 const partialCopy = (n: number) =>
   n === 1
-    ? "1 tag pointed at a technique or domain that no longer exists, and is now a partial tag (operation only). Ctrl+Z puts it back."
-    : `${n} tags pointed at a technique or domain that no longer exists, and are now partial tags (operation only). Ctrl+Z puts them back.`;
+    ? "1 tag pointed at a technique or domain that no longer exists, and now has no technique chosen yet. Ctrl+Z puts it back."
+    : `${n} tags pointed at a technique or domain that no longer exists, and now have no technique chosen yet. Ctrl+Z puts them back.`;
 
 const KIND: Record<string, NonNullable<Selection>["kind"]> = { op: "op", br: "branch", tech: "tech", ref: "ref" };
 /** A graph node id (`op:…`, `br:…`, `tech:…`, `ref:…`) as a Selection. */

@@ -290,7 +290,7 @@ describe("inspector editing", () => {
     await flush();
     expect(api.deleteOperation).toHaveBeenCalledWith("group", { kind: "operation", operationId: "differentiate" });
     expect(opts.notice.mock.lastCall![0]).toContain("3 tags");
-    expect(opts.notice.mock.lastCall![0]).toContain("partial");
+    expect(opts.notice.mock.lastCall![0]).toContain("no technique chosen yet");
   });
 
   it("domain: icon picker, + domain and delete", async () => {

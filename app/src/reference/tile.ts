@@ -26,6 +26,27 @@ export function tileBox(aspect: number, tile: number, region?: Region): { plate:
   };
 }
 
+/** The number disc on a region of the plate, and the side under which it would cover too much of it. */
+export const DISC = 26;
+export const isSmall = (b: Box) => Math.min(b.width, b.height) < 2 * DISC;
+
+/** Where the disc of a small region goes on a w×h plate: just outside it, clear of `taken` when a
+ * side is free, never past the plate's edge. Null: it keeps its place on the region's corner. */
+export function discAt(b: Box, w: number, h: number, taken: Box[]): { left: number; top: number } | null {
+  if (!isSmall(b)) return null;
+  const gap = 4;
+  const left = Math.min(b.left, w - DISC), top = Math.min(b.top, h - DISC);
+  const fits = [
+    { left: b.left - DISC - gap, top },
+    { left: b.left + b.width + gap, top },
+    { left, top: b.top - DISC - gap },
+    { left, top: b.top + b.height + gap },
+  ].filter((d) => d.left >= 0 && d.top >= 0 && d.left + DISC <= w && d.top + DISC <= h);
+  const hits = (d: { left: number; top: number }) =>
+    taken.some((t) => d.left < t.left + t.width && t.left < d.left + DISC && d.top < t.top + t.height && t.top < d.top + DISC);
+  return fits.find((d) => !hits(d)) ?? fits[0] ?? null;
+}
+
 const px = (b: Box) => `left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px`;
 
 /** `imgHTML` is already-escaped `<img>` markup; `color` is a CSS value for the outline. The

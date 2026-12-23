@@ -61,7 +61,7 @@ describe("move-tags dialog", () => {
     expect(radios().some((r) => r.checked)).toBe(false);
     expect(ok().disabled).toBe(true);
     const partial = radios().find((r) => r.value === "partial")!;
-    expect(labelOf(partial)).toBe("Keep them as partial tags (operation only)");
+    expect(labelOf(partial)).toBe("Keep the tags, with no technique chosen yet");
     partial.click();
     expect(ok().disabled).toBe(false);
     ok().click();
@@ -142,7 +142,7 @@ describe("move-branches dialog", () => {
     const rs = radios();
     expect(rs.filter((r) => r.value !== "delete").map(labelOf)).toEqual(
       ["Move to Feature", "Move to Grouping", "Move to Space", "Move to Social", "Move to Semantic"]);
-    expect(labelOf(rs.find((r) => r.value === "delete")!)).toMatch(/^Delete; tags become partial/);
+    expect(labelOf(rs.find((r) => r.value === "delete")!)).toMatch(/^Delete; their tags keep only the operation/);
     rs.find((r) => r.value === "delete")!.click();
     ok().click();
     expect(await p).toEqual({ kind: "delete" });

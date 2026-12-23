@@ -155,7 +155,7 @@ The default view on launch is the **Reference view**, once the library has any r
 | **Taxonomy tree** | Learn the system; browse by operation | Bands: operation → domain → technique → references. Our own layout grammar is a top-down tree with a docked inspector; the breadcrumb path is docked in the inspector. **The taxonomy is edited here**: select a node to rename it, define it, add synonyms or delete it; drag a technique onto a domain to re-link it; use "+" on any band to add a node. Deleting a node that is in use asks where its tags should move. |
 | **Galaxy** | See the whole library's shape | A force layout driven by the correlation scores, so clusters mean something. Edges appear only on hover or selection, which keeps it from turning into a hairball. |
 | **Radial** | A different look at one operation | A thin layout mode over the same graph, not a separate system. |
-| **Inbox** | Triage new references | A grid of untagged references with keyboard-driven tagging (§6). |
+| **Library** (its Inbox) | Triage new references | A grid of untagged references with keyboard-driven tagging (§6). |
 | **Boards** | Working sets for a piece | A named subset, "Show only this board", and "Export board to folder". |
 | **Lightbox** | Study the pixels | Full resolution, zoom, value toggle, region overlays. |
 | **Intro card** | First impression | Plays once on first launch and can be replayed from a menu. Any key or click skips it. It uses our own identity. |

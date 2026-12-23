@@ -72,8 +72,8 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
       <br><sub><strong>Import summary.</strong> Horus tells you what it added, what it skipped, and why.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/reference-view.png" alt="Callouts for Silhouette and Crop at the edge, with related thumbnails and scores">
-      <br><sub><strong>Callouts.</strong> Each numbered callout names a technique and shows related references with a score.</sub>
+      <img src="docs/images/reference-view.png" alt="The Tags tab, with callouts for Silhouette and Crop at the edge, with related thumbnails and scores">
+      <br><sub><strong>Tags.</strong> Each numbered callout names a technique and shows related references with a score.</sub>
     </td>
   </tr>
   <tr>
@@ -82,8 +82,8 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
       <br><sub><strong>Tree view.</strong> Select a technique to show its path. The inspector shows its definition, synonyms, branches, and references.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/tree-edit.png" alt="The dialog 4 references use Rim light, with a list of other techniques and the option to keep them as partial tags">
-      <br><sub><strong>Safe delete.</strong> Before Horus deletes a technique, you move its tags to a different technique or keep them as partial tags.</sub>
+      <img src="docs/images/tree-edit.png" alt="The dialog 4 references use Rim light, with a list of other techniques and the option to keep the tags with no technique chosen yet">
+      <br><sub><strong>Safe delete.</strong> Before Horus deletes a technique, you move its tags to a different technique or keep them with no technique chosen yet.</sub>
     </td>
   </tr>
   <tr>
@@ -137,7 +137,7 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 - **Settings.** Select the gear to open Settings. There, you turn Find similar on or off and see the download and index progress. You can also pause the index or remove the model.
 - **Tree view.** The Tree shows the taxonomy in four bands, from top to bottom: operations, domains, techniques, and references. The inspector on the right shows the selected item. A breadcrumb at the top of the inspector shows its path.
 - **Taxonomy editing.** In the Tree inspector, you can rename an item, write its definition, and add or remove synonyms. Each edit is one undo step. Press `Ctrl+Z` to undo it.
-- **Safe delete.** When you delete a technique, Horus shows how many references use it. You move its tags to a different technique, or you keep them as partial tags (operation only).
+- **Safe delete.** When you delete a technique, Horus shows how many references use it. You move its tags to a different technique, or you keep them with no technique chosen yet.
 - **Operations and domains.** A library can have 1 to 9 operations. Each operation has its own ink color. Each domain has an icon.
 - **Drag to link.** Drag a technique onto a different branch in the Tree. The technique then also occurs under that branch. Without a mouse, use **Also use under…** in the inspector.
 - **Galaxy.** The Galaxy shows all references as points. A force layout puts references with high correlation scores near each other. The layout runs in a Web Worker.
@@ -145,10 +145,10 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 - **Radial view.** The Radial shows one operation at a time. The operation is at the center. Its domains, techniques, and references are on three rings. Press `1` to `9` to show a different operation.
 - **Keyboard control.** In the graph views, `+` and `-` zoom, `0` fits the full graph, and the arrow keys pan. With a selection, the arrow keys move the selection. `Enter` opens the selected reference in the Reference view.
 - **Boards.** A board is a named group of references for a project. Press `b` on a reference to open the board menu, then tick or clear a board. You can also make a new board there. In the Boards view, drag a tile, or press `Alt+←` and `Alt+→`, to change the order.
-- **Show only this board.** This command limits the Ranked list and the search results to the references on the board. The graph views dim the other references. A line at the bottom shows the board and its count, with a **Show all** command.
+- **Show only this board.** This command limits the Related list and the search results to the references on the board. The graph views dim the other references. A line at the bottom shows the board and its count, with a **Show all** command.
 - **Export a board.** Horus copies the original files of a board into a new folder, for example `Harbour 2026-12-23`, inside the folder that you select. The files have numbers in board order, for example `1 - Title.jpg` and `2 - Title.jpg`. It also writes `credits.txt`. Each export makes its own folder: a name that exists gets ` (2)`. **Show in folder** opens the parent folder in the file manager, with the export folder selected.
 - **Links that you draw.** Link two references and write why they are connected. Press `k`, or drag the link handle onto a different reference. Two references can have only one link. Your links show first, under "Linked by you". They never change a score.
-- **Lightbox.** Press `l` to see the image at full size. Zoom with the mouse wheel or `+`, `-`, `0`, and `1` (100%). Pan with `Space`+drag or the middle mouse button. Region tags show as outlines; move the pointer over one, or press `Tab`, to see its name. Press `o` to hide the outlines.
+- **Lightbox.** Press `l` to see the image at full size. Zoom with the mouse wheel or `+`, `-`, `0`, and `1` (100%). Pan with `Space`+drag or the middle mouse button. Region tags show as outlines; move the pointer over one, or press `Tab`, to see its name. Press `o` to hide the outlines. If you open it from the Library or from a board, the left and right arrow keys show the previous and next image.
 - **Lightbox preview.** The lightbox shows JPEG, PNG, WebP, and GIF files at full size, up to 8,192 px. For a TIFF file or a larger image, Horus makes a PNG preview one time and keeps it in the app's cache folder. A note tells you that you see a preview.
 - **Compare.** Shift-click a different reference in the Reference view or the Galaxy. Compare shows the two references side by side. The shared techniques are in the middle. The unique techniques are on each side. Press `v` for the value view, `x` to change the sides, and `Esc` to close.
 - **Value view.** Press `v` to show all images in grayscale.
@@ -183,7 +183,7 @@ flowchart LR
 1. **Import.** Select images or a folder. Horus copies each file into `images/` and gives it a hash name.
 2. **Prepare.** Horus makes two thumbnails for each image. It converts the color to sRGB.
 3. **Save.** Horus records each reference in `library.json`. It writes a backup before each save.
-4. **Tag.** You tag each reference with techniques in the Inbox or in the Reference view. The demo set comes with suggested tags.
+4. **Tag.** You tag each reference with techniques in the Library view or in the Reference view. The demo set comes with suggested tags.
 5. **Index.** Horus counts how often each technique occurs. Rare techniques get a higher weight.
 6. **Relate.** Horus compares the tag sets of two references. It shows the strongest matches first.
 

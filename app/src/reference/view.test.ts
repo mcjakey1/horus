@@ -252,7 +252,13 @@ describe("Reference view", () => {
 
   it("labels the partial callout", () => {
     const calls = document.querySelectorAll("#pane-callouts .call");
-    expect(calls[1].textContent).toContain("technique not chosen yet");
+    expect(calls[1].textContent).toContain("no technique chosen yet");
+    expect(document.querySelector(".margin")!.textContent!.toLowerCase()).not.toContain("partial");
+  });
+
+  it("t12: the tabs and what names them are in plain words", () => {
+    expect([...document.querySelectorAll(".m-tab")].map((t) => t.firstChild!.textContent!.trim())).toEqual(["Tags", "Related", "Links"]);
+    expect($("#pane-callouts .filter-by").getAttribute("aria-label")).toBe("Filter the Related list by Silhouette");
   });
 
   it("shows the link count on the Links tab", () => {
@@ -573,6 +579,24 @@ describe("Reference view", () => {
     expect(store.refs.has("a")).toBe(true);
   });
 
+  it("the trash notice never takes the place of a save-failure notice", async () => {
+    const notice = $("#import-notice");
+    notice.querySelector("[data-body]")!.innerHTML = `<p data-save-failed>Couldn't save your last changes.</p>`;
+    notice.hidden = false;
+    vi.mocked(api.trashReferences).mockResolvedValue({ ...none, removed: ["a"] });
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect(store.refs.has("a")).toBe(false);
+    expect(notice.querySelector("[data-save-failed]")).not.toBeNull();
+  });
+
+  it("no shortcut acts behind an open dialog", () => {
+    document.body.insertAdjacentHTML("beforeend", `<div id="dlg" role="dialog" aria-modal="true"><button>x</button></div>`);
+    for (const key of ["t", "l", "k", "b"]) $("#dlg button").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    expect(document.querySelector(".picker, .lightbox, .link-editor, .board-menu")).toBeNull();
+    $("#dlg").remove();
+  });
+
   it("t11: a region callout makes a picture of its own, then offers to open it", async () => {
     const region = { x: 0.1, y: 0.2, w: 0.3, h: 0.4 };
     store.apply({ ...none, references: [{ ...A, tags: [{ ...A.tags[0], region }, A.tags[1]] }] });
@@ -671,13 +695,13 @@ describe("Reference view", () => {
     store.apply({ ...none, references: [{ ...A, creator: "Toulouse-Lautrec", year: "1893", credit }] });
     await settle();
     const spans = [...document.querySelectorAll<HTMLElement>("#lab-meta span")];
-    expect(spans.map((s) => s.textContent)).toEqual([credit, "Grey card N5", "Value view off"]);
+    expect(spans.map((s) => s.textContent)).toEqual([credit, "Grey card", "Value view off"]);
     expect(spans[0].classList.contains("lab-credit")).toBe(true);
     expect(spans[0].title).toBe(credit);
     // A credit that doesn't name them keeps the creator and year.
     store.apply({ ...none, references: [{ ...A, creator: "Hokusai", year: "1831", credit: "The Art Institute of Chicago" }] });
     await settle();
-    expect([...document.querySelectorAll("#lab-meta span")].map((s) => s.textContent)).toEqual(["Hokusai", "1831", "The Art Institute of Chicago", "Grey card N5", "Value view off"]);
+    expect([...document.querySelectorAll("#lab-meta span")].map((s) => s.textContent)).toEqual(["Hokusai", "1831", "The Art Institute of Chicago", "Grey card", "Value view off"]);
   });
 
   it("unknown_op_is_neutral", async () => {
@@ -945,6 +969,25 @@ describe("Reference view", () => {
     expect($("#ref-id").textContent).toBe("a"); // no navigation
     expect(document.activeElement).toBe(row); // focus is back on the row
     expect(pin.getAttribute("aria-pressed")).toBe("true"); // Compare's Esc never reaches the Reference view's Esc
+  });
+
+  it("the Library's own mode switch never touches the Related filter", async () => {
+    byCallout("silhouette");
+    document.body.insertAdjacentHTML("beforeend", `<button id="lib-mode" data-mode="all">All</button>`);
+    $("#lib-mode").click();
+    expect(pressed()).toBe("Any of");
+    $("#lib-mode").remove();
+  });
+
+  it("t11: filtered by a technique, a row outlines the region that has it", async () => {
+    const region = { x: 0.5, y: 0.5, w: 0.5, h: 0.25 };
+    store.apply({ ...none, references: [{ ...B, tags: [{ ...B.tags[0], region }] }] });
+    await settle();
+    const outline = () => $('#pane-ranked .row[data-go="b"]').querySelector<HTMLElement>(".treg");
+    expect(outline()).toBeNull(); // no filter: the plain picture
+    byCallout("silhouette");
+    expect(outline()!.style.width).toBe("19.5px"); // half of a 3:4 plate in 52 px
+    expect($('#pane-ranked .row[data-go="a"]').querySelector(".treg")).toBeNull(); // its tag is on the whole picture
   });
 
   it("filter_show_clears_chips", async () => {
