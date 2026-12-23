@@ -2,7 +2,7 @@
 // the Find similar question), then build the Store on the library that came back (B7) and
 // mount the Reference view on it.
 import { makeOpenCompare } from "./compare/view";
-import type { Api, LibraryView } from "./api";
+import type { Api, LibraryView, RebuiltSize } from "./api";
 import { esc } from "./esc";
 import { noticeIn } from "./importer";
 import { dockPicker, mountInbox } from "./inbox/view";
@@ -44,11 +44,11 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   void api.intakeBusy(false).catch(() => {});
   // Plan 6 Task 2: subscribed before any open (its rebuild can end before the views exist);
   // ids heard that early wait in `early` until the views are up.
-  let early: string[] | null = [];
-  let onRebuilt: (ids: string[]) => void = (ids) => void early?.push(...ids);
+  let early: [string[], RebuiltSize[]?][] | null = [];
+  let onRebuilt = (ids: string[], sizes?: RebuiltSize[]): void => void early?.push([ids, sizes]);
   let destroyed = false;
   let unThumbs: (() => void) | null = null;
-  void api.onThumbsRebuilt((ids) => onRebuilt(ids)).then((u) => (destroyed ? u() : (unThumbs = u)));
+  void api.onThumbsRebuilt((ids, sizes) => onRebuilt(ids, sizes)).then((u) => (destroyed ? u() : (unThumbs = u)));
   const settings = await api.getSettings().catch(() => null);
   const dark = settings?.theme === "dark" ||
     (settings?.theme !== "light" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
@@ -179,8 +179,8 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     else if (id === "verify") void verifyImageFiles(root, api, notice);
   }).then((u) => (destroyed ? u() : (unMenu = u)));
   // Plan 6 Task 2: a rebuilt thumbnail replaces the broken image wherever it shows.
-  onRebuilt = (ids) => reloadThumbs(root, api, store, ids);
-  if (early?.length) reloadThumbs(root, api, store, early);
+  onRebuilt = (ids, sizes) => reloadThumbs(root, api, store, ids, sizes);
+  early.forEach((e) => onRebuilt(...e));
   early = null;
   return {
     ...view,
@@ -220,7 +220,12 @@ export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html
 }
 
 /** Re-requests every `<img>` showing one of these references' thumbnails (they 404ed before). */
-export function reloadThumbs(root: ParentNode, api: Api, store: Store, ids: string[]) {
+export function reloadThumbs(root: ParentNode, api: Api, store: Store, ids: string[], sizes: RebuiltSize[] = []) {
+  const references = sizes.flatMap(([id, width, height, animated]) => {
+    const r = store.refs.get(id);
+    return r ? [{ ...r, width, height, animated }] : []; // only the size: the rest may have been edited since
+  });
+  if (references.length) store.apply({ references, removed: [], created: null, canUndo: store.canUndo, canRedo: store.canRedo });
   const urls = new Set(
     ids.flatMap((id) => {
       const r = store.refs.get(id);

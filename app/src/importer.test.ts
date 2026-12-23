@@ -38,6 +38,23 @@ describe("importer", () => {
     return { d, all: [...d.querySelectorAll(".sum-lines li")].map((l) => l.textContent!) };
   };
 
+  it("keeps the advice that says how to save the file again, and never calls such a file damaged", () => {
+    const flat = "saved without a flat picture; in Photoshop turn on Maximize Compatibility and save again";
+    const { d, all } = lines({
+      skipped: [
+        ["C:/in/a.psd", { kind: "unsupported", detail: flat }],
+        ["C:/in/b.pdf", { kind: "unreadable", detail: "the PDF is protected with a password" }],
+      ],
+    });
+    expect(all).toEqual([`1 file skipped: a.psd (${flat}).`, "1 file skipped: b.pdf (the PDF is protected with a password)."]);
+    expect(d.textContent).not.toMatch(/damaged|not a type/);
+  });
+
+  it("a stored file that was gone and came back is said as that, not as a fault", () => {
+    const { all } = lines({ duplicates: [["C:/in/a.png", "a"]], warnings: [["C:/in/a.png", "the library's own file was missing and is back in place"]] });
+    expect(all).toEqual(["1 picture in the library had lost its image file. It is back."]);
+  });
+
   it("e12 p10: groups skipped files by reason and type, damaged ones first, and folds the list away", () => {
     const { d, all } = lines({
       skipped: [

@@ -19,7 +19,7 @@ export type Imported = ImportResult & { roots?: string[] };
 
 /** Named wherever a folder can be added, and when a file is refused (d5). */
 export const FORMATS =
-  "Horus reads JPEG, PNG, WebP, GIF, TIFF, BMP, TGA, HDR, EXR, PSD, SVG, PDF (first page) and camera RAW (the camera's own preview).";
+  "Horus reads JPEG, PNG, WebP, GIF, TIFF, BMP, TGA, HDR, EXR, PSD, PSB, SVG, PDF (first page) and camera RAW (the camera's own preview).";
 
 export const fileName = (p: string) => p.split(/[\\/]/).pop() || p;
 /** The title Rust gives a file: its name without the extension. */
@@ -27,6 +27,10 @@ export const stem = (p: string) => fileName(p).replace(/(.)\.[^.]+$/, "$1");
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 /** Files the system leaves in every folder: counted, never listed as problems (e12). */
 const SYSTEM = /^(thumbs\.db|ehthumbs\.db|desktop\.ini|\.ds_store|\._.*)$/i;
+
+/** Rust's own sentences that tell the artist something a type or a kind does not. */
+const ADVICE = /photoshop|cmyk tiff|password|too many pixels|too long|no size|no pages|no channels/i;
+const advice = (s: Skip) => ((s.kind === "unsupported" || s.kind === "unreadable") && ADVICE.test(s.detail) ? s.detail : null);
 
 /** One file's reason, in the "Show files" list. */
 function reason(s: Skip): string {
@@ -36,7 +40,7 @@ function reason(s: Skip): string {
     case "insideLibrary":
       return "already inside the library folder";
     case "unsupported":
-      return "not a type Horus reads";
+      return advice(s) ?? "not a type Horus reads";
     case "raw":
       return "camera RAW with no preview Horus can show";
     case "heic":
@@ -44,7 +48,7 @@ function reason(s: Skip): string {
     case "rawPaired":
       return `left out, ${s.detail} was added`;
     case "unreadable":
-      return "could not be read";
+      return advice(s) ?? "could not be read";
     case "writeFailed":
       return `could not be saved (${s.detail})`;
   }
@@ -94,13 +98,22 @@ export function summaryHTML(r: ImportReport): string {
   const lines: string[] = [];
   if (restored) lines.push(`${n(restored, "picture was", "pictures were")} in the Trash and ${restored === 1 ? "is" : "are"} back, with tags, notes and board places.`);
   for (const [kind, line] of SKIPPED) {
-    const paths = skipped.filter(([, s]) => s.kind === kind).map(([p]) => p);
+    const paths = skipped.filter(([, s]) => s.kind === kind && !advice(s)).map(([p]) => p);
     if (paths.length) lines.push(line(paths));
+  }
+  for (const why of new Set(skipped.flatMap(([, s]) => advice(s) ?? []))) {
+    const paths = skipped.filter(([, s]) => advice(s) === why).map(([p]) => p);
+    lines.push(`${n(paths.length, "file")} skipped${names(paths)} (${why}).`);
   }
   const files = skipped.map(([p, why]): [string, string] => [p, reason(why)]);
   const rest = new Map<string, string[]>(); // a warning this copy has no words for keeps its own
   const warned = WARNED.map(() => [] as string[]);
+  let mended = 0;
   for (const [p, why] of r.warnings ?? []) {
+    if (/back in place/.test(why)) {
+      mended++; // a duplicate whose stored file was gone: good news, not a fault of this file
+      continue;
+    }
     const k = WARNED.findIndex(([re]) => re.test(why));
     if (k >= 0) warned[k].push(p);
     else rest.set(why, [...(rest.get(why) ?? []), p]);
@@ -108,6 +121,7 @@ export function summaryHTML(r: ImportReport): string {
   }
   warned.forEach((paths, k) => paths.length && lines.push(WARNED[k][1](paths)));
   for (const [why, paths] of rest) lines.push(`${n(paths.length, "picture")} added with a warning${names(paths)} (${why}).`);
+  if (mended) lines.push(`${n(mended, "picture")} in the library had lost ${mended === 1 ? "its" : "their"} image file. It is back.`);
   const line = parts.length ? parts.join(" · ") : restored ? "" : "Nothing to import.";
   return (
     (line ? `<p>${esc(line)}</p>` : "") +

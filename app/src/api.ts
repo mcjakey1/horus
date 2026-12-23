@@ -90,6 +90,9 @@ export type VerifyReport = { changed: string[]; checked: number; total: number }
 /** Plan 6 Task 4: the Help menu's items, as Rust emits them on `menu://action`. */
 export type MenuId = "play-intro" | "about" | "verify";
 
+/** Id, width, height, animated. */
+export type RebuiltSize = [string, number, number, boolean];
+
 /** Plan 6 Task 2. Paths are absolute; ids are reference ids. */
 export type IntegrityReport = {
   sweptTmp: string[];
@@ -253,8 +256,9 @@ export interface Api {
   graphEdges(k: number): Promise<Edge[]>;
   /** Plan 6 Task 2, "Add them": the open library's orphans as Inbox references, one undo step. */
   recoverOrphans(): Promise<Change>;
-  /** Plan 6 Task 2: the reference ids whose thumbnails were rebuilt after an open. */
-  onThumbsRebuilt(cb: (ids: string[]) => void): Promise<() => void>;
+  /** Plan 6 Task 2: the reference ids whose thumbnails were rebuilt after an open, and the sizes
+   * an older version had read wrongly. */
+  onThumbsRebuilt(cb: (ids: string[], sizes?: RebuiltSize[]) => void): Promise<() => void>;
   // Plan 6 Task 4: the native menu, About and "Verify image files…".
   /** A Help menu item was chosen (File > Open library folder is handled in Rust). */
   onMenu(cb: (id: MenuId) => void): Promise<() => void>;
@@ -388,7 +392,7 @@ export interface Api {
 
 /** What the picker offers; `import.rs` decides by content. */
 const IMAGE_EXTS = [
-  "jpg", "jpeg", "png", "webp", "tif", "tiff", "gif", "bmp", "tga", "hdr", "exr", "psd", "svg", "pdf",
+  "jpg", "jpeg", "png", "webp", "tif", "tiff", "gif", "bmp", "tga", "hdr", "exr", "psd", "psb", "svg", "pdf",
   "nef", "dng", "cr2", "cr3", "arw", "raf", "orf", "rw2", "pef", "srw",
 ];
 
@@ -472,7 +476,7 @@ export const tauriApi: Api = {
   similarByFile: (path) => invoke("similar_by_file", { path }),
   onSimilarStatus: (cb) => listen<SimilarStatus>("similar://status", (e) => cb(e.payload)),
   recoverOrphans: () => invoke("recover_orphans"),
-  onThumbsRebuilt: (cb) => listen<string[]>("library://thumbs-rebuilt", (e) => cb(e.payload)),
+  onThumbsRebuilt: (cb) => listen<{ ids: string[]; sizes: RebuiltSize[] }>("library://thumbs-rebuilt", (e) => cb(e.payload.ids, e.payload.sizes)),
   onMenu: (cb) => listen<MenuId>("menu://action", (e) => cb(e.payload)),
   appVersion: () => getVersion(),
   noticesPath: () => resolveResource("THIRD_PARTY_NOTICES.md"),

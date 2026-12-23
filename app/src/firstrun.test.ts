@@ -497,6 +497,15 @@ describe("rebuilt thumbnails (Plan 6 Task 2)", () => {
     reloadThumbs(document, api, store, ["a"]);
     expect(set.sort()).toEqual(["asset://C:/t/1024/a.jpg", "asset://C:/t/256/a.jpg"]);
   });
+
+  it("a rebuild corrects the sizes in the open window, and nothing else about the picture", () => {
+    const r = { id: "a", title: "Mine", file: "a.nef", hash: "a", width: 160, height: 120, addedAt: "", tags: [], thumb256: "", thumb1024: "" };
+    const store = createStore({ root: "C:/t", references: [r], links: [], boards: [], taxonomyReadOnly: false }, seedJson as unknown as Taxonomy);
+    store.canUndo = true;
+    reloadThumbs(document, { assetUrl: (p: string) => p } as unknown as Api, store, [], [["a", 6016, 4016, false], ["gone", 1, 1, false]]);
+    expect([...store.refs.values()]).toEqual([{ ...r, width: 6016, height: 4016, animated: false }]);
+    expect(store.canUndo).toBe(true);
+  });
 });
 
 describe("the intro in boot (Plan 6 Task 4, R12)", () => {

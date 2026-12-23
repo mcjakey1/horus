@@ -802,13 +802,23 @@ fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>) {
 /// as done.
 const REBUILD_BATCH: usize = 64;
 
+/// What the window has wrong about a picture: id, width, height, animated.
+type Size = (String, u32, u32, bool);
+
+/// `library://thumbs-rebuilt`.
+#[derive(Serialize, Clone)]
+struct Rebuilt {
+    ids: Vec<String>,
+    sizes: Vec<Size>,
+}
+
 fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
     let st = app.state::<AppState>();
     let is_open = || lock(&st.open).as_ref().is_some_and(|o| o.lib.root == root);
     let all = !previews::current(root);
     let mut complete = true;
     for (n, batch) in items.chunks(REBUILD_BATCH).enumerate() {
-        let (mut ids, mut hashes, mut made) = (vec![], vec![], vec![]);
+        let (mut ids, mut sizes, mut hashes, mut made) = (vec![], vec![], vec![], vec![]);
         for item in batch {
             let _gate = hold_gate(app);
             if !is_open() {
@@ -823,7 +833,7 @@ fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
             let before = thumb();
             match integrity::rebuild_thumbs(root, &item.hash, &item.file) {
                 Ok(d) => {
-                    ids.extend(correct(&st, root, &item.hash, &d));
+                    ids.extend(correct(&st, root, &item.hash, &d, &mut sizes));
                     // The first batch may be the one a stop cut short: its files are new
                     // already, but Find similar never heard of them.
                     if (all && n == 0) || before != thumb() {
@@ -847,7 +857,7 @@ fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
             None => return,
         };
         if !ids.is_empty() {
-            let _ = app.emit("library://thumbs-rebuilt", &ids);
+            let _ = app.emit("library://thumbs-rebuilt", Rebuilt { ids, sizes });
         }
         if !hashes.is_empty() {
             similar::forget(app, root, &hashes);
@@ -876,24 +886,30 @@ fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
 /// What a new decode found out about the picture, on every reference that has it: in the
 /// library, in the Trash and in the undo steps, which compare whole references. No undo step
 /// of its own, and nothing else on them changes. Returns the library's ids.
-fn correct(st: &AppState, root: &Path, hash: &str, d: &crate::decode::Decoded) -> Vec<String> {
+fn correct(
+    st: &AppState,
+    root: &Path,
+    hash: &str,
+    d: &crate::decode::Decoded,
+    sizes: &mut Vec<Size>,
+) -> Vec<String> {
     let mut open = lock(&st.open);
     let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
         return vec![];
     };
-    let mut changed = false;
+    let before = sizes.len();
     let mut fix = |r: &mut Reference| {
         let new = (d.width, d.height, d.animated);
         if r.hash == hash && (r.width, r.height, r.animated) != new {
             (r.width, r.height, r.animated) = new;
-            changed = true;
+            sizes.push((r.id.clone(), d.width, d.height, d.animated));
         }
     };
     o.lib.data.references.iter_mut().for_each(&mut fix);
     let trash = o.lib.data.trash.iter_mut();
     trash.for_each(|t| fix(&mut t.reference));
     o.history.each_reference(&mut fix);
-    if changed {
+    if sizes.len() > before {
         o.debounce.touch(Instant::now(), true, false);
     }
     let data = &o.lib.data;
@@ -4091,7 +4107,8 @@ mod tests {
         until("the rebuild", || {
             thumb.exists() && !heard.lock().unwrap().is_empty()
         });
-        assert_eq!(heard.lock().unwrap()[0], format!("[\"{id}\"]"));
+        let want = serde_json::json!({ "ids": [id], "sizes": [] });
+        assert_eq!(heard.lock().unwrap()[0], want.to_string());
     }
 
     #[test]

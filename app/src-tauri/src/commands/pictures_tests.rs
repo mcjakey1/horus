@@ -267,6 +267,11 @@ fn an_older_library_is_made_new_in_the_background() {
     };
     library_edit::add_repeats(e.handle(), vec![repeat]).unwrap();
     age(&e);
+    let heard = Arc::new(Mutex::new(String::new()));
+    let h2 = heard.clone();
+    e.app.listen("library://thumbs-rebuilt", move |ev| {
+        h2.lock().unwrap().push_str(ev.payload());
+    });
     open_library(e.handle(), e.lib.clone()).unwrap();
     // An edit while it runs stays.
     let patch = FieldPatch {
@@ -275,6 +280,10 @@ fn an_older_library_is_made_new_in_the_background() {
     };
     set_field(e.handle(), vec![small.clone()], patch).unwrap();
     until("the rebuild", || previews::current(&root_of(&e)));
+
+    // The open window hears the sizes it has wrong.
+    let told = format!(r#"["{gif}",6,4,true]"#);
+    assert!(heard.lock().unwrap().contains(&told));
 
     let all = live(&e);
     let size = |r: &Reference| (r.width, r.height);
