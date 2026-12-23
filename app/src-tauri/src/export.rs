@@ -281,6 +281,8 @@ mod tests {
             width: 1,
             height: 1,
             added_at: "2026-11-26T00:00:00Z".into(),
+            folder: None,
+            animated: false,
             tags: vec![],
         }
     }

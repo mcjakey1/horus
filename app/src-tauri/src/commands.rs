@@ -10,7 +10,8 @@ use crate::hooks;
 use crate::import::{self, ImportReport};
 use crate::integrity::{self, IntegrityReport};
 use crate::library::{Library, LibraryError, SUBFOLDER, thumb_path_in};
-use crate::model::{Board, LibraryData, Link, Reference, Region, Tag};
+use crate::model::{Board, LibraryData, Link, Reference, Region, Tag, Trashed};
+use crate::pending::{self, Pending};
 use crate::saver::{self, Debounce, SAVE_DEBOUNCE_MS};
 use crate::search::{self, Hit};
 use crate::settings::{self, Settings, SettingsPatch};
@@ -19,13 +20,14 @@ use crate::taxonomy::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+pub mod library_edit;
 pub mod similar;
 pub mod taxonomy_edit;
 
@@ -129,6 +131,31 @@ impl ReferenceView {
     }
 }
 
+/// A picture in the Trash, and the names of the boards it returns to.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashItem {
+    reference: ReferenceView,
+    removed_at: String,
+    boards: Vec<String>,
+}
+
+/// Newest first; a hidden reference (see `visible`) is never sent.
+fn trash_view(lib: &Library) -> Vec<TrashItem> {
+    let name = |id: &String| {
+        let b = lib.data.boards.iter().find(|b| b.id == *id);
+        b.map(|b| b.name.clone())
+    };
+    let items = lib.data.trash.iter().rev().filter_map(|t| {
+        Some(TrashItem {
+            reference: ReferenceView::new(&lib.root, t.reference.clone()).ok()?,
+            removed_at: t.removed_at.clone(),
+            boards: t.boards.iter().filter_map(|p| name(&p.board_id)).collect(),
+        })
+    });
+    items.collect()
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryView {
@@ -136,6 +163,7 @@ pub struct LibraryView {
     references: Vec<ReferenceView>,
     links: Vec<Link>,
     boards: Vec<Board>,
+    trash: Vec<TrashItem>,
     warning: Option<String>,
     /// Demo-seed problems (unknown names, skipped images); also joined into `warning`.
     seed_warnings: Vec<String>,
@@ -162,6 +190,8 @@ pub struct Change {
     /// Plan 4: the full lists, only when a link or a board changed. Both stay small.
     pub links: Option<Vec<Link>>,
     pub boards: Option<Vec<Board>>,
+    /// The full Trash, only when it changed (or a board it names did).
+    pub trash: Option<Vec<TrashItem>>,
     pub can_undo: bool,
     pub can_redo: bool,
 }
@@ -495,6 +525,7 @@ fn install<R: Runtime>(
         references,
         links: lib.data.links.clone(),
         boards: lib.data.boards.clone(),
+        trash: trash_view(&lib),
         warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
         seed_warnings,
         taxonomy_read_only: tax_source == TaxSource::SeedReadOnly,
@@ -685,6 +716,7 @@ fn scan(lib: &Library) -> IntegrityReport {
     trace_step("sweep");
     let swept = integrity::sweep_tmp(&lib.root);
     trace_step("check");
+    pending::settle(&lib.root, &lib.data);
     IntegrityReport {
         swept_tmp: swept,
         ..integrity::check(lib)
@@ -832,10 +864,11 @@ pub fn recover_orphans<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> 
     };
     // The file checks and decodes run with the state lock released.
     let root = snapshot.root.clone();
+    let names = pending::read(&root);
     let refs: Vec<Reference> = integrity::check(&snapshot)
         .orphans
         .iter()
-        .filter_map(|p| integrity::recovered_reference(&root, p))
+        .filter_map(|p| integrity::recovered_reference(&root, p, &names))
         .collect();
     let change = {
         let mut open = lock(&st.open);
@@ -845,27 +878,24 @@ pub fn recover_orphans<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> 
         let refs = refs
             .into_iter()
             .filter(|r| {
-                !o.lib
-                    .data
-                    .references
-                    .iter()
-                    .any(|x| x.id == r.id || x.hash == r.hash)
+                let trashed = o.lib.data.trash.iter().map(|t| &t.reference);
+                let mut all = o.lib.data.references.iter().chain(trashed);
+                !all.any(|x| x.id == r.id || x.hash == r.hash)
             })
             .collect();
-        add_saved(&st, o, refs)?
+        add_saved(&st, o, Edit::AddReferences { refs })?
     };
     drop(gate); // hooks run with no lock held, as in `commit`
     hooks::after_change(&app, &change);
     Ok(change)
 }
 
-/// `refs` as one undo step, saved at once; on a failed save memory is rolled back to match
-/// disk (B3). Adding nothing saves nothing and records no step. Under the state lock.
-fn add_saved(st: &AppState, o: &mut Open, refs: Vec<Reference>) -> Result<Change, String> {
-    let any = !refs.is_empty();
-    let add = Edit::AddReferences { refs };
+/// An edit that adds images, as one undo step, saved at once; on a failed save memory is rolled
+/// back to match disk (B3). Adding nothing saves nothing and records no step. Under the state
+/// lock.
+fn add_saved(st: &AppState, o: &mut Open, add: Edit) -> Result<Change, String> {
     let applied = edit::apply(&mut o.lib.data, &mut o.tax, add).map_err(|e| e.to_string())?;
-    if any {
+    if !is_noop(&applied.inverse) {
         // Through `flush`, not a bare `lib.save()`: a pending custom technique is written
         // to taxonomy.json before library.json holds tags that use it. The save also
         // writes any pending tag edits.
@@ -884,6 +914,7 @@ fn add_saved(st: &AppState, o: &mut Open, refs: Vec<Reference>) -> Result<Change
             st.close_owed.store(false, Ordering::SeqCst);
             return Err(e);
         }
+        pending::settle(&o.lib.root, &o.lib.data);
         o.history.record(applied.inverse);
     }
     reindex(o, &applied.touched);
@@ -936,6 +967,9 @@ fn change(o: &Open, touched: &Touched, created: Option<String>) -> Change {
         .filter(|r| wanted.contains(&r.id))
         .filter_map(|r| ReferenceView::new(&o.lib.root, r.clone()).ok())
         .collect();
+    // A board's new name shows in the Trash too.
+    let named = || o.lib.data.trash.iter().any(|t| !t.boards.is_empty());
+    let trash = touched.trash || (touched.boards && named());
     Change {
         references,
         removed,
@@ -944,6 +978,7 @@ fn change(o: &Open, touched: &Touched, created: Option<String>) -> Change {
         made_partial: 0,
         links: touched.links.then(|| o.lib.data.links.clone()),
         boards: touched.boards.then(|| o.lib.data.boards.clone()),
+        trash: trash.then(|| trash_view(&o.lib)),
         can_undo: o.history.can_undo(),
         can_redo: o.history.can_redo(),
     }
@@ -963,7 +998,8 @@ fn settle(o: &mut Open, touched: &Touched, created: Option<String>) -> Change {
     let library = !touched.ref_ids.is_empty()
         || !touched.removed_ref_ids.is_empty()
         || touched.links
-        || touched.boards;
+        || touched.boards
+        || touched.trash;
     o.debounce.touch(Instant::now(), library, touched.taxonomy);
     change(o, touched, created)
 }
@@ -1539,7 +1575,8 @@ pub async fn import_paths<R: Runtime>(
 }
 
 /// Saves at once and rolls back on failure (B3); an import that added something is one undo
-/// step, and one that added nothing is none.
+/// step, and one that added nothing is none. A picture that is only in the Trash comes back from
+/// there, in the same step.
 fn run_import<R: Runtime>(
     app: &AppHandle<R>,
     paths: Vec<PathBuf>,
@@ -1553,10 +1590,10 @@ fn run_import<R: Runtime>(
     let (root, known) = {
         let open = lock(&st.open);
         let lib = &open.as_ref().ok_or(NO_LIBRARY)?.lib;
-        let known = lib
-            .data
-            .references
-            .iter()
+        // The library's own last, so it wins over a copy in the Trash.
+        let trashed = lib.data.trash.iter().map(|t| &t.reference);
+        let known = trashed
+            .chain(&lib.data.references)
             .map(|r| (r.hash.clone(), r.id.clone()))
             .collect();
         (lib.root.clone(), known)
@@ -1564,23 +1601,24 @@ fn run_import<R: Runtime>(
     // A Cancel from before this import (or for an earlier one) never stops it.
     st.import_cancel.store(false, Ordering::SeqCst);
     let mut last: Option<Instant> = None;
-    let out = import::import_paths_with(&root, &known, &paths, &mut |done, total| {
-        // At most ten a second, plus the first and the last.
-        if done == 0
-            || done == total
-            || last.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
-        {
-            last = Some(Instant::now());
-            let _ = app.emit(IMPORT_PROGRESS, ImportProgress { done, total });
-        }
-        !st.import_cancel.load(Ordering::SeqCst)
-    });
-    let (note, source_url) = (clean(note.as_deref()), clean(source_url.as_deref()));
-    let refs = out.references.into_iter().map(|mut r| {
-        r.note = note.clone();
-        r.source_url = source_url.clone();
-        r
-    });
+    let mut intake = import::Intake {
+        note: clean(note.as_deref()),
+        source_url: clean(source_url.as_deref()),
+        pending: Some(Pending::open(&root)),
+        ..Default::default()
+    };
+    let mut out =
+        import::import_paths_with(&root, &known, &paths, &mut intake, &mut |done, total| {
+            // At most ten a second, plus the first and the last.
+            if done == 0
+                || done == total
+                || last.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
+            {
+                last = Some(Instant::now());
+                let _ = app.emit(IMPORT_PROGRESS, ImportProgress { done, total });
+            }
+            !st.import_cancel.load(Ordering::SeqCst)
+        });
     let change = {
         let mut open = lock(&st.open);
         let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
@@ -1588,8 +1626,25 @@ fn run_import<R: Runtime>(
                 "Another library was opened during the import, so nothing was added to it.".into(),
             );
         };
+        let trash: HashSet<&String> = o.lib.data.trash.iter().map(|t| &t.reference.id).collect();
+        let mut back: Vec<String> = vec![];
+        out.report.duplicates.retain(|(_, id)| {
+            let restore = trash.contains(id) && !back.contains(id);
+            if restore {
+                back.push(id.clone());
+            }
+            !restore
+        });
+        let mut add = Edit::AddReferences {
+            refs: out.references,
+        };
+        if !back.is_empty() {
+            let restore = edit::restore(&o.lib.data, &o.tax, &back).map_err(|e| e.to_string())?;
+            add = Edit::Batch(vec![restore, add]);
+        }
+        out.report.restored = back;
         // Nothing added (duplicates or skips only): nothing to save and no undo step.
-        add_saved(&st, o, refs.collect())?
+        add_saved(&st, o, add)?
     };
     drop(gate); // hooks run with no lock held, as in `commit`
     hooks::after_change(app, &change);
@@ -1865,7 +1920,7 @@ mod tests {
         pub(super) fn handle(&self) -> AppHandle<MockRuntime> {
             self.app.handle().clone()
         }
-        fn import(&self, name: &str) -> Result<ImportReport, String> {
+        pub(super) fn import(&self, name: &str) -> Result<ImportReport, String> {
             import_with(self.handle(), name).map(|r| r.report)
         }
         pub(super) fn settings(&self) -> Settings {
@@ -1873,12 +1928,15 @@ mod tests {
         }
     }
 
-    fn import_with(h: AppHandle<MockRuntime>, name: &str) -> Result<ImportResult, String> {
+    pub(super) fn import_with(
+        h: AppHandle<MockRuntime>,
+        name: &str,
+    ) -> Result<ImportResult, String> {
         let p = fixture(name).to_string_lossy().into_owned();
         tauri::async_runtime::block_on(import_paths(h, vec![p], None, None))
     }
 
-    fn fixture(name: &str) -> PathBuf {
+    pub(super) fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(name)
@@ -2165,11 +2223,11 @@ mod tests {
     #[test]
     fn open_refuses_newer_version() {
         let e = created();
-        e.import("small.jpg").unwrap(); // a good v1 library.bak.json now exists
+        e.import("small.jpg").unwrap(); // a good library.bak.json now exists
         let path = Path::new(&e.lib).join("library.json");
         let mut data: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        data["version"] = 2.into();
+        data["version"] = 3.into();
         data["references"] = "a shape this version cannot read".into();
         fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
         assert_eq!(
@@ -2433,7 +2491,7 @@ mod tests {
     // ---------- Plan 2 Task 5: tagging, undo, intake and close ----------
 
     /// A technique tag on the seed taxonomy (seed ids are allowed in seed-fixture tests).
-    fn chiaroscuro() -> NewTag {
+    pub(super) fn chiaroscuro() -> NewTag {
         NewTag {
             operation_id: "differentiate".into(),
             technique_id: Some("chiaroscuro".into()),
@@ -2447,7 +2505,7 @@ mod tests {
     }
 
     /// A created library with `small.jpg` imported; returns its id.
-    fn with_small() -> (Env, String) {
+    pub(super) fn with_small() -> (Env, String) {
         let e = created();
         let id = e.import("small.jpg").unwrap().added[0].clone();
         (e, id)
@@ -2470,7 +2528,7 @@ mod tests {
 
     /// Waits for the saver to take the pending save, without touching library.json meanwhile:
     /// on Windows an open read handle makes the save's rename fail.
-    fn wait_saved(e: &Env) {
+    pub(super) fn wait_saved(e: &Env) {
         let state = st(e);
         poll("the debounced save never ran", || {
             lock(&state.open)
@@ -2791,6 +2849,7 @@ mod tests {
         let state = st(&e);
         let open = lock(&state.open);
         let touched = Touched {
+            trash: false,
             ref_ids: vec![id.clone()],
             removed_ref_ids: vec![id.clone()],
             taxonomy: false,
@@ -2805,18 +2864,18 @@ mod tests {
     // ---------- Plan 4 Task 3: link, board, export, pair-score and lightbox commands ----------
 
     /// Two imported references, `small.jpg` then `p3_red.png`.
-    fn two_refs() -> (Env, String, String) {
+    pub(super) fn two_refs() -> (Env, String, String) {
         let e = created();
         let a = e.import("small.jpg").unwrap().added[0].clone();
         let b = e.import("p3_red.png").unwrap().added[0].clone();
         (e, a, b)
     }
 
-    fn links_now(e: &Env) -> Vec<Link> {
+    pub(super) fn links_now(e: &Env) -> Vec<Link> {
         lock(&st(e).open).as_ref().unwrap().lib.data.links.clone()
     }
 
-    fn boards_now(e: &Env) -> Vec<Board> {
+    pub(super) fn boards_now(e: &Env) -> Vec<Board> {
         lock(&st(e).open).as_ref().unwrap().lib.data.boards.clone()
     }
 
@@ -2948,7 +3007,7 @@ mod tests {
         assert!(report.skipped.is_empty());
     }
 
-    fn cache_of(e: &Env) -> PathBuf {
+    pub(super) fn cache_of(e: &Env) -> PathBuf {
         st(e).cache_dir.join("lightbox")
     }
 
@@ -3508,7 +3567,7 @@ mod tests {
 
     // ---------- Plan 6 Task 2: integrity, the sweep, the rebuild, orphan recovery ----------
 
-    fn root_of(e: &Env) -> PathBuf {
+    pub(super) fn root_of(e: &Env) -> PathBuf {
         let st = e.app.state::<AppState>();
         lock(&st.open).as_ref().unwrap().lib.root.clone()
     }

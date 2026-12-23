@@ -1,5 +1,6 @@
 use crate::library::{image_path_in, images_dir, thumb_path_in};
 use crate::model::Reference;
+use crate::pending::Pending;
 use image::codecs::jpeg::JpegEncoder;
 use image::metadata::Orientation;
 use image::{
@@ -38,6 +39,8 @@ pub struct ImportReport {
     pub duplicates: Vec<(PathBuf, String)>,
     pub skipped: Vec<(PathBuf, Skip)>,
     pub warnings: Vec<(PathBuf, String)>,
+    /// Were in the Trash: brought back with their tags (`commands::run_import`).
+    pub restored: Vec<String>,
     /// Cancel stopped it between files (Plan 6 D15); what was imported before stays.
     pub cancelled: bool,
 }
@@ -46,6 +49,18 @@ pub struct ImportReport {
 pub struct ImportOutcome {
     pub references: Vec<Reference>,
     pub report: ImportReport,
+}
+
+/// What an import sets on every reference it makes, and the crash list it keeps.
+#[derive(Default)]
+pub struct Intake {
+    /// In place of the file's name (a crop).
+    pub title: Option<String>,
+    pub folder: Option<String>,
+    pub note: Option<String>,
+    pub source_url: Option<String>,
+    /// `None` where a crash leaves no library worth recovering (the demo set).
+    pub pending: Option<Pending>,
 }
 
 const THUMB_SIZES: [u32; 2] = [256, 1024];
@@ -57,7 +72,8 @@ pub fn import_paths(
     known_hashes: &HashMap<String, String>,
     paths: &[PathBuf],
 ) -> ImportOutcome {
-    import_paths_with(root, known_hashes, paths, &mut |_, _| true)
+    let mut intake = Intake::default();
+    import_paths_with(root, known_hashes, paths, &mut intake, &mut |_, _| true)
 }
 
 /// `import_paths`, reporting `progress(done, total)` before each file and once at the end
@@ -67,6 +83,7 @@ pub fn import_paths_with(
     root: &Path,
     known_hashes: &HashMap<String, String>,
     paths: &[PathBuf],
+    intake: &mut Intake,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> ImportOutcome {
     let mut out = ImportOutcome {
@@ -115,7 +132,7 @@ pub fn import_paths_with(
             out.report.cancelled = true;
             return out;
         }
-        guarded_import_one(root, known_hashes, &mut batch, file, &mut out);
+        guarded_import_one(root, known_hashes, &mut batch, file, intake, &mut out);
     }
     progress(total, total);
     out
@@ -128,10 +145,11 @@ fn guarded_import_one(
     known: &HashMap<String, String>,
     batch: &mut HashMap<String, String>,
     src: &Path,
+    intake: &mut Intake,
     out: &mut ImportOutcome,
 ) {
     let warned = out.report.warnings.len();
-    let run = || import_one(root, known, batch, src, out);
+    let run = || import_one(root, known, batch, src, intake, out);
     // AssertUnwindSafe: on a panic nothing for this file has been pushed yet except
     // warnings (trimmed below); `batch` only changes after a successful store.
     if panic::catch_unwind(AssertUnwindSafe(run)).is_err() {
@@ -146,6 +164,7 @@ fn import_one(
     known: &HashMap<String, String>,
     batch: &mut HashMap<String, String>,
     src: &Path,
+    intake: &mut Intake,
     out: &mut ImportOutcome,
 ) {
     let report = &mut out.report;
@@ -175,7 +194,7 @@ fn import_one(
         report.duplicates.push((src.to_path_buf(), id.clone()));
         return;
     }
-    match store(root, src, tmp, &hash, &mut report.warnings) {
+    match store(root, src, tmp, &hash, intake, &mut report.warnings) {
         Ok(r) => {
             batch.insert(hash, r.id.clone());
             report.added.push(r.id.clone());
@@ -232,6 +251,7 @@ fn store(
     src: &Path,
     tmp: NamedTempFile,
     hash: &str,
+    intake: &mut Intake,
     warnings: &mut Vec<(PathBuf, String)>,
 ) -> Result<Reference, Skip> {
     let unreadable = |e: io::Error| Skip::Unreadable(e.to_string());
@@ -245,6 +265,24 @@ fn store(
     drop(decoded.rgba);
 
     let file = format!("{hash}.{}", decoded.format.extensions_str()[0]);
+    let stem = || src.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let reference = Reference {
+        id: hash.to_string(),
+        title: intake.title.clone().or_else(stem).unwrap_or_default(),
+        creator: None,
+        year: None,
+        source_url: intake.source_url.clone(),
+        credit: None,
+        note: intake.note.clone(),
+        file,
+        hash: hash.to_string(),
+        width,
+        height,
+        added_at: now_iso(),
+        tags: vec![],
+        folder: intake.folder.clone(),
+        animated: false,
+    };
     let mut thumbs = Thumbs {
         root,
         hash,
@@ -253,7 +291,10 @@ fn store(
     let written = write_thumbs(root, hash, &rgb)
         .and_then(|()| tmp.as_file().sync_all())
         .and_then(|()| {
-            let dest = image_path_in(root, &file).map_err(io::Error::other)?;
+            let dest = image_path_in(root, &reference.file).map_err(io::Error::other)?;
+            if let Some(p) = &mut intake.pending {
+                p.add(&reference); // before the image is in place: a crash knows its name
+            }
             tmp.persist(dest).map(drop).map_err(|e| e.error)
         });
     if let Err(e) = written {
@@ -261,27 +302,35 @@ fn store(
     }
     thumbs.keep = true;
 
-    let since_epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    Ok(Reference {
-        id: hash.to_string(),
-        title: src
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        creator: None,
-        year: None,
-        source_url: None,
-        credit: None,
-        note: None,
-        file,
-        hash: hash.to_string(),
-        width,
-        height,
-        added_at: iso_utc(since_epoch.as_secs()),
-        tags: vec![],
-    })
+    Ok(reference)
+}
+
+/// Saves pixels as a PNG in the library, as an import would. Returns its hash, and the new
+/// reference unless `known` says the library has that very picture.
+pub fn store_pixels(
+    root: &Path,
+    rgba: &RgbaImage,
+    known: &dyn Fn(&str) -> bool,
+    intake: &mut Intake,
+) -> Result<(String, Option<Reference>), Skip> {
+    let write_failed = |e: io::Error| Skip::WriteFailed(e.to_string());
+    let mut png = io::Cursor::new(vec![]);
+    rgba.write_to(&mut png, ImageFormat::Png)
+        .map_err(|e| Skip::WriteFailed(e.to_string()))?;
+    let png = png.into_inner();
+    let hash = blake3::hash(&png).to_hex().to_string();
+    if known(&hash) {
+        return Ok((hash, None));
+    }
+    let dir = images_dir(root);
+    fs::create_dir_all(&dir).map_err(write_failed)?;
+    let mut tmp = tempfile::Builder::new()
+        .suffix(".tmp")
+        .tempfile_in(&dir)
+        .map_err(write_failed)?;
+    tmp.write_all(&png).map_err(write_failed)?;
+    let r = store(root, Path::new("crop.png"), tmp, &hash, intake, &mut vec![])?;
+    Ok((hash, Some(r)))
 }
 
 /// An image decoded to sRGB RGBA, oriented, alpha kept.
@@ -471,6 +520,12 @@ fn write_thumb(dst: &Path, thumb: &RgbImage) -> io::Result<()> {
     result
 }
 
+/// This moment, as `Reference.added_at` stores it.
+pub(crate) fn now_iso() -> String {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
+    iso_utc(since_epoch.unwrap_or_default().as_secs())
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` from Unix seconds (Howard Hinnant's civil-from-days).
 pub(crate) fn iso_utc(secs: u64) -> String {
     let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
@@ -524,15 +579,28 @@ mod tests {
             fixture("rotated.jpg"),
         ];
         let mut seen = vec![];
-        let out = import_paths_with(dir.path(), &HashMap::new(), &files, &mut |done, total| {
-            seen.push((done, total));
-            true
-        });
+        let mut intake = Intake::default();
+        let out = import_paths_with(
+            dir.path(),
+            &HashMap::new(),
+            &files,
+            &mut intake,
+            &mut |done, total| {
+                seen.push((done, total));
+                true
+            },
+        );
         assert_eq!(seen, vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
         assert_eq!((out.references.len(), out.report.cancelled), (3, false));
 
         let dir = tempfile::tempdir().unwrap();
-        let out = import_paths_with(dir.path(), &HashMap::new(), &files, &mut |done, _| done < 1);
+        let out = import_paths_with(
+            dir.path(),
+            &HashMap::new(),
+            &files,
+            &mut intake,
+            &mut |done, _| done < 1,
+        );
         assert_eq!(
             out.references.len(),
             1,

@@ -97,6 +97,8 @@ mod tests {
             width: 10,
             height: 10,
             added_at: "2026-11-25T00:00:00Z".into(),
+            folder: None,
+            animated: false,
             tags: vec![],
         }
     }
@@ -112,6 +114,7 @@ mod tests {
             references: vec![reference("r1")],
             links: vec![],
             boards: vec![],
+            trash: vec![],
         };
         (data, tax)
     }

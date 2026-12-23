@@ -845,6 +845,7 @@ mod tests {
             references: vec![],
             links: vec![],
             boards: vec![],
+            trash: vec![],
         }
     }
 

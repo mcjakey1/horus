@@ -189,6 +189,8 @@ mod tests {
             width: 100,
             height: 100,
             added_at: "2026-11-25T00:00:00Z".into(),
+            folder: None,
+            animated: false,
             tags,
         }
     }
@@ -227,6 +229,7 @@ mod tests {
                 why: "both use a zigzag staircase".into(),
             }],
             boards: vec![],
+            trash: vec![],
         }
     }
 
@@ -310,6 +313,7 @@ mod tests {
             references: vec![],
             links: vec![],
             boards: vec![],
+            trash: vec![],
         }
     }
 

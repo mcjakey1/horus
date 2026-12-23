@@ -1,12 +1,15 @@
 //! Validated edits to `library.json` and `taxonomy.json`. `apply` applies an edit whole and
 //! returns its inverse, or changes nothing and returns the error. Undo is applying the inverse.
 
-use crate::model::{Board, LibraryData, Link, Reference, Tag};
+use crate::model::{Board, LibraryData, Link, Reference, Region, Tag, Trashed};
 use crate::taxonomy::{Branch, BranchTechnique, Domain, Operation, Taxonomy, Technique};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod trash;
+pub use trash::{merge_references, restore, to_trash};
 
 /// The reference fields the artist edits: Plan 2's note and source URL, and Plan 6 Task 3c's
 /// title, creator, year and credit (R27, user ruling; CROSS-PLAN-AUDIT #23).
@@ -148,6 +151,10 @@ pub enum Edit {
         before: Board,
         after: Board,
     },
+    /// Out of the Trash: a restore. Original positions, ascending.
+    RemoveTrash {
+        removed: Vec<(usize, Trashed)>,
+    },
     Batch(Vec<Edit>),
     // The inverses of the removes: they put items back at their original positions, which the
     // appending `Add*` variants cannot. They restore a state that existed, so they check
@@ -202,6 +209,11 @@ pub enum Edit {
         board: Board,
         sealed: Sealed,
     },
+    /// Into the Trash (`to_trash`). Final positions, ascending.
+    InsertTrash {
+        items: Vec<(usize, Trashed)>,
+        sealed: Sealed,
+    },
 }
 
 /// Only `edit.rs` can construct this, so only it can build an `Insert*` edit.
@@ -246,6 +258,7 @@ pub struct Touched {
     pub taxonomy: bool,
     pub links: bool,
     pub boards: bool,
+    pub trash: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -308,19 +321,21 @@ pub fn validate_tag(tax: &Taxonomy, t: &Tag) -> Result<(), EditError> {
         }
         _ => return invalid("technique and branch must be set together"),
     }
-    if let Some(r) = &t.region {
-        // ponytail: 1e-6 absorbs f32 rounding in x + w. Written positively, so NaN fails.
-        let ok = r.x >= 0.0
-            && r.y >= 0.0
-            && r.w > 0.0
-            && r.h > 0.0
-            && r.x + r.w <= 1.0 + 1e-6
-            && r.y + r.h <= 1.0 + 1e-6;
-        if !ok {
-            return invalid("the region must lie inside the image");
-        }
+    if t.region.as_ref().is_some_and(|r| !validate_region(r)) {
+        return invalid("the region must lie inside the image");
     }
     Ok(())
+}
+
+/// Inside the image, and not empty.
+pub fn validate_region(r: &Region) -> bool {
+    // ponytail: 1e-6 absorbs f32 rounding in x + w. Written positively, so NaN fails.
+    r.x >= 0.0
+        && r.y >= 0.0
+        && r.w > 0.0
+        && r.h > 0.0
+        && r.x + r.w <= 1.0 + 1e-6
+        && r.y + r.h <= 1.0 + 1e-6
 }
 
 /// `<prefix>-<base36 unix nanos>-<base36 counter>`. The counter keeps ids unique within the
@@ -487,7 +502,10 @@ fn run(
             }
         }
         Edit::AddReferences { refs } => {
-            let mut ids: HashSet<&str> = data.references.iter().map(|r| r.id.as_str()).collect();
+            // A trashed reference keeps its id: it may come back.
+            let trashed = data.trash.iter().map(|t| &t.reference);
+            let all = data.references.iter().chain(trashed);
+            let mut ids: HashSet<&str> = all.map(|r| r.id.as_str()).collect();
             for r in &refs {
                 if !ids.insert(&r.id) {
                     return Err(EditError::DuplicateId(r.id.clone()));
@@ -885,7 +903,8 @@ fn run(
         }
         Edit::AddBoard { mut board } => {
             board.name = board.name.trim().to_string();
-            check_board(data, &board)?;
+            check_board_name(data, &board)?;
+            check_members(data, &board)?;
             if data.boards.iter().any(|b| b.id == board.id) {
                 return Err(EditError::DuplicateId(board.id));
             }
@@ -926,13 +945,39 @@ fn run(
             }
             if check {
                 after.name = after.name.trim().to_string();
-                check_board(data, &after)?;
+                // A name that stays is not checked again: a hand-edited duplicate must not
+                // stop a picture leaving the board, or coming back to it.
+                if after.name != before.name.trim() {
+                    check_board_name(data, &after)?;
+                }
+                check_members(data, &after)?;
             }
             data.boards[i] = after.clone();
             touched.boards = true;
             Edit::ReplaceBoard {
                 before: after,
                 after: before,
+            }
+        }
+        Edit::InsertTrash { items, .. } => {
+            check_insert(data.trash.len(), &items)
+                .map_err(|t| EditError::UnknownReference(t.reference.id.clone()))?;
+            for (i, t) in items.iter().cloned() {
+                data.trash.insert(i, t);
+            }
+            touched.trash = true;
+            Edit::RemoveTrash { removed: items }
+        }
+        Edit::RemoveTrash { removed } => {
+            check_remove(&data.trash, &removed)
+                .map_err(|t| EditError::UnknownReference(t.reference.id.clone()))?;
+            for (i, _) in removed.iter().rev() {
+                data.trash.remove(*i);
+            }
+            touched.trash = true;
+            Edit::InsertTrash {
+                items: removed,
+                sealed: Sealed(()),
             }
         }
     };
@@ -1022,9 +1067,8 @@ fn check_remove<'a, T: PartialEq>(list: &[T], removed: &'a [(usize, T)]) -> Resu
     Ok(())
 }
 
-/// A board's (trimmed) name is non-empty and no other board has it, ignoring case. Its
-/// references exist, each once; their order is the board's.
-fn check_board(data: &LibraryData, board: &Board) -> Result<(), EditError> {
+/// A board's (trimmed) name is non-empty and no other board has it, ignoring case.
+fn check_board_name(data: &LibraryData, board: &Board) -> Result<(), EditError> {
     if board.name.is_empty() {
         return Err(EditError::EmptyName);
     }
@@ -1033,6 +1077,11 @@ fn check_board(data: &LibraryData, board: &Board) -> Result<(), EditError> {
     if let Some(b) = data.boards.iter().find(taken) {
         return Err(EditError::BoardNameTaken(b.id.clone()));
     }
+    Ok(())
+}
+
+/// A board's references exist, each once; their order is the board's.
+fn check_members(data: &LibraryData, board: &Board) -> Result<(), EditError> {
     let mut seen = HashSet::new();
     for id in &board.reference_ids {
         ref_index(data, id)?;
@@ -1041,6 +1090,14 @@ fn check_board(data: &LibraryData, board: &Board) -> Result<(), EditError> {
         }
     }
     Ok(())
+}
+
+/// The same technique (or operation) on the same area; ids and `suggested` don't matter.
+pub fn same_tag(a: &Tag, b: &Tag) -> bool {
+    a.operation_id == b.operation_id
+        && a.technique_id == b.technique_id
+        && a.branch_id == b.branch_id
+        && a.region == b.region
 }
 
 /// Batch parts add up, and an id is listed once.
@@ -1058,6 +1115,7 @@ fn merge(into: &mut Touched, from: Touched) {
     into.taxonomy |= from.taxonomy;
     into.links |= from.links;
     into.boards |= from.boards;
+    into.trash |= from.trash;
 }
 
 #[cfg(test)]
@@ -1096,6 +1154,8 @@ mod tests {
             width: 10,
             height: 10,
             added_at: "2026-11-25T00:00:00Z".into(),
+            folder: None,
+            animated: false,
             tags,
         }
     }
@@ -1136,6 +1196,7 @@ mod tests {
             ],
             links: vec![],
             boards: vec![],
+            trash: vec![],
         };
         (data, seed())
     }
