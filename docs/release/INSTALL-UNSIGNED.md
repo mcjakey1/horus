@@ -1,4 +1,4 @@
-**Horus — a local reference workbench for visual artists (1.0 beta, unsigned)**
+**Horus — a local reference workbench for visual artists (1.1 beta, unsigned)**
 
 # Installing the Horus unsigned beta
 
@@ -21,9 +21,9 @@ Download `SHA256SUMS` from the release page into the same folder as the installe
 1. Open PowerShell in the download folder.
 2. Type this command:
    ```powershell
-   Get-FileHash .\Horus_1.0.0_x64-setup.exe -Algorithm SHA256
+   Get-FileHash .\Horus_1.1.0_x64-setup.exe -Algorithm SHA256
    ```
-3. Find the line for `Horus_1.0.0_x64-setup.exe` in `SHA256SUMS`.
+3. Find the line for `Horus_1.1.0_x64-setup.exe` in `SHA256SUMS`.
 4. Make sure that the two hash values are the same. Upper-case and lower-case letters are the same.
 
 If the values are different, do not install. Download the file again.
@@ -54,20 +54,20 @@ If the result is not `OK`, do not install. Download the file again.
 
 ## 2. Windows
 
-1. Open `Horus_1.0.0_x64-setup.exe`. You do not need administrator rights.
+1. Open `Horus_1.1.0_x64-setup.exe`. You do not need administrator rights.
 2. If Windows shows "Windows protected your PC", click **More info**.
 3. Click **Run anyway**.
 4. Follow the installer.
 
 This warning becomes less frequent when more people download the same file.
 
-For a managed computer, use `Horus_1.0.0_x64_en-US.msi`.
+For a managed computer, use `Horus_1.1.0_x64_en-US.msi`.
 
 Find similar needs the Microsoft Visual C++ Redistributable (x64). Most PCs already have it. If Find similar asks for it, install it from Microsoft: aka.ms/vs/17/release/vc_redist.x64.exe
 
 ## 3. macOS
 
-Horus for macOS is for Apple Silicon (M1 and later) only. Use `Horus_1.0.0_aarch64.dmg`. There is no version for Intel Macs.
+Horus for macOS is for Apple Silicon (M1 and later) only. Use `Horus_1.1.0_aarch64.dmg`. There is no version for Intel Macs.
 
 Horus opens on macOS 11 and later. Find similar needs macOS 14 or later.
 
@@ -100,17 +100,17 @@ If macOS says that Horus "is damaged", do not open it. Download it again. Then d
 
 1. Make the file executable:
    ```sh
-   chmod +x Horus_1.0.0_amd64.AppImage
+   chmod +x Horus_1.1.0_amd64.AppImage
    ```
 2. Open it:
    ```sh
-   ./Horus_1.0.0_amd64.AppImage
+   ./Horus_1.1.0_amd64.AppImage
    ```
 
 **Debian or Ubuntu package:**
 
 ```sh
-sudo apt install ./Horus_1.0.0_amd64.deb
+sudo apt install ./Horus_1.1.0_amd64.deb
 ```
 
 ## 5. What stays after you uninstall

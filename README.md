@@ -21,7 +21,7 @@
   <img alt="Rust core" src="https://img.shields.io/badge/core-Rust-B7410E">
   <img alt="TypeScript UI" src="https://img.shields.io/badge/UI-TypeScript-3178C6">
   <img alt="Platforms: Windows, macOS (Apple Silicon), Linux" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-0078D6">
-  <img alt="Release: 1.0 beta, unsigned" src="https://img.shields.io/badge/release-1.0%20beta%20(unsigned)-777776">
+  <img alt="Release: 1.1 beta, unsigned" src="https://img.shields.io/badge/release-1.1%20beta%20(unsigned)-777776">
   <img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-3DA639">
 </p>
 
@@ -272,11 +272,11 @@ Get the installers from the [GitHub Releases page](https://github.com/mcjakey1/h
 
 | System | File |
 |---|---|
-| Windows 10 and 11 (x64) | `Horus_1.0.0_x64-setup.exe` or the `.msi` file |
-| macOS 11 and later (Apple Silicon) | `Horus_1.0.0_aarch64.dmg` |
+| Windows 10 and 11 (x64) | `Horus_1.1.0_x64-setup.exe` or the `.msi` file |
+| macOS 11 and later (Apple Silicon) | `Horus_1.1.0_aarch64.dmg` |
 | Linux (x64) | The `.AppImage` file or the `.deb` file |
 
-The 1.0 beta is not code-signed. When you open Horus for the first time, Windows and macOS show a warning. This warning does not mean that Horus is not safe. [`docs/release/INSTALL-UNSIGNED.md`](docs/release/INSTALL-UNSIGNED.md) tells you how to check the download and how to open Horus on each system.
+The 1.1 beta is not code-signed. When you open Horus for the first time, Windows and macOS show a warning. This warning does not mean that Horus is not safe. [`docs/release/INSTALL-UNSIGNED.md`](docs/release/INSTALL-UNSIGNED.md) tells you how to check the download and how to open Horus on each system.
 
 ## Run it locally
 
@@ -335,8 +335,8 @@ cargo test
    ```
 
 4. Find the installers in `app/src-tauri/target/release/bundle/`:
-   - `msi/Horus_1.0.0_x64_en-US.msi`
-   - `nsis/Horus_1.0.0_x64-setup.exe`
+   - `msi/Horus_1.1.0_x64_en-US.msi`
+   - `nsis/Horus_1.1.0_x64-setup.exe`
 
 The installers are not signed. Windows SmartScreen can show "Windows protected your PC". To continue, select **More info**, then **Run anyway**.
 

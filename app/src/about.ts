@@ -18,7 +18,7 @@ export const PRIVACY =
 
 /** The release's display label (the user's ruling, 2026-11-28). The app version stays 1.0.0 (MSI
  * takes numbers only); release-check holds this equal to the tag's label on a tag. */
-export const RELEASE_LABEL = "1.0 beta";
+export const RELEASE_LABEL = "1.1 beta";
 
 /** The user's licence ruling (2026-11-28). The source is public at this location (gate G10). */
 export const LICENCE = "Horus is free software under the GNU AGPL v3.";
