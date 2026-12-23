@@ -1,6 +1,7 @@
 //! Commands on whole references: the Trash, tags for several at once, repeats, crops and merges.
 
 use super::*;
+use crate::duplicates::{self, DupGroup};
 use crate::edit::{same_tag, validate_region};
 use crate::library::image_path_in;
 use std::fs;
@@ -331,6 +332,19 @@ pub fn crop_reference<R: Runtime>(
     Ok(change)
 }
 
+/// Pictures that look the same, for the artist to review. Reads files with no state lock, off
+/// the main thread, and changes nothing.
+#[tauri::command(async)]
+pub fn find_duplicates<R: Runtime>(app: AppHandle<R>) -> Result<Vec<DupGroup>, String> {
+    let st = app.state::<AppState>();
+    let (root, refs) = {
+        let open = lock(&st.open);
+        let lib = &open.as_ref().ok_or(NO_LIBRARY)?.lib;
+        (lib.root.clone(), visible(lib).references.clone())
+    };
+    Ok(duplicates::find(&root, &refs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::*;
@@ -372,7 +386,7 @@ mod tests {
         add_link(e.handle(), a.clone(), b.clone(), "same light".into()).unwrap();
         create_board(e.handle(), "Harbour".into(), vec![b.clone(), a.clone()]).unwrap();
         let c = trash_references(e.handle(), vec![a.clone()]).unwrap();
-        assert_eq!(c.removed, [a.clone()]);
+        assert_eq!(c.removed, std::slice::from_ref(&a));
         assert_eq!(c.links.as_ref().unwrap().len(), 0);
         let t = c.trash.as_ref().unwrap();
         assert_eq!(t[0].reference.reference.id, a);
@@ -518,7 +532,7 @@ mod tests {
         let paths = ["small.jpg", "p3_red.png"].map(|n| fixture(n).to_string_lossy().into_owned());
         let r = import_paths(e.handle(), paths.to_vec(), None, None);
         let r = tauri::async_runtime::block_on(r).unwrap();
-        assert_eq!(r.report.restored, [id.clone()]);
+        assert_eq!(r.report.restored, std::slice::from_ref(&id));
         assert_eq!((r.report.added.len(), r.report.duplicates.len()), (1, 0));
         assert_eq!(r.change.references.len(), 2);
         assert_eq!(r.change.references[0].reference.tags.len(), 1);
@@ -649,12 +663,35 @@ mod tests {
         let c = merge_references(e.handle(), a.clone(), vec![b.clone()]).unwrap();
         assert_eq!(ids(&c), [a.as_str()]);
         assert_eq!(c.references[0].reference.tags.len(), 1);
-        assert_eq!(c.removed, [b.clone()]);
+        assert_eq!(c.removed, std::slice::from_ref(&b));
         assert_eq!(c.boards.unwrap()[0].reference_ids, [a]);
         assert_eq!(c.trash.unwrap()[0].boards, ["Harbour"]);
         let u = undo(e.handle()).unwrap();
         assert_eq!(ids(&u).len(), 2);
         assert_eq!(boards_now(&e)[0].reference_ids, [b]);
+    }
+
+    #[test]
+    fn find_duplicates_command_changes_nothing() {
+        // p12: the same pixels in another file
+        let (e, a) = with_small();
+        let copy = Path::new(&e.lib).with_file_name("copy.png");
+        import::decode_srgb(&fixture("small.jpg"))
+            .unwrap()
+            .rgba
+            .save(&copy)
+            .unwrap();
+        let r = import_paths(
+            e.handle(),
+            vec![copy.to_string_lossy().into_owned()],
+            None,
+            None,
+        );
+        let r = tauri::async_runtime::block_on(r).unwrap();
+        let groups = find_duplicates(e.handle()).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].ids, [a, r.report.added[0].clone()]);
+        assert_eq!(live(&e).len(), 2);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod correlate;
 pub mod demo;
+pub mod duplicates;
 pub mod edit;
 pub mod export;
 pub mod history;
@@ -155,6 +156,7 @@ pub fn run() {
             commands::library_edit::empty_trash,
             commands::library_edit::add_repeats,
             commands::library_edit::crop_reference,
+            commands::library_edit::find_duplicates,
             commands::library_edit::merge_references,
             commands::update_tag,
             commands::remove_tag,
