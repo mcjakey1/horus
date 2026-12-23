@@ -590,7 +590,7 @@ export function mountReference(
           notify(
             c.references.length
               ? `<p>Added ${c.references.length} to the Inbox.</p>`
-              : `<p>Horus couldn't read those image files, so nothing was added.</p>`,
+              : `<p>Horus couldn't read those image files, so nothing was added. If another program was using them, Horus offers them again the next time you open this library.</p>`,
           );
         },
         (err) => notify(`<p>Couldn't add them: ${esc(String(err))}</p>`),
