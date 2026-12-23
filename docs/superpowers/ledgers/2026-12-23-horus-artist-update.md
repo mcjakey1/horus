@@ -116,6 +116,8 @@ All by subagents that did not write the code. AGY was not used: paused by the us
 - Picture decoding, import and rebuild: 12 findings, all fixed (652e1a2, 4fedddd, 80164eb, 267650d). The worst: "Add them to the Inbox" found nothing after any save.
 - Interface: 15 defects and 6 findings that were only partly fixed, all fixed. The worst: Delete in the tagging panel could move the picture to the Trash.
 
+- The fixes themselves: 6 small findings, nothing that loses or mixes up pictures, all fixed in 9043a46. The worst: Escape closed the whole lightbox although the message said it only lets go of the drawn region.
+
 ## Found only in the real app
 
 - The tagging panel's search showed nothing until an operation was chosen. Typing a name is now enough.
