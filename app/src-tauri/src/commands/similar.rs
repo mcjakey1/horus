@@ -613,14 +613,26 @@ pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) -> bool {
     true
 }
 
-/// These hashes' thumbnails look different now, so what was read from the old ones goes, also
-/// when Find similar is off. The indexer is stopped first: it is the file's only writer while
-/// it runs. No lock is held by the caller, which then runs `retry` and the start hook.
-pub(crate) fn forget<R: Runtime>(app: &AppHandle<R>, root: &Path, hashes: &[String]) {
+/// Find similar has readings of this library on disk.
+pub(crate) fn has_file(root: &Path) -> bool {
+    embeddings_path(root).is_file()
+}
+
+/// The thumbnails of `old` look different now, so what was read from the old ones goes from
+/// memory, and with `write` from the file too, also when Find similar is off. Those dropped are
+/// taken off `old`. `false` when the file could not be written. The indexer is stopped first: it
+/// is the file's only writer while it runs. No lock is held by the caller, which then runs
+/// `retry` and the start hook.
+pub(crate) fn forget<R: Runtime>(
+    app: &AppHandle<R>,
+    root: &Path,
+    old: &mut Vec<String>,
+    write: bool,
+) -> bool {
     let Some(env) = app.try_state::<SimilarEnv>() else {
-        return;
+        old.clear();
+        return true;
     };
-    let path = embeddings_path(root);
     let st = app.state::<AppState>();
     let _one = lock(&st.similar_start);
     let (indexer, store) = {
@@ -641,19 +653,25 @@ pub(crate) fn forget<R: Runtime>(app: &AppHandle<R>, root: &Path, hashes: &[Stri
     if let Some(i) = indexer {
         i.stop();
     }
-    if store.is_none() && !path.is_file() {
-        return;
-    }
-    let store = store.unwrap_or_else(|| Arc::new(Mutex::new(EmbStore::load(root, env.spec))));
+    let write = write && has_file(root);
+    let store = match store {
+        Some(store) => store,
+        None if write => Arc::new(Mutex::new(EmbStore::load(root, env.spec))),
+        // Not in memory: they stay on `old`, for when it is loaded or the file is written.
+        None => return true,
+    };
     let bytes = {
         let mut g = lock(&store);
-        (g.forget(hashes) > 0).then(|| g.encode())
+        g.forget(old);
+        old.clear();
+        write.then(|| g.encode())
     };
-    if let Some(bytes) = bytes
-        && let Err(e) = crate::library::write_atomic(&path, &bytes)
-    {
+    let written = bytes.map(|b| crate::library::write_atomic(&embeddings_path(root), &b));
+    if let Some(Err(e)) = written {
         eprintln!("Find similar: couldn't save embeddings.bin: {e}");
+        return false;
     }
+    true
 }
 
 /// Plan 6 Task 2: these hashes' thumbnails were just rebuilt, so the next pass indexes them.
@@ -1406,9 +1424,17 @@ mod tests {
         // N2: every status a successful remove publishes reports no disk use.
         let r = rig();
         r.import(&["small.jpg"]);
+        let log = statuses(&r);
         enable_ready(&r);
         r.wait("indexed", |s| s.indexed == 1);
-        let log = statuses(&r);
+        // The indexer says so once more when it has finished: that is not the remove's doing.
+        let last = |s: &serde_json::Value| s["phase"] == "ready" && s["indexed"] == 1;
+        let limit = Instant::now() + Duration::from_secs(20);
+        while !lock(&log).last().is_some_and(last) || r.similar().indexer.is_some() {
+            assert!(Instant::now() < limit, "{:?}", lock(&log));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        lock(&log).clear();
         similar_remove_model(r.h()).unwrap();
         let seen = lock(&log).clone();
         assert!(!seen.is_empty());
@@ -1802,7 +1828,11 @@ mod tests {
         );
         // With Find similar off, the old reading goes from the file as well.
         similar_disable(r.h()).unwrap();
-        forget(&r.h(), &root, std::slice::from_ref(&hash));
+        let mut old = vec![hash.clone()];
+        let file = fs::read(embeddings_path(&root)).unwrap();
+        assert!(forget(&r.h(), &root, &mut old, false));
+        assert_eq!(fs::read(embeddings_path(&root)).unwrap(), file, "not yet");
+        assert!(forget(&r.h(), &root, &mut old, true) && old.is_empty());
         let left = EmbStore::load(&root, test_spec());
         assert!(!left.has(&hash) && left.len() == 1);
     }

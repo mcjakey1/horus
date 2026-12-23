@@ -414,3 +414,145 @@ fn a_picture_counts_as_done_only_when_its_size_is_saved() {
     let sizes = saved(&e)["references"].clone();
     assert!(sizes.as_array().unwrap().iter().all(|r| r["width"] != 1));
 }
+
+/// Slows this library's thumbnails; undone when dropped.
+struct Slow(PathBuf);
+
+fn slow(root: &Path, ms: u64) -> Slow {
+    let all = &crate::integrity::tests::SLOW;
+    let d = Duration::from_millis(ms);
+    all.lock().unwrap().push((root.to_path_buf(), d));
+    Slow(root.to_path_buf())
+}
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        let all = &crate::integrity::tests::SLOW;
+        all.lock().unwrap().retain(|s| s.0 != self.0);
+    }
+}
+
+#[test]
+fn whoever_waits_for_the_gate_comes_before_the_next_picture() {
+    let e = created();
+    let dots = (1..=8).map(|n| {
+        (
+            format!("{n}.png"),
+            png(RgbaImage::from_pixel(9, 9, Rgba([n, 0, 0, 255]))),
+        )
+    });
+    let dots: Vec<(String, Vec<u8>)> = dots.collect();
+    let dots: Vec<(&str, Vec<u8>)> = dots.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
+    import_made(&e, &dots);
+    age(&e);
+    let root = root_of(&e);
+    let _slow = slow(&root, 50);
+    let made = || {
+        live(&e)
+            .iter()
+            .filter(|r| thumb_size(&e, &r.hash) == (9, 9))
+            .count()
+    };
+    open_library(e.handle(), e.lib.clone()).unwrap();
+    until("the first picture", || made() > 0);
+    let h = e.handle();
+    let gate = hold_gate(&h);
+    let n = made();
+    drop(gate);
+    assert!(n <= 3, "{n} pictures were made first");
+    until("the rebuild", || previews::current(&root));
+}
+
+#[test]
+fn a_missing_original_keeps_the_library_behind_without_new_work() {
+    let (e, a, b) = two_refs();
+    age(&e);
+    let root = root_of(&e);
+    let file = root.join("images").join(&live(&e)[0].file);
+    let away = root.join("away");
+    fs::rename(&file, &away).unwrap();
+    // A picture that will never decode is not tried at every open either.
+    let broken = root.join("images").join(&live(&e)[1].file);
+    let good = fs::read(&broken).unwrap();
+    fs::write(&broken, b"broken").unwrap();
+    open_library(e.handle(), e.lib.clone()).unwrap();
+    until("the rebuild", || previews::done(&root).contains(&b));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !previews::current(&root),
+        "its preview is still the old one"
+    );
+    fs::write(&broken, good).unwrap();
+    fs::rename(&away, &file).unwrap(); // found again
+    open_library(e.handle(), e.lib.clone()).unwrap();
+    until("the rest", || previews::current(&root));
+    assert_ne!(thumb_size(&e, &a), (5, 5));
+    assert_eq!(thumb_size(&e, &b), (5, 5), "not tried again");
+}
+
+#[test]
+fn what_an_open_offers_can_be_added_after_a_save_and_a_restart() {
+    let e = created();
+    e.import("small.jpg").unwrap();
+    let root = root_of(&e);
+    let lost = root.join("images").join(format!("{}.png", "ab".repeat(32)));
+    fs::copy(fixture("p3_red.png"), &lost).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    let f = fs::OpenOptions::new().write(true).open(&lost).unwrap();
+    f.set_modified(old).unwrap();
+    drop(f);
+    let open = || {
+        let view = open_library(e.handle(), e.lib.clone()).unwrap();
+        view.integrity.map_or(0, |i| i.orphans.len())
+    };
+    let edit = |title: &str| {
+        let id = live(&e)[0].id.clone();
+        let title = Some(Some(title.into()));
+        let patch = FieldPatch {
+            title,
+            ..FieldPatch::default()
+        };
+        set_field(e.handle(), vec![id], patch).unwrap();
+        wait_saved(&e);
+    };
+    edit("one"); // so there is a backup
+    assert_eq!(
+        open(),
+        0,
+        "left out on purpose: an old file in a sound library"
+    );
+    assert!(!root.join("imports.pending.json").exists());
+    fs::write(root.join("library.json"), b"{ damaged").unwrap();
+    assert_eq!(open(), 1);
+    edit("two"); // the backup is no longer what is open
+    assert_eq!(open(), 1, "still offered");
+    edit("three");
+    let c = recover_orphans(e.handle()).unwrap();
+    assert_eq!(c.references[0].reference.title, "Recovered image abababab");
+    assert_eq!(open(), 0);
+}
+
+#[test]
+fn a_rebuild_ends_when_its_library_was_opened_again() {
+    let (e, a, _) = two_refs();
+    let root = root_of(&e);
+    let (number, file) = {
+        let state = st(&e);
+        let open = lock(&state.open);
+        let o = open.as_ref().unwrap();
+        (o.number, o.lib.data.references[0].file.clone())
+    };
+    open_library(e.handle(), e.lib.clone()).unwrap();
+    let thumb = thumb_path_in(&root, &a, 256).unwrap();
+    fs::write(&thumb, b"old").unwrap();
+    let stale = || {
+        vec![Stale {
+            hash: a.clone(),
+            file: file.clone(),
+        }]
+    };
+    rebuild(&e.handle(), &root, number, stale(), false);
+    assert_eq!(fs::read(&thumb).unwrap(), b"old", "the first open's");
+    rebuild(&e.handle(), &root, number + 1, stale(), false);
+    assert_ne!(fs::read(&thumb).unwrap(), b"old", "the one that is open");
+}

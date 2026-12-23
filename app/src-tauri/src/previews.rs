@@ -41,6 +41,9 @@ pub fn pixel_hash(rgba: &RgbaImage) -> String {
     h.finalize().to_hex().to_string()
 }
 
+/// In place of a pixel hash, for a file that does not decode: it is done, and equals nothing.
+pub const NO_PIXELS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
 /// One more line. A failure only means the picture is made again, or not named as a copy.
 pub fn record(root: &Path, hash: &str, pixels: &str) {
     // The newline first: a line a crash cut short never spoils the next one.
@@ -75,6 +78,9 @@ pub fn done(root: &Path) -> HashSet<String> {
 pub fn by_pixels(root: &Path) -> HashMap<String, Vec<String>> {
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
     for (hash, pixels) in lines(root) {
+        if pixels == NO_PIXELS {
+            continue;
+        }
         let files = map.entry(pixels).or_default();
         if !files.contains(&hash) {
             files.push(hash);
