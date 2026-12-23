@@ -14,9 +14,21 @@ export type ImportHooks = {
 
 /** Fired on the document after the status-bar import, so intake can add its note field and rows. */
 export const IMPORTED = "horus:imported";
+/** `roots`: what was picked, for a repeated picture's folder. */
+export type Imported = ImportResult & { roots?: string[] };
 
-const fileName = (p: string) => p.split(/[\\/]/).pop() || p;
+/** Named wherever a folder can be added, and when a file is refused (d5). */
+export const FORMATS =
+  "Horus reads JPEG, PNG, WebP, GIF, TIFF, BMP, TGA, HDR, EXR, PSD, SVG, PDF (first page) and camera RAW (the camera's own preview).";
 
+export const fileName = (p: string) => p.split(/[\\/]/).pop() || p;
+/** The title Rust gives a file: its name without the extension. */
+export const stem = (p: string) => fileName(p).replace(/(.)\.[^.]+$/, "$1");
+const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+/** Files the system leaves in every folder: counted, never listed as problems (e12). */
+const SYSTEM = /^(thumbs\.db|ehthumbs\.db|desktop\.ini|\.ds_store|\._.*)$/i;
+
+/** One file's reason, in the "Show files" list. */
 function reason(s: Skip): string {
   switch (s.kind) {
     case "tooLarge":
@@ -24,65 +36,128 @@ function reason(s: Skip): string {
     case "insideLibrary":
       return "already inside the library folder";
     case "unsupported":
-      return "not a supported image type";
+      return "not a type Horus reads";
     case "raw":
-      return `a camera RAW with no preview Horus can show (${s.detail}): export a JPEG or TIFF and add that`;
+      return "camera RAW with no preview Horus can show";
     case "heic":
-      return "a HEIC photo: export it as JPEG and add that";
+      return "HEIC photo";
     case "rawPaired":
-      return `the RAW of ${s.detail}, which was added instead`;
+      return `left out, ${s.detail} was added`;
     case "unreadable":
-      return `could not be read (${s.detail})`;
+      return "could not be read";
     case "writeFailed":
       return `could not be saved (${s.detail})`;
   }
 }
 
-/** One readable line, then the skipped files with their reasons. */
+/** "a.png, b.png", while there are few enough to read. */
+const names = (paths: string[]) => (paths.length <= 3 ? `: ${paths.map(fileName).join(", ")}` : "");
+/** "12 EXR, 6 PSD", the most common type first. */
+function types(paths: string[]): string {
+  const by = new Map<string, number>();
+  for (const p of paths) {
+    const x = /.\.([^.]+)$/.exec(fileName(p))?.[1].toUpperCase() ?? "without an extension";
+    by.set(x, (by.get(x) ?? 0) + 1);
+  }
+  return [...by].sort((a, b) => b[1] - a[1]).map(([x, k]) => `${k} ${x}`).join(", ");
+}
+/** One line per reason, with the way round it (p10). What needs attention comes first. */
+const SKIPPED: [Skip["kind"], (paths: string[]) => string][] = [
+  ["writeFailed", (p) => `${n(p.length, "file")} could not be saved in the library${names(p)}. Check that the disk has space and that the library folder can be written to.`],
+  ["unreadable", (p) => `${n(p.length, "file")} could not be read${names(p)}. ${p.length === 1 ? "It" : "They"} may be damaged or only partly downloaded.`],
+  ["tooLarge", (p) => `${n(p.length, "file is", "files are")} larger than 500 MB${names(p)}. Save a smaller copy and add that.`],
+  ["raw", (p) => `${n(p.length, "camera RAW file has", "camera RAW files have")} no preview Horus can show (${types(p)}). Export JPEG or TIFF and add that.`],
+  ["heic", (p) => `${n(p.length, "HEIC photo")} skipped. Horus can't read HEIC: export JPEG and add that.`],
+  ["unsupported", (p) => `${n(p.length, "file is", "files are")} not a type Horus reads (${types(p)}). For a picture, export PNG or JPEG and add that. ${FORMATS}`],
+  ["rawPaired", (p) => `${n(p.length, "RAW file was", "RAW files were")} left out, because the JPEG of the same shot was added.`],
+  ["insideLibrary", (p) => `${n(p.length, "item is", "items are")} already inside the library folder${names(p)}.`],
+];
+/** Rust's warnings are plain text for a log; these are what they mean for the picture (e10, p8). */
+const WARNED: [RegExp, (paths: string[]) => string, short: string][] = [
+  [/cut|truncat|incomplete|premature|end of|end marker/i, (p) => `${n(p.length, "picture looks", "pictures look")} cut off, so part of ${p.length === 1 ? "it is" : "them is"} missing${names(p)}. Copy or download ${p.length === 1 ? "it" : "them"} again.`, "looks cut off"],
+  [/icc|colou?r|profile|cmyk|ycck/i, (p) => `${n(p.length, "picture shows", "pictures show")} approximate colours and tones, because the colour profile could not be used${names(p)}.`, "approximate colours"],
+  [/orientation/i, (p) => `${n(p.length, "picture", "pictures")} may be turned the wrong way${names(p)}.`, "may be turned the wrong way"],
+];
+
+/** One readable line, one line per kind of problem, then the files behind "Show files". */
 export function summaryHTML(r: ImportReport): string {
-  const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+  const system = r.skipped.filter(([p]) => SYSTEM.test(fileName(p)));
+  const skipped = r.skipped.filter(([p]) => !SYSTEM.test(fileName(p)));
+  const restored = r.restored?.length ?? 0;
   const parts = [
     r.added.length ? `Added ${r.added.length} to the Inbox` : "",
     r.duplicates.length ? `${n(r.duplicates.length, "file was", "files were")} already in the library` : "",
-    r.skipped.length ? `${n(r.skipped.length, "file")} skipped` : "",
+    skipped.length ? `${n(skipped.length, "file")} skipped` : "",
   ].filter(Boolean);
   if (r.cancelled) parts.push("Cancelled: the rest was not imported"); // Plan 6 D15
-  const line = parts.length ? parts.join(" · ") : "Nothing to import.";
-  const skipped = r.skipped
-    .map(([p, why]) => `<li><span class="mono">${esc(fileName(p))}</span> ${esc(reason(why))}</li>`)
-    .join("");
-  // Imported, but with a caveat (e.g. an ICC profile that could not be applied).
-  const warned = (r.warnings ?? [])
-    .map(([p, why]) => `<li><span class="mono">${esc(fileName(p))}</span> imported with a warning: ${esc(why)}</li>`)
-    .join("");
-  return `<p>${esc(line)}</p>${skipped ? `<ul>${skipped}</ul>` : ""}${warned ? `<ul>${warned}</ul>` : ""}`;
+  const lines: string[] = [];
+  if (restored) lines.push(`${n(restored, "picture was", "pictures were")} in the Trash and ${restored === 1 ? "is" : "are"} back, with tags, notes and board places.`);
+  for (const [kind, line] of SKIPPED) {
+    const paths = skipped.filter(([, s]) => s.kind === kind).map(([p]) => p);
+    if (paths.length) lines.push(line(paths));
+  }
+  const files = skipped.map(([p, why]): [string, string] => [p, reason(why)]);
+  const rest = new Map<string, string[]>(); // a warning this copy has no words for keeps its own
+  const warned = WARNED.map(() => [] as string[]);
+  for (const [p, why] of r.warnings ?? []) {
+    const k = WARNED.findIndex(([re]) => re.test(why));
+    if (k >= 0) warned[k].push(p);
+    else rest.set(why, [...(rest.get(why) ?? []), p]);
+    files.push([p, `added, ${k >= 0 ? WARNED[k][2] : why}`]);
+  }
+  warned.forEach((paths, k) => paths.length && lines.push(WARNED[k][1](paths)));
+  for (const [why, paths] of rest) lines.push(`${n(paths.length, "picture")} added with a warning${names(paths)} (${why}).`);
+  const line = parts.length ? parts.join(" · ") : restored ? "" : "Nothing to import.";
+  return (
+    (line ? `<p>${esc(line)}</p>` : "") +
+    (lines.length ? `<ul class="sum-lines">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : "") +
+    (system.length ? `<p class="sum-system">${n(system.length, "system file")} ignored, such as ${esc(fileName(system[0][0]))}.</p>` : "") +
+    (files.length
+      ? `<details data-keep="files"><summary>Show files</summary><ul>${files.map(([p, why]) => `<li><span class="mono">${esc(fileName(p))}</span> ${esc(why)}</li>`).join("")}</ul></details>`
+      : "")
+  );
 }
 
+/** What this import found out about pictures the library already had. `similar`: titles, new one first. */
+export type Found = { dups: DupRow[]; similar?: [string, string][] };
+
 /** The summary, then the optional note field (or what was saved) and one row per duplicate (SPEC §9). */
-export function intakeHTML(r: ImportReport, dups: DupRow[], savedNote?: string): string {
+export function intakeHTML(r: ImportReport, { dups, similar = [] }: Found, savedNote?: string): string {
   const note =
     savedNote != null
       ? `<p class="intake-saved">Note saved: “${esc(savedNote)}”</p>`
       : r.added.length
         ? `<form class="intake-note" data-intake-note><input name="note" type="text" maxlength="200" autocomplete="off" aria-label="Note for the new references" placeholder="Add a short note (optional)"><button type="submit" class="text-btn">Save note</button></form>`
         : "";
+  // s1: both pictures are named, and a repeated frame can stand as its own.
   const rows = dups
-    .map(
-      (d) =>
-        `<li>Already in your library: <i>${esc(d.title)}</i> <button type="button" class="text-btn" data-dup-show="${esc(d.existingId)}">Show</button>${
-          d.action === "merge"
-            ? ` <button type="button" class="text-btn" data-dup-merge="${esc(d.existingId)}" title="Adds the ${d.fills.map((f) => (f === "note" ? "note" : "source link")).join(" and ")} it lacks">Merge</button>`
-            : ""
-        }</li>`,
-    )
+    .map((d) => {
+      const pair = `<i>${esc(d.file)}</i> is the same picture as <i>${esc(d.title)}</i>`;
+      return `<li>${d.added ? `${pair}, and is now in the Inbox on its own.` : `${pair}. <button type="button" class="text-btn" data-dup-again="${d.index}" aria-label="Add ${esc(d.file)} anyway">Add anyway</button>`} <button type="button" class="text-btn" data-dup-show="${esc(d.existingId)}" aria-label="Show ${esc(d.title)}">Show</button>${
+        d.action === "merge"
+          ? ` <button type="button" class="text-btn" data-dup-merge="${esc(d.existingId)}" title="Adds the ${d.fills.map((f) => (f === "note" ? "note" : "source link")).join(" and ")} it lacks">Merge</button>`
+          : ""
+      }</li>`;
+    })
     .join("");
-  return summaryHTML(r) + note + (rows ? `<ul class="intake-dups">${rows}</ul>` : "");
+  const left = dups.filter((d) => !d.added).length;
+  const dupBlock = rows
+    ? `<details class="intake-dups" data-keep="dups"${dups.length <= 3 ? " open" : ""}><summary>${n(dups.length, "file is a picture", "files are pictures")} you already have</summary>${
+        left > 1 ? `<p><button type="button" class="text-btn" data-dup-again="all">Add all ${left} anyway</button> Each keeps its own name and shares the image file.</p>` : ""
+      }<ul>${rows}</ul></details>`
+    : "";
+  const alike = similar.length
+    ? `<p class="intake-similar">${
+        similar.length <= 3
+          ? similar.map(([a, b]) => `<i>${esc(a)}</i> looks the same as <i>${esc(b)}</i>.`).join(" ")
+          : `${similar.length} new pictures look the same as pictures you had.`
+      } Both were kept. <button type="button" class="text-btn" data-review-similar>Review…</button></p>`
+    : "";
+  return summaryHTML(r) + note + alike + dupBlock;
 }
 
 /** `LibraryView.warning` (backup recovery, seed or taxonomy problems) for the notice. */
 export const warningHTML = (w?: string | null) => (w ? `<p>${esc(w)}</p>` : "");
-
-const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
 
 /** Plan 6 Task 2: the open's integrity report for the same notice. Swept leftovers and
  * rebuilt thumbnails are housekeeping and say nothing. */
@@ -133,24 +208,35 @@ export function clearOnUndo(root: ParentNode, store: Store): () => void {
 }
 
 /** Plan 6 D15: "<verb> N of M" with a Cancel text button in `#import-notice`, until `stop()`.
- * The import uses it, and so does Task 4's "Verify image files…". Cancel calls `onCancel` once. */
+ * The import uses it, and so does "Verify image files…". Cancel calls `onCancel` once. Every
+ * `[data-progress-slot]` (the status bar, the empty Library) shows the same line, so dismissing the
+ * notice, or another one taking its place, never hides a running import (e11). */
 export function showProgress(root: ParentNode, verb: string, onCancel: () => void): { update(done: number, total: number): void; stop(): void } {
-  const notice = root.querySelector<HTMLElement>("#import-notice")!;
-  noticeIn(root)(`<p data-progress>${esc(verb)}…</p><button type="button" class="text-btn" data-cancel>Cancel</button>`);
-  const life = new AbortController();
-  notice.addEventListener("click", (e) => {
-    const b = (e.target as Element).closest<HTMLButtonElement>("[data-cancel]");
-    if (!b || b.disabled) return;
-    b.disabled = true;
-    b.textContent = "Cancelling…";
+  const line = `<span data-progress>${esc(verb)}…</span> <button type="button" class="text-btn" data-cancel>Cancel</button>`;
+  noticeIn(root)(`<p class="progress-line">${line}</p>`);
+  const at = [...root.querySelectorAll("[data-progress-slot]")].map((slot) => {
+    const el = document.createElement("span");
+    el.className = "progress-line";
+    el.innerHTML = line;
+    slot.append(el);
+    return el;
+  });
+  const lines = [root.querySelector("#import-notice .progress-line")!, ...at];
+  const buttons = lines.map((l) => l.querySelector<HTMLButtonElement>("[data-cancel]")!);
+  const cancel = () => {
+    if (buttons[0].disabled) return;
+    for (const b of buttons) {
+      b.disabled = true;
+      b.textContent = "Cancelling…";
+    }
     onCancel();
-  }, { signal: life.signal });
+  };
+  buttons.forEach((b) => b.addEventListener("click", cancel));
   return {
     update(done, total) {
-      const p = notice.querySelector("[data-progress]");
-      if (p) p.innerHTML = `${esc(verb)} <span class="mono">${done}</span> of <span class="mono">${total}</span>`;
+      for (const l of lines) l.querySelector("[data-progress]")!.innerHTML = `${esc(verb)} <span class="mono">${done}</span> of <span class="mono">${total}</span>`;
     },
-    stop: () => life.abort(),
+    stop: () => at.forEach((el) => el.remove()),
   };
 }
 
@@ -192,7 +278,7 @@ export function mountImport(root: HTMLElement, api: Api, hooks: ImportHooks, sig
       hooks.onChange(result.change);
       say(summaryHTML(result.report));
       markImport(root, result.report.added);
-      root.ownerDocument.dispatchEvent(new CustomEvent<ImportResult>(IMPORTED, { detail: result }));
+      root.ownerDocument.dispatchEvent(new CustomEvent<Imported>(IMPORTED, { detail: { ...result, roots: paths } }));
     } catch (err) {
       say(`<p>The import did not finish: ${esc(String(err))}</p>`);
     } finally {

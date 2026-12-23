@@ -308,7 +308,7 @@ describe("untrusted text renders as text (Plan 6 Task 3)", () => {
     const say = noticeIn(document);
     say(warningHTML(WARNING) + intakeHTML(
       { added: ["x3"], duplicates: [[FILE, "x1"]], skipped: [[FILE, { kind: "unreadable", detail: WARNING }]], warnings: [[FILE, WARNING]] },
-      [{ existingId: "x1", title: TITLE, action: "show", fills: [] }],
+      { dups: [{ index: 0, file: FILE, existingId: "x1", title: TITLE, action: "show", fills: [], added: false }], similar: [[TITLE, FILE]] },
     ));
     const n = document.querySelector("#import-notice")!;
     readsAsText(n, [WARNING, TITLE, `<img src=x onerror="window.__xss=7">.jpg`]);

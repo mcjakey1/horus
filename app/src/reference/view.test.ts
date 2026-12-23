@@ -296,7 +296,7 @@ describe("Reference view", () => {
     const notice = document.querySelector<HTMLElement>("#import-notice")!;
     expect(notice.hidden).toBe(false);
     expect(notice.textContent).toContain("Added 1 to the Inbox · 1 file skipped");
-    expect(notice.textContent).toContain("y.psd not a supported image type");
+    expect(notice.textContent).toContain("y.psd not a type Horus reads");
   });
 
   it("ignores a search response that arrives after the field was cleared", async () => {
@@ -1070,7 +1070,7 @@ describe("notices", () => {
     el.innerHTML = out;
     expect(el.textContent).toContain("Added 1 to the Inbox");
     expect(el.textContent).toContain("p3 <red>.png");
-    expect(el.textContent).toContain("ICC profile could not be parsed; colours left unconverted");
+    expect(el.textContent).toContain("approximate colours");
     expect(el.querySelector("red")).toBeNull();
   });
 });

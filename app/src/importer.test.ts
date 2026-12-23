@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../index.html?raw";
-import type { Api, Change, ImportResult } from "./api";
+import type { Api, Change, ImportReport, ImportResult, Skip } from "./api";
 import { clearOnUndo, integrityHTML, markImport, mountImport, noticeIn, summaryHTML } from "./importer";
 import { createStore } from "./store";
 
@@ -28,7 +28,69 @@ describe("importer", () => {
       }),
     );
     expect(out).toContain("images already inside the library folder");
-    expect(out).toContain("a.psd not a supported image type");
+    expect(out).toContain("a.psd not a type Horus reads");
+  });
+
+  const many = (n: number, ext: string, skip: Skip): [string, Skip][] => Array.from({ length: n }, (_, i) => [`C:/in/f${i}.${ext}`, skip]);
+  const lines = (r: Partial<ImportReport>) => {
+    const d = document.createElement("div");
+    d.innerHTML = summaryHTML({ added: [], duplicates: [], skipped: [], ...r });
+    return { d, all: [...d.querySelectorAll(".sum-lines li")].map((l) => l.textContent!) };
+  };
+
+  it("e12 p10: groups skipped files by reason and type, damaged ones first, and folds the list away", () => {
+    const { d, all } = lines({
+      skipped: [
+        ...many(20, "raf", { kind: "raw", detail: "RAF" }),
+        ...many(12, "xmp", { kind: "unsupported", detail: "x" }),
+        ...many(2, "blend", { kind: "unsupported", detail: "x" }),
+        ["C:/in/IMG_1.heic", { kind: "heic", detail: "HEIC" }],
+        ["C:/in/DSC_1.nef", { kind: "rawPaired", detail: "DSC_1.jpg" }],
+        ["C:/in/bad.png", { kind: "unreadable", detail: "Unrecognized critical chunk: ChunkType { type: IDAC }" }],
+      ],
+    });
+    expect(all).toHaveLength(5);
+    expect(all[0]).toBe("1 file could not be read: bad.png. It may be damaged or only partly downloaded.");
+    expect(all[1]).toContain("20 camera RAW files have no preview Horus can show (20 RAF). Export JPEG or TIFF");
+    expect(all[2]).toContain("1 HEIC photo skipped");
+    expect(all[2]).toContain("export JPEG");
+    expect(all[3]).toContain("(12 XMP, 2 BLEND)");
+    expect(all[4]).toContain("the JPEG of the same shot was added");
+    expect(d.textContent).not.toContain("ChunkType");
+    const list = d.querySelector<HTMLDetailsElement>('details[data-keep="files"]')!;
+    expect(list.open).toBe(false);
+    expect(list.querySelector("summary")!.textContent).toBe("Show files");
+    expect(list.querySelectorAll("li")).toHaveLength(37);
+    expect(list.textContent).toContain("DSC_1.nef left out, DSC_1.jpg was added");
+  });
+
+  it("d5: a refused type names the formats that work and the way round", () => {
+    const { all } = lines({ skipped: [["C:/in/logo.ai", { kind: "unsupported", detail: "x" }]] });
+    expect(all[0]).toContain("export PNG or JPEG and add that");
+    expect(all[0]).toContain("SVG, PDF (first page)");
+    expect(document.querySelector<HTMLElement>('[data-import="folder"]')!.title).toContain("Horus reads JPEG");
+  });
+
+  it("e12: system files are counted quietly, never as skipped", () => {
+    const { d, all } = lines({ added: ["a"], skipped: ["Thumbs.db", ".DS_Store", "desktop.ini"].map((f): [string, Skip] => [`C:/in/${f}`, { kind: "unsupported", detail: "x" }]) });
+    expect(all).toEqual([]);
+    expect(d.textContent).toBe("Added 1 to the Inbox3 system files ignored, such as Thumbs.db.");
+  });
+
+  it("e10 p8: warnings say what they mean for the picture", () => {
+    const { all } = lines({ added: ["a", "b", "c"], warnings: [
+      ["C:/in/cut.jpg", "the file ends early: truncated scan"],
+      ["C:/in/grey.jpg", "ICC profile is not an RGB profile; colours left unconverted"],
+      ["C:/in/odd.jpg", "something <new>"],
+    ] });
+    expect(all[0]).toContain("1 picture looks cut off, so part of it is missing: cut.jpg.");
+    expect(all[1]).toContain("1 picture shows approximate colours and tones");
+    expect(all[2]).toBe("1 picture added with a warning: odd.jpg (something <new>).");
+  });
+
+  it("e4: pictures that came back from the Trash are reported", () => {
+    const { d } = lines({ restored: ["a", "b"] });
+    expect(d.textContent).toBe("2 pictures were in the Trash and are back, with tags, notes and board places.");
   });
 
   it("hands the import's change to the hook and never reopens the library (B4)", async () => {
@@ -68,7 +130,15 @@ describe("importer", () => {
     expect(notice.textContent).toContain("Importing…");
     progress({ done: 2, total: 5 });
     expect(notice.querySelector("[data-progress]")!.textContent).toBe("Importing 2 of 5");
-    const cancel = notice.querySelector<HTMLButtonElement>("[data-cancel]")!;
+    // e11: dismissing the card leaves the progress and Cancel in the status bar.
+    document.querySelector<HTMLButtonElement>("#import-dismiss")!.click();
+    expect(notice.hidden).toBe(true);
+    const slot = document.querySelector<HTMLElement>(".status [data-progress-slot]")!;
+    expect(slot.textContent).toContain("Importing 2 of 5");
+    noticeIn(document)("<p>Something else</p>");
+    progress({ done: 3, total: 5 });
+    expect(slot.textContent).toContain("Importing 3 of 5");
+    const cancel = slot.querySelector<HTMLButtonElement>("[data-cancel]")!;
     cancel.click();
     expect(api.cancelImport).toHaveBeenCalledTimes(1);
     expect(cancel.disabled).toBe(true);
@@ -76,6 +146,7 @@ describe("importer", () => {
     await vi.waitFor(() => expect(notice.textContent).toContain("Added 2 to the Inbox"));
     expect(notice.textContent).toContain("Cancelled: the rest was not imported");
     expect(notice.querySelector("[data-cancel]")).toBeNull();
+    expect(slot.childNodes).toHaveLength(0);
     expect(unlisten).toHaveBeenCalled();
   });
 });
