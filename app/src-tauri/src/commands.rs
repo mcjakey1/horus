@@ -699,6 +699,7 @@ fn open_inner<R: Runtime>(
             other => other,
         }
         .map_err(library_error)?;
+        library_edit::resume_emptying(&lib, &st.cache_dir);
         // Plan 6 Task 2: under the gate and the state guard, so no library writer is live.
         let report = scan(&lib);
         // B4: state then `similar` is the legal order; the join waits for the state guard.
@@ -883,7 +884,10 @@ pub fn recover_orphans<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> 
     };
     // The file checks and decodes run with the state lock released.
     let root = snapshot.root.clone();
-    let names = pending::read(&root);
+    let names = pending::unfinished(&root).map_err(|e| {
+        eprintln!("The list of unfinished imports: {e}");
+        "The names of these pictures can't be read now. Try again in a moment."
+    })?;
     let refs: Vec<Reference> = integrity::check(&snapshot)
         .orphans
         .iter()
@@ -1658,7 +1662,8 @@ fn run_import<R: Runtime>(
             refs: out.references,
         };
         if !back.is_empty() {
-            let restore = edit::restore(&o.lib.data, &o.tax, &back).map_err(|e| e.to_string())?;
+            let restore = edit::restore(&o.lib.data, library_edit::own_taxonomy(o), &back)
+                .map_err(|e| e.to_string())?;
             add = Edit::Batch(vec![restore, add]);
         }
         out.report.restored = back;

@@ -98,16 +98,19 @@ pub fn to_trash(data: &LibraryData, ids: &[String], at: &str) -> Result<Edit, Ed
 }
 
 /// Tags whose technique, branch or operation went while the picture was in the Trash become
-/// partial, or are dropped when not even the operation is left.
+/// partial, or are dropped when not even the operation is left. A region is left as it is, as
+/// on a picture that never went.
 fn with_valid_tags(tax: &Taxonomy, r: &Reference) -> Reference {
     let mut r = r.clone();
     r.tags.retain_mut(|t| {
-        if validate_tag(tax, t).is_ok() {
-            return true;
+        let region = t.region.take();
+        if validate_tag(tax, t).is_err() {
+            t.technique_id = None;
+            t.branch_id = None;
         }
-        t.technique_id = None;
-        t.branch_id = None;
-        validate_tag(tax, t).is_ok()
+        let ok = validate_tag(tax, t).is_ok();
+        t.region = region;
+        ok
     });
     r
 }
@@ -119,26 +122,39 @@ fn same_pair(a: &Link, b: &Link) -> bool {
 
 /// Puts `ids` back from the Trash, each at its place (or the nearest one left). A board or a
 /// linked picture that no longer exists is skipped; a link to one still in the Trash waits there.
-pub fn restore(data: &LibraryData, tax: &Taxonomy, ids: &[String]) -> Result<Edit, EditError> {
+/// Tags are checked against `tax`; `None`, when it is not the library's own, keeps them all.
+/// A picture whose id is in use (only a hand-edited library.json has that) gets a new one.
+pub fn restore(
+    data: &LibraryData,
+    tax: Option<&Taxonomy>,
+    ids: &[String],
+) -> Result<Edit, EditError> {
     let want = set(ids);
     let trash = data.trash.iter().enumerate();
     let picked: Vec<(usize, &Trashed)> = trash
         .filter(|(_, t)| want.contains(t.reference.id.as_str()))
         .collect();
-    let mut live: HashSet<&str> = data.references.iter().map(|r| r.id.as_str()).collect();
+    let trashed: HashSet<&str> = data.trash.iter().map(|t| t.reference.id.as_str()).collect();
+    let mut live: HashSet<String> = data.references.iter().map(|r| r.id.clone()).collect();
     let mut found = HashSet::new();
+    let mut new_ids = vec![];
     for (_, t) in &picked {
-        let id = t.reference.id.as_str();
-        found.insert(id);
-        if !live.insert(id) {
-            return Err(EditError::DuplicateId(id.into()));
+        let id = &t.reference.id;
+        found.insert(id.as_str());
+        let mut new = id.clone();
+        let mut n = 2;
+        while live.contains(&new) || (new != *id && trashed.contains(new.as_str())) {
+            new = format!("{id}-{n}");
+            n += 1;
         }
+        live.insert(new.clone());
+        new_ids.push(new);
     }
     if let Some(id) = ids.iter().find(|id| !found.contains(id.as_str())) {
         return Err(EditError::UnknownReference(id.clone()));
     }
 
-    let mut order: Vec<Option<&Trashed>> = vec![None; data.references.len()];
+    let mut order: Vec<Option<Reference>> = vec![None; data.references.len()];
     let mut members: Vec<Vec<String>> = data
         .boards
         .iter()
@@ -146,9 +162,14 @@ pub fn restore(data: &LibraryData, tax: &Taxonomy, ids: &[String]) -> Result<Edi
         .collect();
     let mut links: Vec<Link> = data.links.clone();
     let mut waiting: BTreeMap<usize, Vec<Link>> = BTreeMap::new();
-    for (_, t) in picked.iter().rev() {
-        let id = &t.reference.id;
-        order.insert(t.index.min(order.len()), Some(t));
+    for ((_, t), id) in picked.iter().zip(&new_ids).rev() {
+        let old = &t.reference.id;
+        let mut r = match tax {
+            Some(tax) => with_valid_tags(tax, &t.reference),
+            None => t.reference.clone(),
+        };
+        r.id = id.clone();
+        order.insert(t.index.min(order.len()), Some(r));
         for p in &t.boards {
             if let Some(b) = data.boards.iter().position(|b| b.id == p.board_id)
                 && !members[b].contains(id)
@@ -158,17 +179,19 @@ pub fn restore(data: &LibraryData, tax: &Taxonomy, ids: &[String]) -> Result<Edi
             }
         }
         for l in &t.links {
-            let other = if l.from_ref == *id {
-                &l.to_ref
+            let mut l = l.clone();
+            let (mine, other) = if l.from_ref == *old {
+                (&mut l.from_ref, &l.to_ref)
             } else {
-                &l.from_ref
+                (&mut l.to_ref, &l.from_ref)
             };
-            if live.contains(other.as_str()) {
-                if !links.iter().any(|x| x.id == l.id || same_pair(x, l)) {
-                    links.push(l.clone());
+            mine.clone_from(id);
+            if live.contains(other) {
+                if !links.iter().any(|x| x.id == l.id || same_pair(x, &l)) {
+                    links.push(l);
                 }
             } else if let Some(i) = data.trash.iter().position(|x| x.reference.id == *other) {
-                waiting.entry(i).or_default().push(l.clone());
+                waiting.entry(i).or_default().push(l);
             }
         }
     }
@@ -191,11 +214,12 @@ pub fn restore(data: &LibraryData, tax: &Taxonomy, ids: &[String]) -> Result<Edi
         });
     }
     let refs = order.into_iter().enumerate();
-    let refs = refs.filter_map(|(i, t)| Some((i, with_valid_tags(tax, &t?.reference))));
+    let refs = refs.filter_map(|(i, r)| Some((i, r?)));
     parts.push(Edit::InsertReferences {
         refs: refs.collect(),
         sealed: Sealed(()),
     });
+    let live = live.iter().map(String::as_str).collect();
     for (b, ids) in data.boards.iter().zip(&members) {
         if *ids != b.reference_ids {
             parts.push(Edit::ReplaceBoard {
@@ -214,15 +238,15 @@ pub fn restore(data: &LibraryData, tax: &Taxonomy, ids: &[String]) -> Result<Edi
     Ok(Edit::Batch(parts))
 }
 
-/// `b` added to `a`, unless it is blank or already in it.
+/// `b` added to `a`, unless it is blank or already there between two separators.
 fn joined(a: &str, b: &str, sep: &str) -> String {
-    match (
-        a.trim().is_empty(),
-        b.trim().is_empty() || a.contains(b.trim()),
-    ) {
-        (_, true) => a.into(),
-        (true, _) => b.into(),
-        _ => format!("{a}{sep}{b}"),
+    let whole = |s: &str| format!("{sep}{}{sep}", s.trim());
+    if b.trim().is_empty() || whole(a).contains(&whole(b)) {
+        a.into()
+    } else if a.trim().is_empty() {
+        b.into()
+    } else {
+        format!("{a}{sep}{b}")
     }
 }
 
@@ -341,13 +365,19 @@ pub fn merge_references(
             continue; // not a dropped picture's, or it joined two copies of one picture
         }
         let e = match now.links.iter().find(|x| same_pair(x, &link)) {
-            Some(have) => Edit::ReplaceLink {
-                before: have.clone(),
-                after: Link {
-                    why: joined(&have.why, &link.why, "; "),
-                    ..have.clone()
-                },
-            },
+            Some(have) => {
+                let why = joined(&have.why, &link.why, "; ");
+                if why == have.why {
+                    continue; // nothing to add, and `ReplaceLink` refuses a blank why
+                }
+                Edit::ReplaceLink {
+                    before: have.clone(),
+                    after: Link {
+                        why,
+                        ..have.clone()
+                    },
+                }
+            }
             None => Edit::InsertRefLink {
                 index: now.links.len(),
                 link,
@@ -428,6 +458,11 @@ mod tests {
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// With the library's own taxonomy.
+    fn restore(d: &LibraryData, t: &Taxonomy, ids: &[String]) -> Result<Edit, EditError> {
+        super::restore(d, Some(t), ids)
     }
 
     /// a to e; a-b, b-d and d-e linked; two boards in different orders.
@@ -561,6 +596,98 @@ mod tests {
         assert_eq!(tags.len(), 2, "{tags:?}");
         assert_eq!(tags[0].technique_id.as_deref(), Some("chiaroscuro"));
         assert_eq!((&tags[1].technique_id, &tags[1].branch_id), (&None, &None));
+    }
+
+    #[test]
+    fn a_tag_with_a_bad_region_comes_back() {
+        let (mut d, mut t) = (data(), seed());
+        let mut bad = tag("differentiate", "chiaroscuro", false);
+        bad.region = Some(Region {
+            x: 0.5,
+            y: 0.0,
+            w: 0.9,
+            h: 0.5,
+        });
+        d.references[1].tags = vec![bad];
+        let start = d.references.clone();
+        let e = to_trash(&d, &ids(&["b"]), AT).unwrap();
+        apply(&mut d, &mut t, e).unwrap();
+        let e = restore(&d, &t, &ids(&["b"])).unwrap();
+        apply(&mut d, &mut t, e).unwrap();
+        assert_eq!(d.references, start);
+    }
+
+    #[test]
+    fn two_references_with_one_id_come_back_as_two() {
+        // Only a hand-edited library.json has this.
+        let (mut d, mut t) = (data(), seed());
+        d.references.push(reference("b"));
+        d.references[5].title = "twin".into();
+        let e = to_trash(&d, &ids(&["b"]), AT).unwrap();
+        apply(&mut d, &mut t, e).unwrap();
+        let trashed = d.clone();
+        assert_eq!(trashed.trash.len(), 2);
+        let e = restore(&d, &t, &ids(&["b"])).unwrap();
+        let a = apply(&mut d, &mut t, e).unwrap();
+        assert!(d.trash.is_empty());
+        let mut got = order(&d);
+        got.sort();
+        assert_eq!(got, ["a", "b", "b-2", "c", "d", "e"]);
+        assert!(d.references.iter().any(|r| r.title == "twin"));
+        assert_eq!(d.links.len(), 3);
+        for l in &d.links {
+            assert!(ref_index(&d, &l.from_ref).is_ok() && ref_index(&d, &l.to_ref).is_ok());
+        }
+        assert_eq!(members(&d, 0), ["d", "a", "b", "e"]);
+        apply_inverse(&mut d, &mut t, a.inverse).unwrap();
+        assert_eq!(d, trashed);
+        // The same when one of them is still in the library.
+        d.references.push(reference("b"));
+        let e = restore(&d, &t, &ids(&["b"])).unwrap();
+        apply(&mut d, &mut t, e).unwrap();
+        assert!(d.trash.is_empty());
+        assert_eq!(
+            set(&d
+                .references
+                .iter()
+                .map(|r| r.id.clone())
+                .collect::<Vec<_>>())
+            .len(),
+            7
+        );
+    }
+
+    #[test]
+    fn merge_drops_only_text_that_is_there_already() {
+        let (mut d, mut t) = (data(), seed());
+        let notes = ["rendered in oil", "red", "red", "rendered in oil\n\nred"];
+        for (r, note) in d.references.iter_mut().zip(notes) {
+            r.note = Some(note.into());
+        }
+        d.links = vec![
+            link("l1", "a", "e", "same lighting"),
+            link("l2", "b", "e", "light"),
+            link("l3", "c", "e", "same lighting"),
+        ];
+        let e = merge_references(&d, &t, "a", &ids(&["b", "c", "d"]), AT).unwrap();
+        apply(&mut d, &mut t, e).unwrap();
+        assert_eq!(
+            d.references[0].note.as_deref(),
+            Some("rendered in oil\n\nred")
+        );
+        assert_eq!(d.links.len(), 1);
+        assert_eq!(d.links[0].why, "same lighting; light");
+    }
+
+    #[test]
+    fn merge_takes_links_without_a_why() {
+        for (mine, theirs, want) in [("", " ", ""), ("", "near", "near"), ("near", "", "near")] {
+            let (mut d, mut t) = (data(), seed());
+            d.links = vec![link("l1", "a", "e", mine), link("l2", "b", "e", theirs)];
+            let e = merge_references(&d, &t, "a", &ids(&["b"]), AT).unwrap();
+            apply(&mut d, &mut t, e).unwrap();
+            assert_eq!(d.links, [link("l1", "a", "e", want)]);
+        }
     }
 
     #[test]
