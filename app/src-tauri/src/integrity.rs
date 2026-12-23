@@ -14,7 +14,7 @@ use crate::pending;
 use crate::previews;
 use crate::taxonomy::Taxonomy;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -87,27 +87,67 @@ pub fn has_thumbs(root: &Path, hash: &str) -> bool {
         .all(|&s| thumb_path_in(root, hash, s).is_ok_and(|p| p.is_file()))
 }
 
+/// What is in the library's picture folders, from one listing of each: asking the system about
+/// 10,000 pictures one by one takes many seconds. A name that is not listed, or is not a plain
+/// file (a link), is still asked for by its path.
+pub struct Files<'a> {
+    root: &'a Path,
+    /// Name, and whether it is a plain file.
+    images: HashMap<String, bool>,
+    thumbs: [HashMap<String, bool>; 2],
+}
+
+impl Files<'_> {
+    pub fn list(root: &Path) -> Files<'_> {
+        let list = |dir: PathBuf| {
+            let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+            let name = |e: &fs::DirEntry| e.file_name().to_string_lossy().into_owned();
+            entries
+                .map(|e| (name(&e), e.file_type().is_ok_and(|t| t.is_file())))
+                .collect()
+        };
+        Files {
+            root,
+            images: list(images_dir(root)),
+            thumbs: ["thumbs/256", "thumbs/1024"].map(|d| list(root.join(d))),
+        }
+    }
+
+    pub fn has_image(&self, file: &str) -> bool {
+        self.images.get(file) == Some(&true)
+            || image_path_in(self.root, file).is_ok_and(|p| p.is_file())
+    }
+
+    /// `has_thumbs`, from the listing.
+    pub fn has_thumbs(&self, hash: &str) -> bool {
+        let name = format!("{hash}.jpg");
+        let listed = self.thumbs.iter().all(|t| t.get(&name) == Some(&true));
+        listed || has_thumbs(self.root, hash)
+    }
+}
+
 /// Existence checks only: no hashing, no decoding (the taxonomy backup is parsed and validated).
 /// `swept_tmp` is left empty: the caller fills it from `sweep_tmp`.
 pub fn check(lib: &Library) -> IntegrityReport {
     let root = &lib.root;
     let mut r = IntegrityReport::default();
     let mut known = HashSet::new();
+    let on_disk = Files::list(root);
     // A trashed picture shows its thumbnail in the Trash, but its file is not called lost.
     let live = lib.data.references.iter().map(|r| (r, true));
     let trash = lib.data.trash.iter().map(|t| (&t.reference, false));
     for (reference, live) in live.chain(trash) {
         known.insert(reference.file.as_str());
         // A name Horus did not write is hidden from the window already (commands::visible).
-        let Ok(original) = image_path_in(root, &reference.file) else {
+        if image_path_in(root, &reference.file).is_err() {
             continue;
-        };
-        if !original.is_file() {
+        }
+        if !on_disk.has_image(&reference.file) {
             if live {
                 r.missing_originals.push(reference.id.clone());
             }
         } else if thumb_path_in(root, &reference.hash, 256).is_ok()
-            && !has_thumbs(root, &reference.hash)
+            && !on_disk.has_thumbs(&reference.hash)
         {
             r.missing_thumbs.push(reference.id.clone());
         }
@@ -135,19 +175,18 @@ pub fn check(lib: &Library) -> IntegrityReport {
     let unfinished: HashSet<String> = pending::read(root).into_iter().map(|e| e.hash).collect();
     let all = lib.data.references.iter().chain(trashed);
     let mut hashes: HashSet<String> = all.map(|x| x.hash.clone()).collect();
-    let mut files: Vec<(String, PathBuf)> = fs::read_dir(images_dir(root))
-        .map(|d| {
-            d.flatten()
-                .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut files: Vec<String> = on_disk
+        .images
+        .into_keys()
+        .filter(|name| !known.contains(name.as_str()))
+        .collect();
     files.sort();
-    for (name, path) in files {
-        let ours = image_path_in(root, &name).is_ok() && path.is_file();
+    for name in files {
+        let Ok(path) = image_path_in(root, &name) else {
+            continue;
+        };
         let hash = name.split('.').next().unwrap_or_default();
-        if ours
-            && !known.contains(name.as_str())
+        if path.is_file()
             && (unfinished.contains(hash) || newer(&path))
             && hashes.insert(hash.to_string())
         {

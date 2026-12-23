@@ -69,7 +69,12 @@ export function mountWindowedGrid<T>(root: HTMLElement, opts: GridOpts<T>): Grid
       el.dataset.i = String(i);
       next.set(i, el);
     }
-    for (const [i, el] of shown) if (next.get(i) !== el) el.remove();
+    for (const [i, el] of shown) {
+      if (next.get(i) === el) continue;
+      // A picture scrolled past is no longer wanted: without this the ones in view wait for it.
+      for (const img of el.querySelectorAll("img")) if (!img.complete) img.removeAttribute("src");
+      el.remove();
+    }
     // Insert in order without moving a node that is already in place (moving one would blur it).
     [...next.values()].forEach((el, k) => {
       if (win.children[k] !== el) win.insertBefore(el, win.children[k] ?? null);

@@ -34,7 +34,7 @@ pub struct Index {
 }
 
 /// Vector key: a technique entry or a branch entry.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Key<'a> {
     Technique(&'a str),
     Branch(&'a str),
@@ -85,9 +85,13 @@ impl Index {
     }
 
     pub fn score(&self, a: &Reference, b: &Reference) -> Scored {
-        let (va, vb) = (self.vector(a), self.vector(b));
+        self.score_with(&self.vector(a), b)
+    }
+
+    fn score_with(&self, va: &BTreeMap<Key, f64>, b: &Reference) -> Scored {
+        let vb = self.vector(b);
         let norm = |v: &BTreeMap<Key, f64>| v.values().map(|w| w * w).sum::<f64>().sqrt();
-        let (na, nb) = (norm(&va), norm(&vb));
+        let (na, nb) = (norm(va), norm(&vb));
         let mut out = Scored {
             id: b.id.clone(),
             score: 0.0,
@@ -98,7 +102,7 @@ impl Index {
             return out; // zero vector: score 0, never NaN
         }
         let mut dot = 0.0;
-        for (k, w) in &va {
+        for (k, w) in va {
             if let Some(w2) = vb.get(k) {
                 dot += w * w2;
                 match k {
@@ -116,11 +120,12 @@ impl Index {
         let Some(me) = data.references.iter().find(|r| r.id == id) else {
             return vec![];
         };
+        let mine = self.vector(me);
         let mut out: Vec<Scored> = data
             .references
             .iter()
             .filter(|r| r.id != id)
-            .map(|r| self.score(me, r))
+            .map(|r| self.score_with(&mine, r))
             .filter(|s| s.score >= MIN_SCORE)
             .collect();
         out.sort_by(|x, y| y.score.total_cmp(&x.score));
@@ -130,14 +135,12 @@ impl Index {
     /// Galaxy edges: the union of every reference's top `k` related, one edge per pair.
     /// Each reference keeps its own top `k` with score ≥ MIN_SCORE, ranked by
     /// (score desc, other id asc) so ties at the k boundary are deterministic.
-    /// Candidates come from an inverted index (technique → references), so only pairs that
-    /// share a technique are scored. Pairs that share only a branch are skipped (c5): they
-    /// score low, and scanning them would bring back O(N²).
-    /// Cost: O(Σ df²) over the techniques' document frequencies, so a technique on most
-    /// references is the worst case, close to O(N²) again. Measured (Task 11, release, 2,500
-    /// references): Zipf 491–525 ms; head-heavy, one technique on at least 80%, 1,074–1,201 ms,
-    /// against the 1.5 s budget.
-    /// Each vector and its norm are built once; the cosine is `score`'s maths.
+    /// The dot products are summed over an inverted index (key → references), so only pairs that
+    /// share something cost anything. Pairs that share only a branch are skipped (c5): they
+    /// score low.
+    /// Cost: O(Σ df²) additions over the keys' document frequencies.
+    /// Each vector and its norm are built once, and a pair's products are added in key order, so
+    /// the cosine is `score`'s to the last bit.
     pub fn graph_edges(&self, data: &LibraryData, k: usize) -> Vec<Edge> {
         let refs = &data.references;
         let vecs: Vec<_> = refs
@@ -148,43 +151,49 @@ impl Index {
                 (v, n)
             })
             .collect();
-        let mut postings: HashMap<&str, Vec<usize>> = HashMap::new();
+        // Every key's references, with its weight in each.
+        let mut postings: HashMap<&Key, Vec<(usize, f64)>> = HashMap::new();
         for (i, (v, _)) in vecs.iter().enumerate() {
-            for key in v.keys() {
-                if let Key::Technique(t) = key {
-                    postings.entry(t).or_default().push(i);
-                }
+            for (key, w) in v {
+                postings.entry(key).or_default().push((i, *w));
             }
         }
         let mut out: BTreeMap<(&str, &str), f64> = BTreeMap::new();
+        let mut dots = vec![0.0; refs.len()];
+        // The references that share a technique with this one: a branch comes after every
+        // technique in a vector, and adds only to those.
+        let mut cands: Vec<usize> = vec![];
+        let mut is_cand = vec![false; refs.len()];
         for (i, (va, na)) in vecs.iter().enumerate() {
             let me = refs[i].id.as_str();
-            let cands: BTreeSet<usize> = va
-                .keys()
-                .filter_map(|key| match key {
-                    Key::Technique(t) => postings.get(t),
-                    Key::Branch(_) => None,
-                })
-                .flatten()
-                .copied()
-                .collect();
-            let mut top: Vec<(f64, &str)> = cands
-                .into_iter()
-                .filter(|&j| refs[j].id != me)
-                .filter_map(|j| {
-                    let (vb, nb) = &vecs[j];
-                    if *na == 0.0 || *nb == 0.0 {
-                        return None; // zero vector: score 0, never NaN
+            for (key, w) in va {
+                for &(j, w2) in &postings[key] {
+                    if matches!(key, Key::Technique(_)) && !is_cand[j] {
+                        is_cand[j] = true;
+                        cands.push(j);
                     }
-                    let dot: f64 = va
-                        .iter()
-                        .filter_map(|(key, w)| vb.get(key).map(|w2| w * w2))
-                        .sum();
-                    let s = dot / (na * nb);
-                    (s >= MIN_SCORE).then_some((s, refs[j].id.as_str()))
-                })
-                .collect();
-            top.sort_by(|x, y| y.0.total_cmp(&x.0).then_with(|| x.1.cmp(y.1)));
+                    if is_cand[j] {
+                        dots[j] += w * w2;
+                    }
+                }
+            }
+            let mut top: Vec<(f64, &str)> = vec![];
+            for j in cands.drain(..) {
+                is_cand[j] = false;
+                let dot = std::mem::take(&mut dots[j]);
+                let nb = vecs[j].1;
+                // A zero vector scores 0, never NaN.
+                if refs[j].id != me && *na != 0.0 && nb != 0.0 && dot / (na * nb) >= MIN_SCORE {
+                    top.push((dot / (na * nb), refs[j].id.as_str()));
+                }
+            }
+            let order =
+                |x: &(f64, &str), y: &(f64, &str)| y.0.total_cmp(&x.0).then_with(|| x.1.cmp(y.1));
+            if k > 0 && top.len() > k {
+                top.select_nth_unstable_by(k - 1, order); // only the first k need sorting
+                top.truncate(k);
+            }
+            top.sort_unstable_by(order);
             for (s, other) in top.into_iter().take(k) {
                 out.insert((me.min(other), me.max(other)), s);
             }

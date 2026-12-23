@@ -1,5 +1,5 @@
-// The Galaxy layout's worker (SPEC §10: never on the UI thread). It runs force.ts in batches of 10
-// ticks, posts every batch, and stops when alpha < 0.01 or after 600 ticks. A new `start` or a
+// The Galaxy layout's worker (SPEC §10: never on the UI thread). It runs force.ts in batches of up
+// to 10 ticks or a quarter of a second, posts every batch, and stops when alpha < 0.01 or after 600 ticks. A new `start` or a
 // `stop` abandons the run in progress.
 import { createForce, type FromWorker, type ToWorker } from "./force";
 
@@ -19,7 +19,9 @@ scope.onmessage = (e) => {
   const ids = input.ids;
   const batch = () => {
     if (mine !== run) return; // superseded
-    const done = f.step(10);
+    const t0 = performance.now();
+    let done = false;
+    for (let i = 0; i < 10 && !done && performance.now() - t0 < 250; i++) done = f.step(1);
     const p = f.positions();
     const xy = new Float32Array(ids.length * 2);
     ids.forEach((id, i) => {
