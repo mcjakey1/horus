@@ -16,7 +16,7 @@ export type TaxGraph = { nodes: Map<string, TaxNode>; children: Map<string, stri
 
 /**
  * Counts are distinct references: tagged with the technique, under the branch, or under the
- * operation. A partial tag (operation only) counts toward its operation and makes no node.
+ * operation, and on the scoped board. A partial tag (operation only) counts toward its operation and makes no node.
  * `expanded` lists the tech node ids whose references are included, or "all".
  */
 export function buildTaxGraph(s: Snapshot, expanded: Set<string> | "all" = new Set()): TaxGraph {
@@ -25,8 +25,9 @@ export function buildTaxGraph(s: Snapshot, expanded: Set<string> | "all" = new S
   const branchRefs = new Map(tax.branches.map((b) => [b.id, new Set<string>()]));
   /** techId → refId → the reference's tags with that technique, the first per branch, in library order. */
   const techTags = new Map(tax.techniques.map((t) => [t.id, new Map<string, Tag[]>()]));
-  // Board scope (Plan 4) does not filter here: an out-of-scope reference stays in the graph, and
+  // Board scope (Plan 4) limits the counts only: an out-of-scope reference stays in the graph, and
   // the views draw it as a dot (audit row 10).
+  const counted = (ids: Iterable<string>) => [...ids].filter((id) => s.inScope(id)).length;
   for (const r of s.refs.values()) {
     for (const t of r.tags) {
       opRefs.get(t.operationId)?.add(r.id);
@@ -45,11 +46,11 @@ export function buildTaxGraph(s: Snapshot, expanded: Set<string> | "all" = new S
     children.set(n.id, []);
     for (const p of parents) children.get(p)?.push(n.id);
   };
-  for (const o of tax.operations) add({ id: `op:${o.id}`, kind: "op", opId: o.id, count: opRefs.get(o.id)!.size });
+  for (const o of tax.operations) add({ id: `op:${o.id}`, kind: "op", opId: o.id, count: counted(opRefs.get(o.id)!) });
   // ponytail: a branch whose operation is missing is dropped (Rust validates taxonomy.json)
   for (const b of tax.branches)
     if (opRefs.has(b.operationId))
-      add({ id: `br:${b.id}`, kind: "branch", branchId: b.id, opId: b.operationId, domainId: b.domainId, count: branchRefs.get(b.id)!.size }, [`op:${b.operationId}`]);
+      add({ id: `br:${b.id}`, kind: "branch", branchId: b.id, opId: b.operationId, domainId: b.domainId, count: counted(branchRefs.get(b.id)!) }, [`op:${b.operationId}`]);
   const branchOrder = new Map(tax.branches.map((b, i) => [b.id, i]));
   const parentsOf = new Map<string, string[]>();
   for (const l of tax.branchTechniques)
@@ -58,7 +59,7 @@ export function buildTaxGraph(s: Snapshot, expanded: Set<string> | "all" = new S
     const parents = [...new Set(parentsOf.get(t.id) ?? [])].sort((a, b) => branchOrder.get(a)! - branchOrder.get(b)!);
     const id = `tech:${t.id}`;
     const byRef = techTags.get(t.id)!;
-    add({ id, kind: "tech", techId: t.id, parents, count: byRef.size }, parents.map((b) => `br:${b}`));
+    add({ id, kind: "tech", techId: t.id, parents, count: counted(byRef.keys()) }, parents.map((b) => `br:${b}`));
     if (expanded !== "all" && !expanded.has(id)) continue;
     for (const [refId, tags] of byRef) {
       const vias = tags.map((tag): Via => ({ techId: t.id, branchId: tag.branchId ?? "", region: tag.region, state: tag.region ? "region" : "full" }));

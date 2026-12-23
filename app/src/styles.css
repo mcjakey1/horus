@@ -797,6 +797,8 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .pk-chips { border-top: 0; padding-top: 0; }
 .pk-chip .num { position: static; width: 20px; height: 20px; margin-right: 4px; font-size: 11px; background: var(--ink-2); color: var(--panel); box-shadow: none; }
 .pk-chip.is-hot { border-color: var(--hot, var(--ink)); box-shadow: inset 0 0 0 1px var(--hot, var(--ink)); }
+.insp-scope { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.tree-bar { gap: 16px; }
 .pk-where { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
 .pk-where legend { padding: 0; margin-bottom: 6px; color: var(--ink-2); }
 .pk-form .pk-where label { grid-template-columns: auto 1fr; gap: 8px; align-items: start; color: var(--ink); }

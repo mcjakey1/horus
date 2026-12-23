@@ -119,6 +119,46 @@ describe("Tree view", () => {
     expect(fake.lastSel()).toBe("tech:chiaroscuro");
   });
 
+  it("d11: under a board, counts and tiles are the board's, and the board is named", () => {
+    src.set({ ...snap(seed, refs), version: 1, inScope: (id) => id !== "b", scopeName: "Harbour <b>" });
+    const insp = host.querySelector<HTMLElement>(".insp")!;
+    const count = (id: string) => insp.querySelector(`[data-sel="${id}"] .count`)!.textContent;
+    expect(insp.querySelector(".insp-scope")!.textContent).toBe("Only the board “Harbour <b>”");
+    expect(count("op:differentiate")).toBe("1"); // a; b is on no such board
+    fake.emit("select", "op:differentiate");
+    expect(insp.querySelector(".insp-count")!.textContent).toBe("1 reference");
+    fake.emit("select", "tech:chiaroscuro");
+    expect([...insp.querySelectorAll<HTMLElement>(".thumb")].map((t) => t.dataset.open)).toEqual(["a"]);
+    src.set({ ...snap(seed, refs), version: 2 });
+    expect(insp.querySelector(".insp-scope")).toBeNull();
+    expect(insp.querySelectorAll(".thumb")).toHaveLength(2);
+  });
+
+  it("d12: a branch chosen in the side panel is zoomed to with its pictures; Whole tree goes back", () => {
+    vi.mocked(fake.scene.fitAll).mockClear();
+    const drawn = () => fake.last().filter((n) => n.kind !== "label").map((n) => n.id);
+    fake.emit("select", "br:differentiate.feature");
+    expect(drawn()).toContain("op:group"); // the canvas only selects
+    expect(fake.scene.fitAll).not.toHaveBeenCalled();
+    fake.emit("select", "op:differentiate");
+    host.querySelector<HTMLElement>('.insp [data-sel="br:differentiate.feature"]')!.click();
+    expect(refIds(fake.last())).toEqual(["ref:chiaroscuro:a", "ref:chiaroscuro:b", "ref:silhouette:a"]);
+    expect(drawn().filter((id) => /^(op|br):/.test(id))).toEqual(["op:differentiate", "br:differentiate.feature"]);
+    expect(fake.scene.fitAll).toHaveBeenCalledTimes(1);
+    fake.emit("select", "ref:chiaroscuro:a"); // a picture under it: still the branch's view
+    expect(refIds(fake.last())).toContain("ref:silhouette:a");
+    expect(fake.scene.fitAll).toHaveBeenCalledTimes(1); // the camera stays put
+    vi.mocked(fake.scene.fitAll).mockClear();
+    host.querySelector<HTMLButtonElement>(".tree-whole")!.click();
+    expect(fake.scene.fitAll).toHaveBeenCalledWith(80);
+    expect(refIds(fake.last())).toEqual(["ref:chiaroscuro:a", "ref:chiaroscuro:b"]); // back to the one technique
+    expect(drawn()).toContain("op:group");
+  });
+
+  it("t12: operations carry their plain label on the canvas", () => {
+    expect(fake.last().find((n) => n.id === "op:differentiate")).toMatchObject({ label: "Stand out" });
+  });
+
   it("region and whole-image references carry the state outline (ruling a1)", () => {
     fake.emit("select", "tech:chiaroscuro");
     const ns = fake.last();
@@ -261,7 +301,7 @@ describe("Tree view", () => {
     expect(fake.lastSel()).toBeNull();
     key("Enter");
     expect(fake.lastSel()).toBe("op:differentiate");
-    expect(crumb("op")).toBe("Differentiate");
+    expect(crumb("op")).toBe("Stand out");
     key("Enter"); // now selected: Enter is the scene's again
     expect(fake.lastSel()).toBe("op:differentiate");
     expect(openReference).not.toHaveBeenCalled();
@@ -306,7 +346,7 @@ describe("Tree view", () => {
   it("inspector selections drive the canvas", () => {
     host.querySelector<HTMLElement>('.insp [data-sel="op:group"]')!.click();
     expect(fake.lastSel()).toBe("op:group");
-    expect(crumb("op")).toBe("Group");
+    expect(crumb("op")).toBe("Hold together");
   });
 
   it("fallback_has_inspector", async () => {
@@ -319,7 +359,7 @@ describe("Tree view", () => {
     const ops = [...host.querySelectorAll<HTMLElement>('.insp [data-sel^="op:"]')];
     expect(ops.map((b) => b.tagName)).toEqual(["BUTTON", "BUTTON", "BUTTON", "BUTTON"]);
     ops[0].click();
-    expect(crumb("op")).toBe("Differentiate");
+    expect(crumb("op")).toBe("Stand out");
     host.querySelector<HTMLElement>('.insp [data-sel="br:differentiate.feature"]')!.click();
     host.querySelector<HTMLElement>('.insp [data-sel="tech:chiaroscuro"]')!.click();
     host.querySelector<HTMLElement>('.insp .thumb[data-open="a"]')!.click();

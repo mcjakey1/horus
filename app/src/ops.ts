@@ -26,8 +26,8 @@ export function opInk(tax: Taxonomy, opId: string): Ink {
   return Object.prototype.hasOwnProperty.call(SEED_INK, op.id) ? ink(SEED_INK[op.id]) : NEUTRAL;
 }
 
-/** Unknown ids show the id itself. */
+/** Unknown ids show the id itself; an operation with no plain label shows its name. */
 export function opLabel(tax: Taxonomy, opId: string): { plain: string; name: string } {
   const op = tax.operations.find((o) => o.id === opId);
-  return op ? { plain: op.plainLabel, name: op.name } : { plain: opId, name: opId };
+  return op ? { plain: op.plainLabel || op.name, name: op.name } : { plain: opId, name: opId };
 }

@@ -50,7 +50,7 @@ describe("buildTaxGraph", () => {
     expect(buildTaxGraph(s, new Set(["tech:chiaroscuro"])).children.get("tech:chiaroscuro")).toHaveLength(2);
     const scoped = buildTaxGraph({ ...s, inScope: (id) => id !== "a" }, "all");
     expect(scoped.children.get("tech:chiaroscuro")).toEqual(["ref:chiaroscuro:a", "ref:chiaroscuro:b"]);
-    expect((scoped.nodes.get("tech:chiaroscuro") as { count: number }).count).toBe(2);
+    expect((scoped.nodes.get("tech:chiaroscuro") as { count: number }).count).toBe(1); // d11: counts are of the board
   });
 
   it("ignores a tag whose technique is not in the taxonomy", () => {

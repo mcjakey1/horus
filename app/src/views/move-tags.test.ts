@@ -30,7 +30,7 @@ describe("move-tags dialog", () => {
     const targets = radios().filter((r) => r.value !== "partial").map((r) => r.value);
     expect(targets).toEqual(allPairs(seed).filter((v) => !v.startsWith("rim-light|")));
     const sil = radios().find((r) => r.value === "silhouette|differentiate.feature")!;
-    expect(labelOf(sil)).toBe("Silhouette — Differentiate · Feature");
+    expect(labelOf(sil)).toBe("Silhouette — Stand out · Feature");
     expect(ok().textContent).toBe("Move and delete");
     sil.click();
     ok().click();
@@ -40,7 +40,7 @@ describe("move-tags dialog", () => {
 
   it("move_targets_exclude_self (unlink: only the pair)", async () => {
     const p = openMoveTags(host, { s, techId: "chiaroscuro", branchId: "differentiate.feature" });
-    expect(dlg().querySelector(".tx-title")!.textContent).toBe("1 reference uses Chiaroscuro under Differentiate · Feature");
+    expect(dlg().querySelector(".tx-title")!.textContent).toBe("1 reference uses Chiaroscuro under Stand out · Feature");
     const targets = radios().filter((r) => r.value !== "partial").map((r) => r.value);
     expect(targets).toContain("chiaroscuro|sequence.feature");
     expect(targets).not.toContain("chiaroscuro|differentiate.feature");
