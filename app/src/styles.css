@@ -351,7 +351,7 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 /* Task 9: the Inbox, intake notices and the Library menu */
 .top { position: relative; }
 .lib { position: relative; }
-.lib-btn { height: 32px; padding: 0 10px; color: var(--ink-2); font-weight: 500; }
+.lib-btn { height: 32px; white-space: nowrap; padding: 0 10px; color: var(--ink-2); font-weight: 500; }
 .lib-btn[aria-expanded="true"] { color: var(--ink); }
 .lib-menu { position: absolute; top: 36px; right: 0; z-index: 25; min-width: 240px; padding: 6px 0; background: var(--panel); border: 1px solid var(--line-2); box-shadow: 0 12px 28px rgb(0 0 0 / .14); }
 .lib-menu [role="menu"] { display: grid; }

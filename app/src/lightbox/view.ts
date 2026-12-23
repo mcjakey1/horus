@@ -162,6 +162,7 @@ export function openLightbox(
     setView(zoomAt(cur(), factor, pt ?? { x: r.width / 2, y: r.height / 2 }, Math.min(fitScale(), 1 / dpr), MAX_ZOOM / dpr));
   }
   function step(to: "prev" | "next") {
+    if (!pendingEl.hidden) return say("Tag the region you drew first, or press Escape to let it go."); // the next picture would drop it
     const had = !!document.activeElement?.closest(`.lb-${to}`);
     deps.steps?.[to]?.(); // this lightbox is closed now
     if (had) document.querySelector<HTMLElement>(`.lightbox .lb-${to}:not([disabled])`)?.focus();

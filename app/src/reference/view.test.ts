@@ -415,6 +415,7 @@ describe("Reference view", () => {
     store.reset({ ...library, integrity }, taxonomy);
     await settle();
     $<HTMLButtonElement>("[data-recover]").click();
+    expect($("[data-recover]").textContent).toMatch(/^Adding them/);
     await settle();
     expect(api.recoverOrphans).toHaveBeenCalledTimes(1);
     expect(store.refs.has("r1")).toBe(true);

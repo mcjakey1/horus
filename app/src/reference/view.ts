@@ -583,6 +583,7 @@ export function mountReference(
     const recover = target.closest<HTMLButtonElement>("[data-recover]");
     if (recover) {
       recover.disabled = true;
+      recover.textContent = "Adding them… This can take a minute."; // the notice is a live region
       api.recoverOrphans().then(
         (c) => {
           store.apply(c);

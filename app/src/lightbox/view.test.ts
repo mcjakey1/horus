@@ -611,6 +611,12 @@ describe("openLightbox", () => {
     expect([name(), $(".lb-draft").hidden]).toEqual(["Lightbox: Plate u", true]);
     press("ArrowLeft");
     expect(name()).toBe("Lightbox: Plate s");
+    stubStage();
+    api.demoExamples = vi.fn(async () => ({}));
+    press("Enter");
+    press("Enter"); // drawn, and waiting for its tag
+    press("ArrowRight");
+    expect([name(), $(".lightbox").textContent]).toEqual(["Lightbox: Plate s", expect.stringContaining("Tag the region you drew first")]);
     expect($(".lb-keys").textContent).toContain("← and → show the previous and next picture");
   });
 
