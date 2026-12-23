@@ -1,4 +1,5 @@
 use crate::decode::{self, Decoded};
+use crate::duplicates;
 use crate::edit::Field;
 use crate::library::{image_path_in, images_dir, thumb_path_in};
 use crate::model::Reference;
@@ -78,6 +79,11 @@ pub struct Intake {
 }
 
 const THUMB_SIZES: [u32; 2] = [256, 1024];
+/// How many files are made ready together, on how many threads: a decode can take several
+/// hundred MB, so few of them, and a big file waits for its own turn.
+const AHEAD: usize = 16;
+const THREADS: usize = 4;
+const AHEAD_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Imports files and folders (recursively) into `root`. Never touches `LibraryData`: the
 /// caller appends `references` under its lock afterwards, so intake never blocks the UI.
@@ -163,6 +169,7 @@ pub fn import_files(
     };
     let (files, jpegs) = pair_raw(files);
     let total = files.len();
+    let mut ready = HashMap::new();
     for (done, file) in files.iter().enumerate() {
         if !progress(done, total) {
             out.report.cancelled = true;
@@ -177,6 +184,13 @@ pub fn import_files(
             out.report.skipped.push((file.clone(), why));
             continue;
         }
+        if done % AHEAD == 0 && total > 2 {
+            let next = &files[done..total.min(done + AHEAD)];
+            let next: Vec<&PathBuf> = next.iter().filter(|f| !jpegs.contains_key(*f)).collect();
+            let known =
+                |hash: &str| known_hashes.contains_key(hash) || batch.ids.contains_key(hash);
+            ready = make_ready(root, &next, &known);
+        }
         let folder = folder_of(file, picked);
         guarded_import_one(
             root,
@@ -184,12 +198,54 @@ pub fn import_files(
             &mut batch,
             file,
             folder,
+            ready.remove(file),
             intake,
             &mut out,
         );
     }
     progress(total, total);
     out
+}
+
+/// A file copied into the library's folder, and all of a new picture but its place there.
+struct Ready {
+    tmp: NamedTempFile,
+    hash: String,
+    made: Option<Made>,
+}
+
+/// Does the slow part of the next files' imports side by side. The import itself still takes
+/// them one by one, in order. What fails here is left out and fails there, with its reason.
+fn make_ready(
+    root: &Path,
+    files: &[&PathBuf],
+    known: &dyn Fn(&str) -> bool,
+) -> HashMap<PathBuf, Ready> {
+    let copies = duplicates::each(files, THREADS, |src| {
+        let len = fs::metadata(src).ok()?.len();
+        if len == 0 || len > AHEAD_BYTES || sniff(src).is_err() {
+            return None;
+        }
+        copy_and_hash(src, &images_dir(root)).ok()
+    });
+    let mut seen = HashSet::new();
+    let copies: Vec<_> = files
+        .iter()
+        .zip(copies)
+        .filter_map(|(src, copy)| {
+            let (tmp, hash) = copy?;
+            // Only the first of two equal files, and nothing the library has.
+            let new = !known(&hash) && seen.insert(hash.clone());
+            Some((*src, tmp, hash, new))
+        })
+        .collect();
+    let made = duplicates::each(&copies, THREADS, |(src, tmp, hash, new)| {
+        new.then(|| make(root, src, tmp, hash).ok()).flatten()
+    });
+    let ready = copies.into_iter().zip(made);
+    ready
+        .map(|((src, tmp, hash, _), made)| (src.clone(), Ready { tmp, hash, made }))
+        .collect()
 }
 
 /// What this import has added so far, and every picture's pixels.
@@ -274,17 +330,19 @@ fn folder_of(file: &Path, picked: &[PathBuf]) -> Option<String> {
 
 /// A decoder panic on one file (a malformed image can trip one) skips that file and the
 /// batch goes on. Unwinding drops the temp copy and `Thumbs` removes partial thumbnails.
+#[allow(clippy::too_many_arguments)]
 fn guarded_import_one(
     root: &Path,
     known: &HashMap<String, String>,
     batch: &mut Batch,
     src: &Path,
     folder: Option<String>,
+    ready: Option<Ready>,
     intake: &mut Intake,
     out: &mut ImportOutcome,
 ) {
     let warned = out.report.warnings.len();
-    let run = || import_one(root, known, batch, src, folder, intake, out);
+    let run = || import_one(root, known, batch, src, folder, ready, intake, out);
     // AssertUnwindSafe: on a panic nothing for this file has been pushed yet except
     // warnings (trimmed below); `batch` only changes after a successful store.
     if panic::catch_unwind(AssertUnwindSafe(run)).is_err() {
@@ -294,33 +352,37 @@ fn guarded_import_one(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn import_one(
     root: &Path,
     known: &HashMap<String, String>,
     batch: &mut Batch,
     src: &Path,
     folder: Option<String>,
+    ready: Option<Ready>,
     intake: &mut Intake,
     out: &mut ImportOutcome,
 ) {
     let report = &mut out.report;
     let skip = |report: &mut ImportReport, why| report.skipped.push((src.to_path_buf(), why));
-    // Size check comes before any read, so a huge file costs nothing.
-    let len = match fs::metadata(src) {
-        Ok(m) => m.len(),
-        Err(e) => return skip(report, Skip::Unreadable(e.to_string())),
+    let copy = || {
+        // Size check comes before any read, so a huge file costs nothing.
+        let len = fs::metadata(src).map_err(|e| Skip::Unreadable(e.to_string()))?;
+        let len = len.len();
+        if len > MAX_BYTES {
+            return Err(Skip::TooLarge(len));
+        }
+        if len == 0 {
+            return Err(Skip::Unreadable("empty file".into()));
+        }
+        // Sniff before the copy, so a video or a HEIC costs one read, not a copy into the
+        // library.
+        sniff(src)?;
+        let (tmp, hash) = copy_and_hash(src, &images_dir(root))?;
+        let made = None;
+        Ok(Ready { tmp, hash, made })
     };
-    if len > MAX_BYTES {
-        return skip(report, Skip::TooLarge(len));
-    }
-    if len == 0 {
-        return skip(report, Skip::Unreadable("empty file".into()));
-    }
-    // Sniff before the copy, so a video or a HEIC costs one read, not a copy into the library.
-    if let Err(why) = sniff(src) {
-        return skip(report, why);
-    }
-    let (tmp, hash) = match copy_and_hash(src, &images_dir(root)) {
+    let Ready { tmp, hash, made } = match ready.map_or_else(copy, Ok) {
         Ok(v) => v,
         Err(why) => return skip(report, why),
     };
@@ -336,7 +398,7 @@ fn import_one(
         return;
     }
     let from = Origin { src, folder };
-    match store(root, from, tmp, &hash, intake, &mut report.warnings) {
+    match store(root, from, tmp, &hash, made, intake, &mut report.warnings) {
         Ok((r, pixels)) => {
             let same = batch.pixels.entry(pixels).or_default();
             let mut ids = same
@@ -426,29 +488,56 @@ pub(crate) fn capped(field: Field, v: Option<String>) -> Option<String> {
     v.map(|v| v.chars().take(max).collect())
 }
 
-/// Decodes the temp copy, writes both thumbnails, then fsyncs and renames the copy to
-/// `images/<hash>.<ext>`. Any failure or panic removes the thumbnails (`Thumbs`); the temp
-/// file deletes itself. Also returns the hash of the pixels.
+/// A picture that only has to be put in place. Dropped before that, it takes its thumbnails
+/// along (`Thumbs`).
+struct Made {
+    /// Without its pixels.
+    decoded: Decoded,
+    pixels: String,
+    thumbs: Thumbs,
+}
+
+/// Decodes the temp copy, writes both thumbnails and fsyncs the copy.
+fn make(root: &Path, src: &Path, tmp: &NamedTempFile, hash: &str) -> Result<Made, Skip> {
+    let unreadable = |e: io::Error| Skip::Unreadable(e.to_string());
+    let mut f: &fs::File = tmp.as_file();
+    let mut bytes = vec![];
+    f.seek(SeekFrom::Start(0)).map_err(unreadable)?;
+    f.read_to_end(&mut bytes).map_err(unreadable)?;
+    let mut decoded = decode::decode(bytes, &ext_of(src))?;
+    let pixels = previews::pixel_hash(&decoded);
+    let rgb = on_card(&std::mem::take(&mut decoded.rgba));
+    let thumbs = Thumbs::new(root, hash);
+    write_thumbs(root, hash, &rgb)
+        .and_then(|()| tmp.as_file().sync_all())
+        .map_err(|e| Skip::WriteFailed(e.to_string()))?;
+    Ok(Made {
+        decoded,
+        pixels,
+        thumbs,
+    })
+}
+
+/// Makes the picture, unless that is done, and renames the temp copy to `images/<hash>.<ext>`.
+/// Any failure or panic removes the thumbnails (`Thumbs`); the temp file deletes itself. Also
+/// returns the hash of the pixels.
 fn store(
     root: &Path,
     from: Origin,
     tmp: NamedTempFile,
     hash: &str,
+    made: Option<Made>,
     intake: &mut Intake,
     warnings: &mut Vec<(PathBuf, String)>,
 ) -> Result<(Reference, String), Skip> {
-    let unreadable = |e: io::Error| Skip::Unreadable(e.to_string());
     let src = from.src;
-    let mut f: &fs::File = tmp.as_file();
-    let mut bytes = vec![];
-    f.seek(SeekFrom::Start(0)).map_err(unreadable)?;
-    f.read_to_end(&mut bytes).map_err(unreadable)?;
-    let decoded = decode::decode(bytes, &ext_of(src))?;
-    let pixels = previews::pixel_hash(&decoded);
+    let Made {
+        decoded,
+        pixels,
+        mut thumbs,
+    } = made.map_or_else(|| make(root, src, &tmp, hash), Ok)?;
     let warned = decoded.warnings.into_iter();
     warnings.extend(warned.map(|why| (src.to_path_buf(), why)));
-    let rgb = on_card(&decoded.rgba);
-    drop(decoded.rgba);
 
     let stem = || src.file_stem().map(|s| s.to_string_lossy().into_owned());
     let reference = Reference {
@@ -468,11 +557,9 @@ fn store(
         folder: from.folder.or_else(|| intake.folder.clone()),
         animated: decoded.animated,
     };
-    let mut thumbs = Thumbs::new(root, hash);
-    let written = write_thumbs(root, hash, &rgb)
-        .and_then(|()| tmp.as_file().sync_all())
-        .and_then(|()| {
-            let dest = image_path_in(root, &reference.file).map_err(io::Error::other)?;
+    let written = image_path_in(root, &reference.file)
+        .map_err(io::Error::other)
+        .and_then(|dest| {
             if let Some(p) = &mut intake.pending {
                 p.add(&reference); // before the image is in place: a crash knows its name
             }
@@ -515,7 +602,7 @@ pub fn store_pixels(
         src: Path::new("crop.png"),
         folder: None,
     };
-    let (r, _) = store(root, from, tmp, &hash, intake, &mut vec![])?;
+    let (r, _) = store(root, from, tmp, &hash, None, intake, &mut vec![])?;
     Ok((hash, Some(r)))
 }
 
@@ -559,32 +646,32 @@ pub fn write_thumbs(root: &Path, hash: &str, rgb: &RgbImage) -> io::Result<()> {
 /// Removes a hash's thumbnails and their `.tmp` files when dropped, unless `keep` is set:
 /// a failed write or a panic never leaves a partial thumbnail set behind. A size that was there
 /// before stays: old or new, it is a whole picture, and the rebuild comes back to it.
-struct Thumbs<'a> {
-    root: &'a Path,
-    hash: &'a str,
+struct Thumbs {
+    root: PathBuf,
+    hash: String,
     before: [bool; 2],
     keep: bool,
 }
 
-impl<'a> Thumbs<'a> {
-    fn new(root: &'a Path, hash: &'a str) -> Self {
+impl Thumbs {
+    fn new(root: &Path, hash: &str) -> Self {
         let there = |size| thumb_path_in(root, hash, size).is_ok_and(|p| p.is_file());
         Thumbs {
-            root,
-            hash,
+            root: root.to_path_buf(),
+            hash: hash.to_string(),
             before: THUMB_SIZES.map(there),
             keep: false,
         }
     }
 }
 
-impl Drop for Thumbs<'_> {
+impl Drop for Thumbs {
     fn drop(&mut self) {
         if self.keep {
             return;
         }
         for (size, before) in THUMB_SIZES.into_iter().zip(self.before) {
-            if let Ok(thumb) = thumb_path_in(self.root, self.hash, size) {
+            if let Ok(thumb) = thumb_path_in(&self.root, &self.hash, size) {
                 let _ = fs::remove_file(thumb.with_extension("jpg.tmp"));
                 if !before {
                     let _ = fs::remove_file(thumb);
@@ -1323,6 +1410,59 @@ mod tests {
         }
         for ext in ["exe", "html", "js", "svgz", "heic", "json", "tmp"] {
             assert!(!ok(ext), "{ext}");
+        }
+    }
+
+    #[test]
+    fn many_files_side_by_side_import_as_they_do_one_by_one() {
+        let (dir, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut files = vec![];
+        for i in 0..40u32 {
+            let p = from.path().join(format!("{i:02}.png"));
+            match i {
+                5 | 20 => fs::write(&p, b"\x89PNG\r\n\x1a\n and then nothing").unwrap(),
+                // The same file twice in one round, and once more in a later one.
+                7 | 35 => drop(fs::copy(from.path().join("06.png"), &p).unwrap()),
+                _ => RgbImage::from_pixel(40 + i, 30, Rgb([i as u8, 9, 9]))
+                    .save(&p)
+                    .unwrap(),
+            }
+            files.push(p);
+        }
+        let side = import(dir.path(), &files);
+        let one = tempfile::tempdir().unwrap();
+        let (mut known, mut titles, mut dups, mut bad) = (HashMap::new(), vec![], vec![], vec![]);
+        for f in &files {
+            let o = import_paths(one.path(), &known, std::slice::from_ref(f));
+            titles.extend(o.references.iter().map(|r| r.title.clone()));
+            known.extend(o.references.into_iter().map(|r| (r.hash, r.id)));
+            dups.extend(o.report.duplicates);
+            bad.extend(o.report.skipped);
+        }
+        let got: Vec<_> = side.references.iter().map(|r| r.title.clone()).collect();
+        assert_eq!((got.len(), got), (36, titles));
+        assert_eq!(
+            (side.report.duplicates.len(), side.report.duplicates),
+            (2, dups)
+        );
+        assert_eq!((side.report.skipped.len(), side.report.skipped), (2, bad));
+        // Cancelled at the third: nothing is left of the ones made ready after it.
+        let dir = tempfile::tempdir().unwrap();
+        let mut intake = Intake::default();
+        let o = import_paths_with(
+            dir.path(),
+            &HashMap::new(),
+            &files,
+            &mut intake,
+            &mut |n, _| n < 2,
+        );
+        assert!(o.report.cancelled);
+        for sub in ["images", "thumbs/256", "thumbs/1024"] {
+            assert_eq!(
+                fs::read_dir(dir.path().join(sub)).unwrap().count(),
+                2,
+                "{sub}"
+            );
         }
     }
 }

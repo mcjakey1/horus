@@ -97,7 +97,7 @@ fn compare(a: &Print, b: &Print) -> Option<(u32, Certainty)> {
 
 /// `f` of every item on `threads` threads, in order. `None` also where `f` panicked: a decoder
 /// can, on a damaged file, and the scan goes on without that picture.
-fn each<T: Sync, U: Send>(
+pub(crate) fn each<T: Sync, U: Send>(
     items: &[T],
     threads: usize,
     f: impl Fn(&T) -> Option<U> + Sync,
