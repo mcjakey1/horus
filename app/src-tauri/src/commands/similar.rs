@@ -9,7 +9,7 @@
 //! While an indexer runs it is the only writer of `embeddings.bin` (fixed `.tmp` name).
 
 use super::*;
-use crate::import::{Skip, decode_srgb, on_white};
+use crate::import::{Skip, decode_srgb, on_card};
 use crate::settings::FindSimilar;
 use crate::similar::SIM_K;
 use crate::similar::copy;
@@ -20,8 +20,8 @@ use crate::similar::indexer::{IdxEvent, IndexJob};
 use crate::similar::model::{self as smodel, ModelSpec, SIGLIP_B16_Q8};
 use crate::similar::store::{EmbStore, embeddings_path};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Weak};
 
 /// ONNX Runtime threads per session: "low priority" (Global Constraints).
 const INTRA_THREADS: usize = 2;
@@ -613,6 +613,92 @@ pub(crate) fn start_hook<R: Runtime>(app: &AppHandle<R>) -> bool {
     true
 }
 
+/// Find similar has readings of this library on disk.
+pub(crate) fn has_file(root: &Path) -> bool {
+    embeddings_path(root).is_file()
+}
+
+/// Pictures whose thumbnails look different now, while Find similar's file may still have what
+/// was read from the old ones.
+#[derive(Default)]
+pub(crate) struct Unread {
+    pub hashes: Vec<String>,
+    /// The readings in memory that the first `dropped` hashes were taken from. Another one
+    /// (Find similar was switched off and on) came from the file and has them all.
+    store: Weak<Mutex<EmbStore>>,
+    dropped: usize,
+}
+
+/// Takes `old` out of the readings in memory, and with `write` out of the file too, also when
+/// Find similar is off; `old` is then empty. `false` when the file could not be written. The
+/// indexer is stopped first: it is the file's only writer while it runs. No lock is held by the
+/// caller, which then runs `retry` and the start hook.
+pub(crate) fn forget<R: Runtime>(
+    app: &AppHandle<R>,
+    root: &Path,
+    old: &mut Unread,
+    write: bool,
+) -> bool {
+    let Some(env) = app.try_state::<SimilarEnv>() else {
+        *old = Unread::default();
+        return true;
+    };
+    let st = app.state::<AppState>();
+    let _one = lock(&st.similar_start);
+    let (indexer, store) = {
+        let mut s = lock(&st.similar);
+        let ours = s.root.as_deref() == Some(root);
+        let store = s.store.clone().filter(|_| ours);
+        if !ours || s.indexer.is_none() {
+            (None, store)
+        } else {
+            // As in `shut_down`: no generation bump, so it still saves its last batches.
+            s.indexer_run += 1;
+            if matches!(s.phase, Phase::Indexing | Phase::Paused) {
+                s.phase = Phase::Ready;
+            }
+            (s.indexer.take(), store)
+        }
+    };
+    if let Some(i) = indexer {
+        i.stop();
+    }
+    if store.is_none() && !write {
+        return true;
+    }
+    // `load` calls a file it can't open empty, and writing that back would lose every reading.
+    if store.is_none()
+        && has_file(root)
+        && let Err(e) = std::fs::File::open(embeddings_path(root))
+    {
+        eprintln!("Find similar: couldn't open embeddings.bin: {e}");
+        return false;
+    }
+    let store = store.unwrap_or_else(|| Arc::new(Mutex::new(EmbStore::load(root, env.spec))));
+    let this = Arc::downgrade(&store);
+    // Not twice from the same one: it may have the new readings by now.
+    let from = if this.ptr_eq(&old.store) {
+        old.dropped
+    } else {
+        0
+    };
+    let bytes = {
+        let mut g = lock(&store);
+        g.forget(&old.hashes[from..]);
+        (write && has_file(root)).then(|| g.encode())
+    };
+    (old.store, old.dropped) = (this, old.hashes.len());
+    let written = bytes.map(|b| crate::library::write_atomic(&embeddings_path(root), &b));
+    if let Some(Err(e)) = written {
+        eprintln!("Find similar: couldn't save embeddings.bin: {e}");
+        return false;
+    }
+    if write {
+        *old = Unread::default();
+    }
+    true
+}
+
 /// Plan 6 Task 2: these hashes' thumbnails were just rebuilt, so the next pass indexes them.
 /// Takes `similar` only; the caller then runs the start hook with no lock held.
 pub(crate) fn retry<R: Runtime>(app: &AppHandle<R>, hashes: &[String]) {
@@ -772,7 +858,7 @@ fn file_vector(enc: &Arc<dyn Embedder>, path: &Path) -> Result<Vec<f32>, String>
         Skip::TooLarge(_) => "TooLarge".to_string(),
         _ => "Unreadable".to_string(),
     })?;
-    enc.image(&on_white(&d.rgba)).map_err(|e| {
+    enc.image(&on_card(&d.rgba)).map_err(|e| {
         eprintln!("Find similar: couldn't embed the dropped image: {e}");
         copy::UNKNOWN.to_string()
     })
@@ -909,7 +995,7 @@ pub fn similar_by_text<R: Runtime>(app: AppHandle<R>, q: String) -> Result<Vec<S
     Ok(hits(&app, &scored, None))
 }
 
-/// `decode_srgb`, then `on_white`, then embed, in memory. "TooLarge" or "Unreadable" (R8).
+/// `decode_srgb`, then `on_card`, then embed, in memory. "TooLarge" or "Unreadable" (R8).
 #[tauri::command(async)]
 pub fn similar_by_file<R: Runtime>(app: AppHandle<R>, path: String) -> Result<Vec<SimHit>, String> {
     let (encoder, store, spec) = ready(&app)?;
@@ -1363,9 +1449,18 @@ mod tests {
         // N2: every status a successful remove publishes reports no disk use.
         let r = rig();
         r.import(&["small.jpg"]);
+        let log = statuses(&r);
         enable_ready(&r);
         r.wait("indexed", |s| s.indexed == 1);
-        let log = statuses(&r);
+        // Two more say so when the indexer has finished, one from `reap` and one from its start
+        // hook: neither is the remove's doing.
+        let ready = |s: &&serde_json::Value| s["phase"] == "ready" && s["indexed"] == 1;
+        let limit = Instant::now() + Duration::from_secs(20);
+        while lock(&log).iter().filter(ready).count() < 2 {
+            assert!(Instant::now() < limit, "{:?}", lock(&log));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        lock(&log).clear();
         similar_remove_model(r.h()).unwrap();
         let seen = lock(&log).clone();
         assert!(!seen.is_empty());
@@ -1489,6 +1584,7 @@ mod tests {
                 .map(|x| ReferenceView::new(&root, x.clone()).unwrap())
                 .collect(),
             removed: vec![],
+            trash: None,
             taxonomy: None,
             created: None,
             made_partial: 0,
@@ -1727,5 +1823,77 @@ mod tests {
         assert_eq!(r.status().total, 2);
         assert!(!r.similar().failed.contains(&x));
         assert!(r.similar().retry.is_empty());
+    }
+
+    #[test]
+    fn a_thumbnail_that_changed_is_read_again() {
+        let r = rig();
+        r.import(&["small.jpg", "p3_red.png"]);
+        enable_ready(&r);
+        r.wait("indexed", |s| s.phase == Phase::Ready && s.indexed == 2);
+        let calls = || r.calls.load(Ordering::SeqCst);
+        let (first, hash) = (calls(), refs(&r)[0].hash.clone());
+        // An older library whose rebuild was stopped inside its first batch: one thumbnail is
+        // new already, and Find similar still has the reading of its old one.
+        let root = r.root();
+        fs::remove_file(root.join("thumbs/version")).unwrap();
+        fs::remove_file(root.join("thumbs/pixels-2")).unwrap();
+        fs::write(thumb_path_in(&root, &hash, 1024).unwrap(), b"old").unwrap();
+        open_library(r.h(), r.e.lib.clone()).unwrap();
+        let limit = Instant::now() + Duration::from_secs(20);
+        while calls() == first {
+            assert!(Instant::now() < limit, "never read again");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        wait_embedded(&r, &hash);
+        r.wait("both", |s| s.phase == Phase::Ready && s.indexed == 2);
+        assert_eq!(
+            calls(),
+            first + 2,
+            "the first batch may be a stopped one: all of it"
+        );
+        // With Find similar off, the old reading goes from the file as well.
+        similar_disable(r.h()).unwrap();
+        let mut old = Unread::default();
+        old.hashes.push(hash.clone());
+        let file = fs::read(embeddings_path(&root)).unwrap();
+        assert!(forget(&r.h(), &root, &mut old, false));
+        assert_eq!(fs::read(embeddings_path(&root)).unwrap(), file, "not yet");
+        assert!(forget(&r.h(), &root, &mut old, true) && old.hashes.is_empty());
+        let left = EmbStore::load(&root, test_spec());
+        assert!(!left.has(&hash) && left.len() == 1);
+    }
+
+    #[test]
+    fn an_old_reading_goes_from_the_file_whatever_happens_before_that() {
+        let r = rig();
+        r.import(&["small.jpg", "p3_red.png"]);
+        enable_ready(&r);
+        r.wait("indexed", |s| s.phase == Phase::Ready && s.indexed == 2);
+        let (root, hash) = (r.root(), refs(&r)[0].hash.clone());
+        let mut old = Unread::default();
+        old.hashes.push(hash.clone());
+        assert!(forget(&r.h(), &root, &mut old, false), "from memory");
+        similar_disable(r.h()).unwrap(); // the memory it was dropped from is gone
+        let blocked = root.join("embeddings.bin.tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert!(!forget(&r.h(), &root, &mut old, true));
+        fs::remove_dir(&blocked).unwrap();
+        #[cfg(windows)]
+        {
+            // Another program holds the file: it stays as it is, and the reading is dropped later.
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = root.join("embeddings.bin");
+            let before = fs::read(&file).unwrap();
+            let mut deny = fs::OpenOptions::new();
+            // Shares only deletion, so a replacement would go through.
+            let held = deny.read(true).share_mode(4).open(&file).unwrap();
+            assert!(!forget(&r.h(), &root, &mut old, true));
+            drop(held);
+            assert_eq!(fs::read(&file).unwrap(), before);
+        }
+        assert!(forget(&r.h(), &root, &mut old, true));
+        let left = EmbStore::load(&root, test_spec());
+        assert!(!left.has(&hash) && left.len() == 1);
     }
 }

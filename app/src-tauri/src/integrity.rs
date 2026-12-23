@@ -5,9 +5,13 @@
 //! The sweep runs under the import gate (and, in `open_library`, the state lock): every library
 //! writer is excluded by one of the two, and Plan 5's indexer file is skipped by name.
 
-use crate::import::{decode_srgb, iso_utc, on_white, write_thumbs};
+use crate::decode::{self, Decoded};
+use crate::edit::Field;
+use crate::import::{MAX_BYTES, Skip, capped, ext_of, now_iso, on_card, write_thumbs};
 use crate::library::{Library, image_path_in, images_dir, thumb_path_in};
 use crate::model::Reference;
+use crate::pending;
+use crate::previews;
 use crate::taxonomy::Taxonomy;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -15,7 +19,6 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Plan 5's indexer writes this while it runs; `write_atomic` clears its own leftover.
 const INDEXER_TMP: &str = "embeddings.bin.tmp";
@@ -90,36 +93,48 @@ pub fn check(lib: &Library) -> IntegrityReport {
     let root = &lib.root;
     let mut r = IntegrityReport::default();
     let mut known = HashSet::new();
-    for reference in &lib.data.references {
+    // A trashed picture shows its thumbnail in the Trash, but its file is not called lost.
+    let live = lib.data.references.iter().map(|r| (r, true));
+    let trash = lib.data.trash.iter().map(|t| (&t.reference, false));
+    for (reference, live) in live.chain(trash) {
         known.insert(reference.file.as_str());
         // A name Horus did not write is hidden from the window already (commands::visible).
         let Ok(original) = image_path_in(root, &reference.file) else {
             continue;
         };
         if !original.is_file() {
-            r.missing_originals.push(reference.id.clone());
+            if live {
+                r.missing_originals.push(reference.id.clone());
+            }
         } else if thumb_path_in(root, &reference.hash, 256).is_ok()
             && !has_thumbs(root, &reference.hash)
         {
             r.missing_thumbs.push(reference.id.clone());
         }
     }
+    let trashed = lib.data.trash.iter().map(|t| &t.reference);
     // A hash a reference already has, or a second file of one hash (another extension), is no
     // orphan to add: one reference per hash. Sorted first, so the kept file is stable.
     // Only files newer than library.json count (controller ruling): a crash leaves an image
     // written after the last save, while an undone import's image is older than the undo's
-    // save, so it is not offered back on every open. Image files are never deleted.
+    // save, so it is not offered back on every open. An import in progress lists what it has
+    // stored, and those count whatever their date: an edit may have saved library.json since.
+    // A library opened from its backup lost the saves after it, and with them every import
+    // since: then the date says nothing.
     let saved = fs::metadata(lib.root.join("library.json"))
         .and_then(|m| m.modified())
         .ok();
     let newer = |p: &Path| {
-        saved.is_none_or(|t| {
-            fs::metadata(p)
-                .and_then(|m| m.modified())
-                .is_ok_and(|m| m > t)
-        })
+        lib.recovered_from_backup
+            || saved.is_none_or(|t| {
+                fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|m| m > t)
+            })
     };
-    let mut hashes: HashSet<String> = lib.data.references.iter().map(|x| x.hash.clone()).collect();
+    let unfinished: HashSet<String> = pending::read(root).into_iter().map(|e| e.hash).collect();
+    let all = lib.data.references.iter().chain(trashed);
+    let mut hashes: HashSet<String> = all.map(|x| x.hash.clone()).collect();
     let mut files: Vec<(String, PathBuf)> = fs::read_dir(images_dir(root))
         .map(|d| {
             d.flatten()
@@ -131,7 +146,10 @@ pub fn check(lib: &Library) -> IntegrityReport {
     for (name, path) in files {
         let ours = image_path_in(root, &name).is_ok() && path.is_file();
         let hash = name.split('.').next().unwrap_or_default();
-        if ours && !known.contains(name.as_str()) && newer(&path) && hashes.insert(hash.to_string())
+        if ours
+            && !known.contains(name.as_str())
+            && (unfinished.contains(hash) || newer(&path))
+            && hashes.insert(hash.to_string())
         {
             r.orphans.push(path);
         }
@@ -143,58 +161,62 @@ pub fn check(lib: &Library) -> IntegrityReport {
     r
 }
 
-/// `(id, hash, file)`: decodes the original and writes both thumbnails. Returns the ids rebuilt.
-pub fn rebuild_thumbs(root: &Path, refs: &[(String, String, String)]) -> Vec<String> {
-    let mut done = vec![];
-    for (id, hash, file) in refs {
-        let rebuilt = image_path_in(root, file)
-            .map_err(|e| e.to_string())
-            .and_then(|p| decode_srgb(&p).map_err(|e| format!("{e:?}")))
-            .and_then(|d| write_thumbs(root, hash, &on_white(&d.rgba)).map_err(|e| e.to_string()));
-        match rebuilt {
-            Ok(()) => done.push(id.clone()),
-            Err(e) => eprintln!("Couldn't rebuild the thumbnails of {id}: {e}"),
-        }
+/// Decodes the original `file` and writes both thumbnails of `hash`. The caller notes it as done.
+pub fn rebuild_thumbs(root: &Path, hash: &str, file: &str) -> Result<Decoded, RebuildError> {
+    let bad = |e: String| RebuildError::Decode(e);
+    let path = image_path_in(root, file).map_err(|e| bad(e.to_string()))?;
+    // Read here, not by `decode_srgb`: only what the decoder says is final.
+    if fs::metadata(&path).map_err(RebuildError::Io)?.len() > MAX_BYTES {
+        return Err(bad("the file is too large".into()));
     }
-    done
+    let bytes = fs::read(&path).map_err(RebuildError::Io)?;
+    let d = decode::decode(bytes, &ext_of(&path)).map_err(|e| match e {
+        Skip::Unreadable(why) if decode::may_work_later(&why) => {
+            RebuildError::Io(io::Error::other(why))
+        }
+        e => bad(format!("{e:?}")),
+    })?;
+    write_thumbs(root, hash, &on_card(&d.rgba)).map_err(RebuildError::Io)?;
+    Ok(d)
+}
+
+/// A file that does not decode never will; a read or a write may work next time.
+#[derive(Debug)]
+pub enum RebuildError {
+    Decode(String),
+    Io(io::Error),
 }
 
 /// An orphan as a new Inbox reference: its hash from the file name, its size from a decode,
-/// and its thumbnails written if they are missing. `None` if it doesn't decode.
-pub fn recovered_reference(root: &Path, orphan: &Path) -> Option<Reference> {
-    let file = orphan.file_name()?.to_string_lossy().into_owned();
-    image_path_in(root, &file).ok()?;
-    let hash = file.split('.').next()?.to_string();
-    let decoded = match decode_srgb(orphan) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("Couldn't recover {}: {e:?}", orphan.display());
-            return None;
-        }
-    };
-    if !has_thumbs(root, &hash)
-        && let Err(e) = write_thumbs(root, &hash, &on_white(&decoded.rgba))
-    {
-        eprintln!("Couldn't write the thumbnails of {}: {e}", orphan.display());
-        return None;
-    }
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    Some(Reference {
+/// and its thumbnails written again: a crashed older version may have made the ones there are.
+/// Its name and the rest come from the import that stored it (`pending`), if it left a list.
+pub fn recovered_reference(
+    root: &Path,
+    orphan: &Path,
+    pending: &[pending::Entry],
+) -> Result<Reference, RebuildError> {
+    let file = orphan.file_name().unwrap_or_default();
+    let file = file.to_string_lossy().into_owned();
+    let hash = file.split('.').next().unwrap_or_default().to_string();
+    let decoded = rebuild_thumbs(root, &hash, &file)?;
+    previews::record(root, &hash, &previews::pixel_hash(&decoded));
+    let from = pending.iter().find(|e| e.hash == hash).cloned();
+    let from = from.unwrap_or_else(|| pending::Entry::nameless(&hash));
+    Ok(Reference {
         id: hash.clone(),
-        title: format!("Recovered image {}", &hash[..8]),
-        creator: None,
-        year: None,
-        source_url: None,
-        credit: None,
-        note: None,
+        title: from.title,
+        creator: capped(Field::Creator, decoded.meta.creator),
+        year: decoded.meta.year,
+        source_url: from.source_url,
+        credit: capped(Field::Credit, decoded.meta.copyright),
+        note: from.note,
         file,
         hash,
         width: decoded.width,
         height: decoded.height,
-        added_at: iso_utc(secs),
+        added_at: now_iso(),
+        folder: from.folder,
+        animated: decoded.animated,
         tags: vec![],
     })
 }
@@ -416,6 +438,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_unfinished_import_is_offered_back_whole_with_its_names() {
+        // e2, e3: an edit saved library.json in the middle of the import, then the app died.
+        let (_d, lib) = library(&[]);
+        let mut intake = import::Intake {
+            folder: Some("Canyon/dusk".into()),
+            note: Some("scouting".into()),
+            source_url: Some("https://example.org".into()),
+            pending: Some(pending::Pending::open(&lib.root)),
+            ..Default::default()
+        };
+        let paths = ["small.jpg", "p3_red.png"].map(fixture);
+        let go = &mut |_, _| true;
+        import::import_paths_with(&lib.root, &HashMap::new(), &paths, &mut intake, go);
+        std::thread::sleep(Duration::from_millis(20));
+        lib.save().unwrap(); // newer than both images
+        pending::settle(&lib.root, &lib.data); // the next open
+        let orphans = check(&lib).orphans;
+        assert_eq!(orphans.len(), 2);
+        let names = pending::read(&lib.root);
+        let mut back: Vec<Reference> = orphans
+            .iter()
+            .map(|p| recovered_reference(&lib.root, p, &names).unwrap())
+            .collect();
+        back.sort_by(|a, b| a.title.cmp(&b.title));
+        assert_eq!(
+            (back[0].title.as_str(), back[1].title.as_str()),
+            ("p3_red", "small")
+        );
+        for r in &back {
+            assert_eq!(r.folder.as_deref(), Some("Canyon/dusk"));
+            assert_eq!(r.note.as_deref(), Some("scouting"));
+            assert_eq!(r.source_url.as_deref(), Some("https://example.org"));
+        }
+        // Once they are in the library the list is gone, so an undo is not offered back.
+        let mut saved = lib.data.clone();
+        saved.references = back;
+        pending::settle(&lib.root, &saved);
+        assert!(!lib.root.join("imports.pending.json").exists());
+        assert!(check(&lib).orphans.is_empty());
+    }
+
+    #[test]
+    fn a_trashed_picture_is_no_orphan() {
+        let (_d, mut lib) = library(&["small.jpg"]);
+        let id = lib.data.references[0].id.clone();
+        let mut tax = Taxonomy::load(&seed()).unwrap();
+        let e = crate::edit::to_trash(&lib.data, &[id], "").unwrap();
+        crate::edit::apply(&mut lib.data, &mut tax, e).unwrap();
+        lib.save().unwrap();
+        touch(&images_dir(&lib.root).join(&lib.data.trash[0].reference.file));
+        assert!(!check(&lib).found_anything());
+    }
+
+    #[test]
     fn check_lists_missing_thumb() {
         let (_d, lib) = library(&["small.jpg"]);
         let r = &lib.data.references[0];
@@ -424,10 +500,81 @@ pub(crate) mod tests {
         let report = check(&lib);
         assert_eq!(report.missing_thumbs, vec![r.id.clone()]);
         assert!(report.found_anything());
-        let item = (r.id.clone(), r.hash.clone(), r.file.clone());
-        assert_eq!(rebuild_thumbs(&lib.root, &[item]), vec![r.id.clone()]);
+        rebuild_thumbs(&lib.root, &r.hash, &r.file).unwrap();
         assert!(thumb.exists());
         assert!(check(&lib).missing_thumbs.is_empty());
+    }
+
+    #[test]
+    fn check_lists_a_trashed_pictures_missing_thumb() {
+        let (_d, mut lib) = library(&["small.jpg"]);
+        let r = lib.data.references[0].clone();
+        let mut tax = Taxonomy::load(&lib.root.join("taxonomy.json")).unwrap();
+        let e = crate::edit::to_trash(&lib.data, std::slice::from_ref(&r.id), "").unwrap();
+        crate::edit::apply(&mut lib.data, &mut tax, e).unwrap();
+        fs::remove_file(thumb_path_in(&lib.root, &r.hash, 256).unwrap()).unwrap();
+        assert_eq!(check(&lib).missing_thumbs, vec![r.id.clone()]);
+        fs::remove_file(images_dir(&lib.root).join(&r.file)).unwrap();
+        assert!(check(&lib).missing_originals.is_empty(), "not called lost");
+    }
+
+    #[test]
+    fn a_failed_rebuild_leaves_the_previews_there_were() {
+        let (_d, lib) = library(&["small.jpg"]);
+        let r = &lib.data.references[0];
+        let thumb = |size| thumb_path_in(&lib.root, &r.hash, size).unwrap();
+        let blocked = thumb(1024).with_extension("jpg.tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert!(rebuild_thumbs(&lib.root, &r.hash, &r.file).is_err());
+        assert!(has_thumbs(&lib.root, &r.hash));
+        // Of a new picture nothing is left behind.
+        fs::remove_file(thumb(256)).unwrap();
+        fs::remove_file(thumb(1024)).unwrap();
+        assert!(rebuild_thumbs(&lib.root, &r.hash, &r.file).is_err());
+        assert!(!thumb(256).exists());
+    }
+
+    #[test]
+    fn only_what_the_decoder_says_is_final() {
+        let (_d, lib) = library(&["small.jpg"]);
+        let r = &lib.data.references[0];
+        let file = images_dir(&lib.root).join(&r.file);
+        let again = || rebuild_thumbs(&lib.root, &r.hash, &r.file);
+        fs::write(&file, b"broken").unwrap();
+        assert!(matches!(again(), Err(RebuildError::Decode(_))));
+        fs::remove_file(&file).unwrap();
+        assert!(matches!(again(), Err(RebuildError::Io(_))));
+    }
+
+    #[test]
+    fn a_recovered_picture_gets_new_previews() {
+        // The crashed version may have made them the old way.
+        let (_d, lib) = library(&[]);
+        let hash = "ab".repeat(32);
+        let orphan = images_dir(&lib.root).join(format!("{hash}.jpg"));
+        fs::copy(fixture("small.jpg"), &orphan).unwrap();
+        for size in [256, 1024] {
+            fs::write(thumb_path_in(&lib.root, &hash, size).unwrap(), b"old").unwrap();
+        }
+        fs::remove_file(lib.root.join("thumbs/version")).unwrap();
+        recovered_reference(&lib.root, &orphan, &[]).unwrap();
+        let made = image::image_dimensions(thumb_path_in(&lib.root, &hash, 256).unwrap());
+        assert_eq!(made.unwrap(), (64, 48));
+        assert!(previews::done(&lib.root).contains(&hash));
+    }
+
+    #[test]
+    fn after_a_backup_older_images_are_offered_too() {
+        // The saves since the backup are lost, and the imports in them.
+        let (_d, mut lib) = library(&[]);
+        let old = images_dir(&lib.root).join(format!("{}.jpg", "aa".repeat(32)));
+        fs::copy(fixture("small.jpg"), &old).unwrap();
+        let past = std::time::SystemTime::now() - Duration::from_secs(60);
+        let f = fs::OpenOptions::new().write(true).open(&old).unwrap();
+        f.set_modified(past).unwrap();
+        assert!(check(&lib).orphans.is_empty());
+        lib.recovered_from_backup = true;
+        assert_eq!(check(&lib).orphans, vec![old]);
     }
 
     #[test]
@@ -442,7 +589,7 @@ pub(crate) mod tests {
         let hash = "cd".repeat(32);
         let orphan = images_dir(&lib.root).join(format!("{hash}.jpg"));
         fs::copy(fixture("small.jpg"), &orphan).unwrap();
-        let r = recovered_reference(&lib.root, &orphan).unwrap();
+        let r = recovered_reference(&lib.root, &orphan, &[]).unwrap();
         assert_eq!(r.title, "Recovered image cdcdcdcd");
         assert_eq!(
             (r.id.as_str(), r.hash.as_str()),
@@ -452,7 +599,7 @@ pub(crate) mod tests {
         assert!(has_thumbs(&lib.root, &hash), "its thumbnails are written");
         let junk = images_dir(&lib.root).join(format!("{}.png", "ef".repeat(32)));
         fs::write(&junk, b"not an image").unwrap();
-        assert!(recovered_reference(&lib.root, &junk).is_none());
+        assert!(recovered_reference(&lib.root, &junk, &[]).is_err());
     }
 
     #[test]

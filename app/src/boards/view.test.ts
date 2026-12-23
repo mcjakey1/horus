@@ -100,24 +100,51 @@ describe("mountBoards", () => {
     const fire = (el: Element, type: string, x: number, y: number) =>
       el.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }));
 
-    it("a drag from tile 1 onto tile 3 is one setBoardMembers call", async () => {
+    /** A 600 px wide grid at 0,0: three 160 px tiles a row, 168 px apart. */
+    const lay = () => {
+      const g = $(".bd-grid");
+      Object.defineProperty(g, "clientWidth", { value: 600, configurable: true });
+      g.getBoundingClientRect = () => ({ left: 0, top: 0, right: 600, bottom: 400, width: 600, height: 400, x: 0, y: 0, toJSON: () => ({}) });
+    };
+
+    it("s8: a line marks the gap; a drag to the blank end is one setBoardMembers call", async () => {
       mount();
+      lay();
       const t1 = $('.bd-tile[data-id="r1"]');
-      document.elementFromPoint = vi.fn(() => $('.bd-tile[data-id="r3"]'));
       fire(t1, "pointerdown", 10, 10);
       fire(t1, "pointermove", 200, 40);
       expect(document.querySelector(".bd-ghost")).not.toBeNull();
-      fire(t1, "pointerup", 380, 40);
+      expect($(".bd-line").style.getPropertyValue("--x")).toBe("164px"); // between tiles 1 and 2
+      fire(t1, "pointermove", 700, 40); // off the board: nowhere to land
+      expect($(".bd-line").hidden).toBe(true);
+      fire(t1, "pointerup", 500, 350); // under the last row
       await flush();
       expect(document.querySelector(".bd-ghost")).toBeNull();
       expect(api.setBoardMembers).toHaveBeenCalledTimes(1);
       expect(api.setBoardMembers).toHaveBeenCalledWith("h", moveItem(["r1", "r2", "r3"], 0, 2));
     });
 
+    it("s8: a drop in the gap it came from changes nothing; between two others it lands there", async () => {
+      mount();
+      lay();
+      const t1 = $('.bd-tile[data-id="r1"]');
+      fire(t1, "pointerdown", 10, 10);
+      fire(t1, "pointermove", 160, 40);
+      fire(t1, "pointerup", 160, 40);
+      await flush();
+      expect(api.setBoardMembers).not.toHaveBeenCalled();
+      fire(t1, "pointerdown", 10, 10);
+      fire(t1, "pointermove", 330, 40);
+      fire(t1, "pointerup", 330, 40);
+      await flush();
+      expect(api.setBoardMembers).toHaveBeenCalledWith("h", ["r2", "r1", "r3"]);
+      expect(document.querySelector(".bd-line")).toBeNull();
+    });
+
     it("pointercancel calls nothing", async () => {
       mount();
       const t1 = $('.bd-tile[data-id="r1"]');
-      document.elementFromPoint = vi.fn(() => $('.bd-tile[data-id="r3"]'));
+      lay();
       fire(t1, "pointerdown", 10, 10);
       fire(t1, "pointermove", 200, 40);
       fire(t1, "pointercancel", 200, 40);
@@ -154,7 +181,7 @@ describe("mountBoards", () => {
     $<HTMLButtonElement>('[data-act="scope"]').click();
     expect($('[data-act="scope"]').textContent).toBe("Show only this board"); // CSS adds " · on" while pressed
     const acts = [...document.querySelectorAll(".bd-actions > *")].map((e) => (e as HTMLElement).dataset.act ?? e.className);
-    expect(acts).toEqual(["scope", "rename", "export", "sep", "delete"]);
+    expect(acts).toEqual(["scope", "present", "sort", "rename", "export", "sep", "delete"]);
   });
 
   it("Open goes to the Reference view; Remove from board drops the member", async () => {
@@ -200,7 +227,7 @@ describe("mountBoards", () => {
   });
 
   describe("export", () => {
-    const report = (r: Partial<ExportReport>): ExportReport => ({ written: [], credits: "credits.txt", skipped: [], ...r });
+    const report = (r: Partial<ExportReport>): ExportReport => ({ written: [], credits: "credits.txt", skipped: [], folder: "D:\\out\\Board 2026-12-23", ...r });
     const notice = () => $("#import-notice [data-body]").textContent!.replace(/\s+/g, " ");
 
     it("picks a folder and exports to it; a cancelled pick calls nothing", async () => {
@@ -220,7 +247,7 @@ describe("mountBoards", () => {
       mount(undefined, undefined, { exportBoard: vi.fn(async () => report({ written: Array.from({ length: 10 }, (_, i) => `${i} - x.jpg`) })) });
       $<HTMLButtonElement>('[data-act="export"]').click();
       await flush();
-      expect(notice()).toContain("Exported 10 to D:/out");
+      expect(notice()).toContain("Exported 10 to D:\\out\\Board 2026-12-23");
       expect(notice()).not.toContain("skipped");
       expect(notice()).not.toContain("credits.txt was not written");
     });
@@ -232,7 +259,7 @@ describe("mountBoards", () => {
       });
       $<HTMLButtonElement>('[data-act="export"]').click();
       await flush();
-      expect(notice()).toContain("Exported 1 to D:/out · 1 skipped");
+      expect(notice()).toContain("Exported 1 to D:\\out\\Board 2026-12-23 · 1 skipped");
       expect(notice()).toContain("Plate r2: the original file is missing.");
       expect(notice()).not.toContain("os error");
     });
@@ -244,13 +271,13 @@ describe("mountBoards", () => {
       expect(notice()).toContain("credits.txt was not written");
     });
 
-    it("Show in folder reveals the folder", async () => {
+    it("s7: Show in folder reveals the new dated folder", async () => {
       mount();
       $<HTMLButtonElement>('[data-act="export"]').click();
       await flush();
       expect($('#import-notice [data-act="reveal"]').textContent).toBe("Show in folder");
       $<HTMLButtonElement>('#import-notice [data-act="reveal"]').click();
-      expect(api.revealFolder).toHaveBeenCalledWith("D:/out");
+      expect(api.revealFolder).toHaveBeenCalledWith("D:/out/Harbour 2026-12-23");
     });
 
     it("maps a refusal: the library message stays, raw text never shows", async () => {
@@ -321,5 +348,156 @@ describe("mountBoards", () => {
     expect(api.createBoard).toHaveBeenCalledWith("Poster", []);
     expect($(".bd-empty").hidden).toBe(true);
     expect($(".bd-name").textContent).toBe("Poster");
+  });
+
+  // ---------- artist update ----------
+  const key = (el: Element, k: string, init: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init });
+    el.dispatchEvent(e);
+    return e;
+  };
+  const tileAt = (id: string) => $(`.bd-tile[data-id="${id}"]`);
+
+  it("s2: Alt+arrow twice moves the same picture twice", async () => {
+    mount();
+    api.setBoardMembers = vi.fn(async (_b: string, ids: string[]) => change({ boards: [{ ...harbour, referenceIds: ids }] }));
+    tileAt("r1").focus();
+    key(document.activeElement!, "ArrowRight", { altKey: true });
+    await flush();
+    key(document.activeElement!, "ArrowRight", { altKey: true });
+    await flush();
+    expect(tiles()).toEqual(["r2", "r3", "r1"]);
+    expect(document.activeElement).toBe(tileAt("r1"));
+  });
+
+  it("Delete takes the picture off this board only, and the next tile has the focus", async () => {
+    mount();
+    api.setBoardMembers = vi.fn(async (_b: string, ids: string[]) => change({ boards: [{ ...harbour, referenceIds: ids }] }));
+    tileAt("r2").focus();
+    key(tileAt("r2"), "Delete");
+    await flush();
+    expect(api.setBoardMembers).toHaveBeenCalledWith("h", ["r1", "r3"]);
+    expect(store.refs.has("r2")).toBe(true);
+    expect(document.activeElement).toBe(tileAt("r3"));
+    key(tileAt("r3"), "Delete");
+    await flush();
+    key(tileAt("r1"), "Delete");
+    await flush();
+    expect($(".bd-none").hidden).toBe(false);
+    expect(document.activeElement).toBe($('.bd-pick[aria-current="true"]'));
+  });
+
+  it("d7: New board stays in view when there are boards; an empty board says how to fill it", async () => {
+    mount(undefined, undefined, { createBoard: vi.fn(async () => change({ created: "n", boards: [harbour, { id: "n", name: "Poster", referenceIds: [] }] })) });
+    expect($(".bd-none").hidden).toBe(true);
+    $<HTMLInputElement>(".bd-list .bd-new-name").value = "Poster";
+    key($(".bd-new-name"), "Enter");
+    await flush();
+    expect($(".bd-name").textContent).toBe("Poster");
+    expect($(".bd-none").hidden).toBe(false);
+    expect($(".bd-none").textContent).toContain("Nothing on this board yet.");
+    expect($<HTMLButtonElement>('[data-act="present"]').disabled).toBe(true);
+  });
+
+  it("s9: Sort by name is one call, numbers as numbers, hidden pictures in their slots", async () => {
+    mount([{ id: "h", name: "Harbour", referenceIds: ["r1", "ghost", "r2", "r3"] }], [ref("r1", "shot_10"), ref("r2", "shot_2"), ref("r3", "shot_1")]);
+    $<HTMLButtonElement>('[data-act="sort"]').click();
+    await flush();
+    expect(vi.mocked(api.setBoardMembers).mock.calls).toEqual([["h", ["r3", "ghost", "r2", "r1"]]]);
+  });
+
+  it("three tile sizes, kept when the view is made again", () => {
+    mount();
+    expect($(".wg-window").style.getPropertyValue("--wg-tile")).toBe("160px");
+    $<HTMLButtonElement>('[data-act="large"]').click();
+    expect($(".wg-window").style.getPropertyValue("--wg-tile")).toBe("280px");
+    expect(tileAt("r1").querySelector("img")!.src).toContain("T/r1"); // the sharper preview
+    view.destroy();
+    mount();
+    expect($('[data-act="large"]').getAttribute("aria-pressed")).toBe("true");
+    $<HTMLButtonElement>('[data-act="medium"]').click();
+  });
+
+  it("s6 s4: tiles show the title with its end, a tooltip and the GIF badge", () => {
+    mount(undefined, [{ ...ref("r1", "storyboard_gertie_sh0010"), animated: true, file: "images/a.gif", folder: "Reel" }]);
+    expect(tileAt("r1").querySelector(".mid-b")!.textContent).toBe("e_sh0010");
+    expect(tileAt("r1").title).toBe("storyboard_gertie_sh0010 — Reel");
+    expect(tileAt("r1").querySelector(".tile-badge")!.textContent).toBe("GIF");
+  });
+
+  it("s11: Enter, double-click and F5 present from that picture; closing goes back to the one last shown", () => {
+    mount();
+    tileAt("r2").focus();
+    key(tileAt("r2"), "Enter");
+    expect($(".pr-title").textContent).toBe("Plate r2");
+    key(document.activeElement!, "ArrowRight");
+    key(document.activeElement!, "Escape");
+    expect(document.querySelector(".present")).toBeNull();
+    expect(document.activeElement).toBe(tileAt("r3"));
+    expect(key(tileAt("r3"), "F5").defaultPrevented).toBe(true); // never a reload
+    expect($(".pr-title").textContent).toBe("Plate r3");
+    key(document.activeElement!, "Escape");
+    tileAt("r1").querySelector("img")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect($(".pr-title").textContent).toBe("Plate r1");
+    key(document.activeElement!, "Escape");
+    $('[data-act="present"]').focus();
+    $<HTMLButtonElement>('[data-act="present"]').click();
+    expect($(".pr-at").textContent).toBe("1 of 3");
+    key(document.activeElement!, "Escape");
+    expect(document.activeElement).toBe($('[data-act="present"]'));
+  });
+
+  it("after Next in the lightbox, closing it focuses the picture last shown", () => {
+    mount();
+    tileAt("r1").focus();
+    key(tileAt("r1"), "l");
+    $<HTMLButtonElement>(".lb-next").click();
+    key($(".lb-stage"), "Escape");
+    expect(document.activeElement).toBe(tileAt("r2"));
+  });
+
+  it("Open it in a board's lightbox closes the lightbox, then opens the new picture", async () => {
+    const region = { x: 0, y: 0, w: 0.5, h: 0.5 };
+    mount(undefined, [{ ...ref("r1"), tags: [{ id: "t", operationId: "x", region, suggested: false }] }, ref("r2"), ref("r3")], {
+      cropReference: vi.fn(async () => change({ references: [ref("n")], created: "n" })),
+    });
+    let behind = true;
+    openReference.mockImplementation(() => void (behind = !!document.querySelector(".lightbox")));
+    key(tileAt("r1"), "l");
+    key($(".lb-box"), "Enter");
+    $<HTMLButtonElement>('[data-act="own"]').click();
+    await flush();
+    $<HTMLButtonElement>(".lb-go").click();
+    expect(openReference).toHaveBeenCalledWith("n");
+    expect(behind).toBe(false);
+  });
+
+  it("a held Delete takes one picture off the board", () => {
+    mount();
+    const e = new KeyboardEvent("keydown", { key: "Delete", repeat: true, bubbles: true, cancelable: true });
+    tileAt("r1").dispatchEvent(e);
+    expect(api.setBoardMembers).not.toHaveBeenCalled();
+  });
+
+  it("quick edits wait their turn: each starts from the list the one before it left", async () => {
+    mount();
+    vi.mocked(api.setBoardMembers).mockImplementation(async (id, referenceIds) => {
+      await flush();
+      return change({ boards: [{ id, name: "Harbour", referenceIds }] });
+    });
+    const r1 = tileAt("r1");
+    key(r1, "ArrowRight", { altKey: true });
+    key(r1, "ArrowRight", { altKey: true }); // the same picture, one more place
+    key(tileAt("r2"), "Delete");
+    for (let i = 0; i < 8; i++) await flush();
+    expect(vi.mocked(api.setBoardMembers).mock.calls.map((c) => c[1])).toEqual([["r2", "r1", "r3"], ["r2", "r3", "r1"], ["r3", "r1"]]);
+    expect(tiles()).toEqual(["r3", "r1"]);
+  });
+
+  it("L opens the lightbox on the tile", () => {
+    mount();
+    tileAt("r2").focus();
+    key(tileAt("r2"), "l");
+    expect($(".lightbox").getAttribute("aria-label")).toBe("Lightbox: Plate r2");
   });
 });

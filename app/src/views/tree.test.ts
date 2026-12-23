@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import type { Api, Reference } from "../api";
 import type { DataSource, Snapshot, SourceEvent } from "../data";
 import { refOf, seed, snap, tagOf } from "../graph/fixtures.test-util";
-import { WebGLUnavailable, type Mods, type Scene, type SceneEdge, type SceneNode } from "../graph/frame";
+import { fit } from "../graph/camera";
+import { LABEL_ROW_PX } from "../graph/constants";
+import { LABEL_PX, labelsShown, WebGLUnavailable, type Mods, type Scene, type SceneEdge, type SceneNode } from "../graph/frame";
 import type { ViewHandle } from "../views";
 import { mountTree } from "./tree";
 
@@ -54,6 +56,7 @@ const refs: Reference[] = [
   refOf("b", [tagOf(seed, { tech: "chiaroscuro", region: { x: 0, y: 0, w: 0.5, h: 0.5 } })]),
   refOf("c", [tagOf(seed, { tech: "closure" })]),
 ];
+const rowOf = (n: SceneNode) => ("labelRow" in n && n.labelRow) || 0;
 const refIds = (ns: SceneNode[]) => ns.filter((n) => n.kind === "ref").map((n) => n.id).sort();
 
 describe("Tree view", () => {
@@ -117,6 +120,82 @@ describe("Tree view", () => {
     expect(ns.find((n) => n.id === "ref:chiaroscuro:a")).not.toMatchObject({ dim: true });
     fake.emit("select", "ref:chiaroscuro:b"); // can't be selected
     expect(fake.lastSel()).toBe("tech:chiaroscuro");
+  });
+
+  it("d11: under a board, counts and tiles are the board's, and the board is named", () => {
+    src.set({ ...snap(seed, refs), version: 1, inScope: (id) => id !== "b", scopeName: "Harbour <b>" });
+    const insp = host.querySelector<HTMLElement>(".insp")!;
+    const count = (id: string) => insp.querySelector(`[data-sel="${id}"] .count`)!.textContent;
+    expect(insp.querySelector(".insp-scope")!.textContent).toBe("Only the board “Harbour <b>”");
+    expect(count("op:differentiate")).toBe("1"); // a; b is on no such board
+    fake.emit("select", "op:differentiate");
+    expect(insp.querySelector(".insp-count")!.textContent).toBe("1 reference");
+    fake.emit("select", "tech:chiaroscuro");
+    expect([...insp.querySelectorAll<HTMLElement>(".thumb")].map((t) => t.dataset.open)).toEqual(["a"]);
+    src.set({ ...snap(seed, refs), version: 2 });
+    expect(insp.querySelector(".insp-scope")).toBeNull();
+    expect(insp.querySelectorAll(".thumb")).toHaveLength(2);
+  });
+
+  it("d12: a branch chosen in the side panel is zoomed to with its pictures; Whole tree goes back", () => {
+    vi.mocked(fake.scene.fitAll).mockClear();
+    const drawn = () => fake.last().filter((n) => n.kind !== "label").map((n) => n.id);
+    fake.emit("select", "br:differentiate.feature");
+    expect(drawn()).toContain("op:group"); // the canvas only selects
+    expect(fake.scene.fitAll).not.toHaveBeenCalled();
+    fake.emit("select", "op:differentiate");
+    host.querySelector<HTMLElement>('.insp [data-sel="br:differentiate.feature"]')!.click();
+    expect(refIds(fake.last())).toEqual(["ref:chiaroscuro:a", "ref:chiaroscuro:b", "ref:silhouette:a"]);
+    expect(drawn().filter((id) => /^(op|br):/.test(id))).toEqual(["op:differentiate", "br:differentiate.feature"]);
+    expect(fake.scene.fitAll).toHaveBeenCalledTimes(1);
+    fake.emit("select", "ref:chiaroscuro:a"); // a picture under it: still the branch's view
+    expect(refIds(fake.last())).toContain("ref:silhouette:a");
+    expect(fake.scene.fitAll).toHaveBeenCalledTimes(1); // the camera stays put
+    vi.mocked(fake.scene.fitAll).mockClear();
+    host.querySelector<HTMLButtonElement>(".tree-whole")!.click();
+    expect(fake.scene.fitAll).toHaveBeenCalledWith(80);
+    expect(refIds(fake.last())).toEqual(["ref:chiaroscuro:a", "ref:chiaroscuro:b"]); // back to the one technique
+    expect(drawn()).toContain("op:group");
+  });
+
+  it("in a zoomed branch the pictures start below the three rows of names, wide branch or narrow", () => {
+    const many = Array.from({ length: 4 }, (_, i) => refOf(`m${i}`, [tagOf(seed, { tech: "chiaroscuro" }), tagOf(seed, { tech: "closure" }, 1)]));
+    src.set({ ...snap(seed, many), version: 1 });
+    for (const b of ["differentiate.feature", seed.branches.find((x) => x.id === seed.branchTechniques.find((l) => l.techniqueId === "closure")!.branchId)!.id]) {
+      fake.emit("select", `op:${b.split(".")[0]}`);
+      host.querySelector<HTMLElement>(`.insp [data-sel="br:${b}"]`)!.click();
+      const ns = fake.last(), at = ns.filter((n) => n.kind !== "label"), refs = at.filter((n) => n.kind === "ref"), tech = at.find((n) => n.kind === "tech")!;
+      expect(refs.length).toBeGreaterThan(0);
+      const names = at.filter((n) => n.kind === "tech").map((n, i) => ({ id: n.id, x: i * 48, y: rowOf(n) * LABEL_ROW_PX, w: 125, h: LABEL_PX * 1.25 + 4, rank: 2 }));
+      expect(labelsShown(names).size).toBe(names.length); // each technique is named
+      const [x, y] = [at.map((n) => n.x), at.map((n) => n.y)];
+      const bounds = { x: Math.min(...x) - 48, y: -14, w: Math.max(...x) - Math.min(...x) + 96, h: Math.max(...y) + 62 };
+      for (const view of [{ w: 640, h: 420 }, { w: 940, h: 500 }]) {
+        const { scale } = fit(bounds, view, 60);
+        const top = Math.min(...refs.map((n) => n.y)) - refs[0].size / 2;
+        const low = Math.max(...at.map(rowOf)) * LABEL_ROW_PX;
+        expect((top - tech.y - tech.size / 2) * scale).toBeGreaterThan(4 + low + LABEL_PX * 1.25);
+      }
+    }
+  });
+
+  it("in a zoomed branch the arrow keys stay on the pictures that are drawn", () => {
+    const many = Array.from({ length: 7 }, (_, i) => refOf(`m${i}`, [tagOf(seed, { tech: "chiaroscuro" })]));
+    src.set({ ...snap(seed, many), version: 1 });
+    fake.emit("select", "op:differentiate");
+    host.querySelector<HTMLElement>('.insp [data-sel="br:differentiate.feature"]')!.click();
+    fake.emit("select", "tech:chiaroscuro");
+    key("ArrowDown");
+    const drawn = refIds(fake.last());
+    expect(drawn).toHaveLength(4);
+    for (let i = 0; i < 6; i++) {
+      key("ArrowRight");
+      expect(drawn).toContain(fake.lastSel());
+    }
+  });
+
+  it("t12: operations carry their plain label on the canvas", () => {
+    expect(fake.last().find((n) => n.id === "op:differentiate")).toMatchObject({ label: "Stand out" });
   });
 
   it("region and whole-image references carry the state outline (ruling a1)", () => {
@@ -261,7 +340,7 @@ describe("Tree view", () => {
     expect(fake.lastSel()).toBeNull();
     key("Enter");
     expect(fake.lastSel()).toBe("op:differentiate");
-    expect(crumb("op")).toBe("Differentiate");
+    expect(crumb("op")).toBe("Stand out");
     key("Enter"); // now selected: Enter is the scene's again
     expect(fake.lastSel()).toBe("op:differentiate");
     expect(openReference).not.toHaveBeenCalled();
@@ -306,7 +385,7 @@ describe("Tree view", () => {
   it("inspector selections drive the canvas", () => {
     host.querySelector<HTMLElement>('.insp [data-sel="op:group"]')!.click();
     expect(fake.lastSel()).toBe("op:group");
-    expect(crumb("op")).toBe("Group");
+    expect(crumb("op")).toBe("Hold together");
   });
 
   it("fallback_has_inspector", async () => {
@@ -319,7 +398,7 @@ describe("Tree view", () => {
     const ops = [...host.querySelectorAll<HTMLElement>('.insp [data-sel^="op:"]')];
     expect(ops.map((b) => b.tagName)).toEqual(["BUTTON", "BUTTON", "BUTTON", "BUTTON"]);
     ops[0].click();
-    expect(crumb("op")).toBe("Differentiate");
+    expect(crumb("op")).toBe("Stand out");
     host.querySelector<HTMLElement>('.insp [data-sel="br:differentiate.feature"]')!.click();
     host.querySelector<HTMLElement>('.insp [data-sel="tech:chiaroscuro"]')!.click();
     host.querySelector<HTMLElement>('.insp .thumb[data-open="a"]')!.click();

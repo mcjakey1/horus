@@ -2,7 +2,7 @@
 //! create (Decision 2).
 
 use crate::edit::{self, Edit, EditError, Touched};
-use crate::model::LibraryData;
+use crate::model::{LibraryData, Reference};
 use crate::taxonomy::Taxonomy;
 
 pub const HISTORY_CAP: usize = 200;
@@ -53,9 +53,31 @@ impl History {
         !self.redo.is_empty()
     }
 
+    /// Every whole reference a step holds. An undo checks that what it takes out is exactly
+    /// what it put in, so a correction outside the history (`commands::correct`) comes here too.
+    pub fn each_reference(&mut self, f: &mut dyn FnMut(&mut Reference)) {
+        for edit in self.undo.iter_mut().chain(&mut self.redo) {
+            references_in(edit, f);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+    }
+}
+
+fn references_in(edit: &mut Edit, f: &mut dyn FnMut(&mut Reference)) {
+    match edit {
+        Edit::AddReferences { refs } => refs.iter_mut().for_each(f),
+        Edit::RemoveReferences { removed: refs } | Edit::InsertReferences { refs, .. } => {
+            refs.iter_mut().for_each(|(_, r)| f(r));
+        }
+        Edit::RemoveTrash { removed: items } | Edit::InsertTrash { items, .. } => {
+            items.iter_mut().for_each(|(_, t)| f(&mut t.reference));
+        }
+        Edit::Batch(edits) => edits.iter_mut().for_each(|e| references_in(e, f)),
+        _ => {}
     }
 }
 
@@ -80,7 +102,7 @@ fn step(
 mod tests {
     use super::*;
     use crate::edit::apply;
-    use crate::model::{Reference, Tag};
+    use crate::model::Tag;
     use std::path::PathBuf;
 
     fn reference(id: &str) -> Reference {
@@ -97,6 +119,8 @@ mod tests {
             width: 10,
             height: 10,
             added_at: "2026-11-25T00:00:00Z".into(),
+            folder: None,
+            animated: false,
             tags: vec![],
         }
     }
@@ -112,6 +136,7 @@ mod tests {
             references: vec![reference("r1")],
             links: vec![],
             boards: vec![],
+            trash: vec![],
         };
         (data, tax)
     }

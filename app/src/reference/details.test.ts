@@ -33,7 +33,39 @@ afterEach(() => {
 });
 
 describe("the Details dialog (Plan 6 Task 3c)", () => {
-  it("is a labelled modal with four labelled fields, focus on Title", () => {
+  it("t9 d10: note and source are editable; folder and size are only read", async () => {
+    dialogs.push(openDetails(document.body, { ...ref, note: "one\ntwo", sourceUrl: "https://a.example/x", folder: "Comics/<b>1</b>" }, api, { apply: (c) => applied.push(c) }));
+    expect(field("note").tagName).toBe("TEXTAREA");
+    expect(field("note").value).toBe("one\ntwo");
+    expect(field("sourceUrl").value).toBe("https://a.example/x");
+    expect($(".dt-facts").textContent).toBe("Folder: Comics/<b>1</b>Size: 3 × 4 pixels");
+    field("note").value = "one\ntwo\nthree";
+    field("sourceUrl").value = "";
+    $<HTMLButtonElement>(".details [data-save]").click();
+    await vi.waitFor(() => expect(document.querySelector(".details")).toBeNull());
+    expect(api.setField).toHaveBeenCalledWith(["a"], { note: "one\ntwo\nthree", sourceUrl: null });
+  });
+
+  it("t9: only a web address is saved as a source, and what was typed stays", () => {
+    open();
+    for (const bad of ["javascript:alert(1)", "file:///c:/x", "a.example/x", "https://"]) {
+      field("sourceUrl").value = bad;
+      $<HTMLButtonElement>(".details [data-save]").click();
+      expect($(".dt-err").textContent).toBe("A source is a web address, starting with https or http.");
+      expect(document.activeElement).toBe(field("sourceUrl"));
+      expect(field("sourceUrl").value).toBe(bad);
+    }
+    expect(api.setField).not.toHaveBeenCalled();
+  });
+
+  it("an old source that is no web address does not block other edits", async () => {
+    dialogs.push(openDetails(document.body, { ...ref, sourceUrl: "my sketchbook" }, api, { apply: (c) => applied.push(c) }));
+    field("title").value = "New";
+    $<HTMLButtonElement>(".details [data-save]").click();
+    await vi.waitFor(() => expect(api.setField).toHaveBeenCalledWith(["a"], { title: "New" }));
+  });
+
+  it("is a labelled modal with labelled fields, focus on Title", () => {
     open();
     const dlg = $(".details");
     expect(dlg.getAttribute("role")).toBe("dialog");

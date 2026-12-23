@@ -2,10 +2,11 @@
 // the Find similar question), then build the Store on the library that came back (B7) and
 // mount the Reference view on it.
 import { makeOpenCompare } from "./compare/view";
-import type { Api, LibraryView } from "./api";
+import type { Api, LibraryView, RebuiltSize } from "./api";
 import { esc } from "./esc";
 import { noticeIn } from "./importer";
 import { dockPicker, mountInbox } from "./inbox/view";
+import { openDuplicates } from "./duplicates/view";
 import { type DropWin, wireIntake } from "./intake";
 import { wireUndoKeys } from "./keys";
 import { mountLibraryMenu } from "./library-menu";
@@ -29,6 +30,9 @@ import { showProgress } from "./importer";
 const reducedMotion = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** Search fires it with `{ ids, label }`. */
+export const SHOW_MATCHES = "horus:show-matches";
+
 export { FIND_SIMILAR_COPY };
 /** N1: first run's "Not now" could not be saved; Settings can set it again. */
 const SAVE_CHOICE_FAILED = "Horus couldn't save that choice. You can set Find similar in Settings.";
@@ -40,11 +44,11 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   void api.intakeBusy(false).catch(() => {});
   // Plan 6 Task 2: subscribed before any open (its rebuild can end before the views exist);
   // ids heard that early wait in `early` until the views are up.
-  let early: string[] | null = [];
-  let onRebuilt: (ids: string[]) => void = (ids) => void early?.push(...ids);
+  let early: [string[], RebuiltSize[]?][] | null = [];
+  let onRebuilt = (ids: string[], sizes?: RebuiltSize[]): void => void early?.push([ids, sizes]);
   let destroyed = false;
   let unThumbs: (() => void) | null = null;
-  void api.onThumbsRebuilt((ids) => onRebuilt(ids)).then((u) => (destroyed ? u() : (unThumbs = u)));
+  void api.onThumbsRebuilt((ids, sizes) => onRebuilt(ids, sizes)).then((u) => (destroyed ? u() : (unThumbs = u)));
   const settings = await api.getSettings().catch(() => null);
   const dark = settings?.theme === "dark" ||
     (settings?.theme !== "light" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
@@ -88,7 +92,11 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   // Task 9: the Inbox, intake, the view toggle and the Library menu.
   const inboxRoot = root.querySelector<HTMLElement>("#inbox")!;
   let dock: ReturnType<typeof dockPicker> | null = null;
-  const inbox = mountInbox(inboxRoot, api, store, { openPicker: (o) => dock?.(o), closePicker: () => dock?.hide() });
+  const inbox = mountInbox(inboxRoot, api, store, {
+    openPicker: (o) => dock?.(o),
+    closePicker: () => dock?.hide(),
+    openReference: shell.openReference,
+  });
   dock = dockPicker(inboxRoot.querySelector<HTMLElement>(".inbox-dock")!, api, store);
   // Switching to the Inbox lands on its first item, or on the one intake is opening.
   let landOn: string | null = null;
@@ -103,7 +111,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
       openCompare: (a, b) => openCompare(a, b, { onClose: () => shell.select("galaxy") }), // Esc returns to the Galaxy
     }));
   shell.register("inbox", () => ({
-    show: () => (landOn ? inbox.focusId(landOn) : inbox.focus(0)),
+    show: () => (landOn ? inbox.focusId(landOn) : inbox.enter()),
     hide: still,
     destroy: still,
   }));
@@ -116,12 +124,21 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   // Plan 4 Task 5: Boards, and the board scope in the footer.
   shell.register("boards", () =>
     mountBoards(root.querySelector<HTMLElement>('[data-view-host="boards"]')!, api, store, { openReference: shell.openReference }));
+  // Search's "Show all": every match, in the Library's grid, whatever view is showing.
+  const onMatches = (e: Event) => {
+    const d = (e as CustomEvent<{ ids?: unknown; label?: unknown }>).detail;
+    if (!Array.isArray(d?.ids)) return;
+    inbox.showMatches(d.ids.map(String), String(d.label ?? ""));
+    shell.select("inbox");
+  };
+  document.addEventListener(SHOW_MATCHES, onMatches);
   const unScope = mountScopeStatus(root.querySelector<HTMLElement>("#board-scope")!, store);
   const unIntake = wireIntake(win ?? null, document, {
     api,
     store,
     notice,
     show: shell.openReference,
+    review: (groups) => void openDuplicates(api, store, groups),
     // ponytail: several new references each keep their preset; the Inbox lands on the last one
     openPicker: (o) => {
       if (o.preset?.length) dock?.remember(o.refId, o.preset);
@@ -162,15 +179,15 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     else if (id === "verify") void verifyImageFiles(root, api, notice);
   }).then((u) => (destroyed ? u() : (unMenu = u)));
   // Plan 6 Task 2: a rebuilt thumbnail replaces the broken image wherever it shows.
-  onRebuilt = (ids) => reloadThumbs(root, api, store, ids);
-  if (early?.length) reloadThumbs(root, api, store, early);
+  onRebuilt = (ids, sizes) => reloadThumbs(root, api, store, ids, sizes);
+  early.forEach((e) => onRebuilt(...e));
   early = null;
   return {
     ...view,
     store,
     source,
     destroy: () =>
-      (unwire(), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
+      (unwire(), document.removeEventListener(SHOW_MATCHES, onMatches), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
   };
 }
 
@@ -203,7 +220,12 @@ export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html
 }
 
 /** Re-requests every `<img>` showing one of these references' thumbnails (they 404ed before). */
-export function reloadThumbs(root: ParentNode, api: Api, store: Store, ids: string[]) {
+export function reloadThumbs(root: ParentNode, api: Api, store: Store, ids: string[], sizes: RebuiltSize[] = []) {
+  const references = sizes.flatMap(([id, width, height, animated]) => {
+    const r = store.refs.get(id);
+    return r ? [{ ...r, width, height, animated }] : []; // only the size: the rest may have been edited since
+  });
+  if (references.length) store.apply({ references, removed: [], created: null, canUndo: store.canUndo, canRedo: store.canRedo });
   const urls = new Set(
     ids.flatMap((id) => {
       const r = store.refs.get(id);

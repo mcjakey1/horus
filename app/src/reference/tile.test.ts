@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitBox, tileBox } from "./tile";
+import { discAt, fitBox, tileBox } from "./tile";
 
 describe("fitBox", () => {
   it("letterboxes into any w×h", () => {
@@ -13,6 +13,25 @@ describe("fitBox", () => {
   it("pillarboxes a tall plate in a wide box, and fills an exact fit", () => {
     expect(fitBox(1 / 2, 300, 400)).toEqual({ left: 50, top: 0, width: 200, height: 400 });
     expect(fitBox(2, 400, 200)).toEqual({ left: 0, top: 0, width: 400, height: 200 });
+  });
+});
+
+describe("discAt (t13): where a region's 26 px number goes", () => {
+  const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height });
+  it("stays on the corner of a large region", () => {
+    expect(discAt(box(100, 100, 60, 60), 400, 300, [])).toBeNull();
+  });
+
+  it("goes just outside a small one: left, else right, above or below, always inside the picture", () => {
+    expect(discAt(box(100, 100, 40, 30), 400, 300, [])).toEqual({ left: 70, top: 100 });
+    expect(discAt(box(5, 100, 40, 30), 400, 300, [])).toEqual({ left: 49, top: 100 });
+    expect(discAt(box(0, 100, 400, 20), 400, 300, [])).toEqual({ left: 0, top: 70 });
+    expect(discAt(box(0, 0, 400, 20), 400, 300, [])).toEqual({ left: 0, top: 24 });
+    expect(discAt(box(100, 290, 40, 10), 400, 300, [])).toEqual({ left: 70, top: 274 }); // slid up to stay in
+  });
+
+  it("keeps off its neighbours when a side is free", () => {
+    expect(discAt(box(100, 100, 40, 30), 400, 300, [box(60, 100, 38, 30)])).toEqual({ left: 144, top: 100 });
   });
 });
 

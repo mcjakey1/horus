@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import type { Api, Change, ImportReport, ImportResult, Reference, Tag, Taxonomy } from "./api";
+import type { Api, Change, DupGroup, ImportReport, ImportResult, Reference, Tag, Taxonomy } from "./api";
 import { IMPORTED, noticeIn } from "./importer";
-import { dupRows, wireIntake } from "./intake";
+import { dupRows, folderOf, wireIntake } from "./intake";
 import { createStore, type Store } from "./store";
 import { presetFrom } from "./tagging/model";
 import type { PickerOpts } from "./tagging/picker";
@@ -37,6 +37,7 @@ let store: Store;
 let drop: DropCb;
 let openPicker: Mock<(o: PickerOpts) => void>;
 let show: Mock<(id: string) => void>;
+let review: Mock<(g: DupGroup[]) => void>;
 let off = () => {};
 const body = () => document.querySelector<HTMLElement>("#import-notice [data-body]")!;
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -58,9 +59,10 @@ beforeEach(() => {
   store = createStore({ root: "C:\\lib", references: [R1, E], links: [], boards: [], warning: null, taxonomyReadOnly: false }, tax);
   openPicker = vi.fn<(o: PickerOpts) => void>();
   show = vi.fn<(id: string) => void>();
+  review = vi.fn<(g: DupGroup[]) => void>();
   const win = { onDragDropEvent: vi.fn((cb: DropCb) => ((drop = cb), Promise.resolve(() => {}))) };
   document.elementFromPoint = vi.fn(() => document.body);
-  off = wireIntake(win, document, { api, store, openPicker, notice: noticeIn(document.body), show });
+  off = wireIntake(win, document, { api, store, openPicker, notice: noticeIn(document.body), show, review });
 });
 afterEach(() => {
   off();
@@ -285,7 +287,7 @@ describe("intake", () => {
     paste(document.body, [{ type: "image/png", file }], { "text/uri-list": "https://ex.org/x.png" });
     await flush();
     await flush();
-    expect(body().textContent).toContain("Already in your library: Plate e");
+    expect(body().textContent).toContain("pasted is the same picture as Plate e.");
     body().querySelector<HTMLButtonElement>('[data-dup-show="e"]')!.click();
     expect(show).toHaveBeenCalledWith("e");
     expect(body().querySelector('[data-dup-merge="e"]')).not.toBeNull(); // the paste carried a sourceUrl
@@ -302,13 +304,106 @@ describe("intake", () => {
     expect(body().querySelector('[data-dup-merge="e"]')).toBeNull(); // nothing left to fill
   });
 
+  describe("s1: repeated pictures", () => {
+    const two = () => result({ added: ["n1"], duplicates: [["C:/in/Seq/sq010/sh0080.png", "e"], ["C:/in/Seq/sh0090.png", "e"]] }, [ref("n1")]);
+    const again = (k: string) => body().querySelector<HTMLButtonElement>(`[data-dup-again="${k}"]`)!;
+
+    it("names both pictures, and Add anyway keeps the file's own name and folder", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(two());
+      api.addRepeats = vi.fn(async () => change([ref("e-2", { title: "sh0080" })]));
+      dropAt(1, 1, ["C:/in/Seq"]);
+      await flush();
+      expect(body().textContent).toContain("sh0080 is the same picture as Plate e.");
+      expect(body().textContent).toContain("sh0090 is the same picture as Plate e.");
+      again("0").focus();
+      again("0").click();
+      await flush();
+      expect(api.addRepeats).toHaveBeenCalledWith([{ refId: "e", title: "sh0080", folder: "Seq/sq010" }]);
+      expect(store.refs.has("e-2")).toBe(true);
+      expect(again("0")).toBeNull();
+      expect(body().textContent).toContain("sh0080 is the same picture as Plate e, and is now in the Inbox on its own.");
+      expect(document.activeElement).toBe(again("1")); // the keyboard goes on to the next one
+      store.apply({ ...change([]), removed: ["e-2"] }); // undone: offered again
+      expect(again("0")).not.toBeNull();
+    });
+
+    it("Add all anyway is one call", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(two());
+      api.addRepeats = vi.fn(async () => change([ref("e-2"), ref("e-3")]));
+      dropAt(1, 1, ["C:/in/Seq"]);
+      await flush();
+      again("all").click();
+      await flush();
+      expect(api.addRepeats).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(api.addRepeats).mock.calls[0][0]).toHaveLength(2);
+      expect(body().querySelector("[data-dup-again]")).toBeNull();
+    });
+
+    it("a double-click on Add anyway adds once; after a refusal it can be tried again", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(two());
+      api.addRepeats = vi.fn(async () => Promise.reject("os error 5"));
+      dropAt(1, 1, ["C:/in/Seq"]);
+      await flush();
+      again("0").click();
+      again("0").click();
+      expect(api.addRepeats).toHaveBeenCalledTimes(1);
+      await flush();
+      vi.mocked(api.importPaths).mockResolvedValueOnce(two());
+      dropAt(1, 1, ["C:/in/Seq"]);
+      await flush();
+      again("0").click();
+      expect(api.addRepeats).toHaveBeenCalledTimes(2);
+    });
+
+    it("folderOf: the picked folder's name leads; a file picked by itself has none", () => {
+      expect(folderOf("C:\\in\\Harbour\\night\\a.jpg", ["C:\\in\\Harbour\\"])).toBe("Harbour/night");
+      expect(folderOf("C:/in/a.jpg", ["C:/in/a.jpg"])).toBeUndefined();
+      expect(folderOf("D:/a.jpg", ["D:/"])).toBeUndefined();
+    });
+  });
+
+  it("p12: look-alikes and pictures back from the Trash reach the notice, and Review opens them", async () => {
+    vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n1"], similar: [["n1", "e"]], restored: ["r1"] }, [ref("n1")]));
+    dropAt(1, 1);
+    await flush();
+    expect(body().textContent).toContain("Plate n1 is the same picture as Plate e, in a different file. Both were kept.");
+    expect(body().textContent).toContain("1 picture was in the Trash and is back");
+    body().querySelector<HTMLButtonElement>("[data-review-similar]")!.click();
+    expect(review).toHaveBeenCalledWith([{ ids: ["n1", "e"], certainty: "same" }]);
+  });
+
+  it("two files with one name are told apart by their type, in both kinds of row", async () => {
+    store.apply(change([ref("e", { title: "sky", file: "images/e.hdr" })]));
+    const twin = ref("n1", { title: "sky", file: "images/n1.exr" });
+    vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n1"], similar: [["n1", "e"]], duplicates: [["C:/in/sky.tif", "e"], ["C:/in/sky.hdr", "e"]] }, [twin]));
+    dropAt(1, 1);
+    await flush();
+    expect(body().textContent).toContain("sky (EXR) is the same picture as sky (HDR), in a different file.");
+    expect(body().textContent).toContain("sky (TIF) is the same picture as sky (HDR).");
+    expect(body().textContent).toContain("sky is the same picture as sky."); // one type: nothing to tell apart
+  });
+
+  it("e12: Show files stays open when the notice is written again", async () => {
+    vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n1"], skipped: [["C:/in/x.ai", { kind: "unsupported", detail: "" }]] }, [ref("n1")]));
+    dropAt(1, 1);
+    await flush();
+    const list = () => body().querySelector<HTMLDetailsElement>('[data-keep="files"]')!;
+    list().open = true;
+    const form = body().querySelector<HTMLFormElement>("form[data-intake-note]")!;
+    form.querySelector<HTMLInputElement>('[name="note"]')!.value = "x";
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(body().textContent).toContain("Note saved");
+    expect(list().open).toBe(true);
+  });
+
   it("typed_text_is_text: a typed note and a returned title render as text", async () => {
     delete (window as { __xss?: number }).__xss;
     store.apply(change([ref("e", { title: "<b>t</b>" })]));
     vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n1"], duplicates: [["C:/in/b.jpg", "e"]] }, [ref("n1")]));
     dropAt(10, 10);
     await flush();
-    expect(body().textContent).toContain("Already in your library: <b>t</b>");
+    expect(body().textContent).toContain("b is the same picture as <b>t</b>");
     const note = `<img src=x onerror="window.__xss=1">`;
     const form = body().querySelector<HTMLFormElement>("form[data-intake-note]")!;
     form.querySelector<HTMLInputElement>('[name="note"]')!.value = note;
@@ -344,11 +439,11 @@ describe("dupRows", () => {
   const rep = (id: string): ImportReport => ({ added: [], duplicates: [["C:/in/x.jpg", id]], skipped: [] });
   it("an existing reference lacking the carried sourceUrl gives merge", () => {
     expect(dupRows(rep("e"), store, { sourceUrl: "https://ex.org/x.png" })).toEqual([
-      { existingId: "e", title: "Plate e", action: "merge", fills: ["sourceUrl"] },
+      { index: 0, file: "x", existingId: "e", title: "Plate e", action: "merge", fills: ["sourceUrl"], added: false },
     ]);
   });
   it("no metadata gives show", () => {
-    expect(dupRows(rep("e"), store, {})).toEqual([{ existingId: "e", title: "Plate e", action: "show", fills: [] }]);
+    expect(dupRows(rep("e"), store, {})).toEqual([{ index: 0, file: "x", existingId: "e", title: "Plate e", action: "show", fills: [], added: false }]);
   });
   it("both fields missing gives both fills; a filled field is never overwritten", () => {
     const meta = { note: "moody", sourceUrl: "https://ex.org/x.png" };

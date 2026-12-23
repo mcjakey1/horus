@@ -60,8 +60,8 @@ describe("About (Plan 6 Task 4)", () => {
     const html = aboutHTML(info({ version: "1.2.3" }));
     expect(text(html)).toContain(PRIVACY);
     expect(PRIVACY).toContain("huggingface.co");
-    expect(text(html)).toContain(`Version ${RELEASE_LABEL}`); // the user's ruling: "Version 1.0 beta"
-    expect(RELEASE_LABEL).toBe("1.0 beta");
+    expect(text(html)).toContain(`Version ${RELEASE_LABEL}`); // the user's ruling: "Version 1.1 beta"
+    expect(RELEASE_LABEL).toBe("1.1 beta");
     const d = document.createElement("div");
     d.innerHTML = html;
     expect(d.querySelector(".ab-version")!.getAttribute("title")).toBe("1.2.3"); // the exact build, for a bug report

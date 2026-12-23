@@ -4,13 +4,43 @@
 import type { Api } from "../api";
 import type { Store } from "../store";
 import { mountPicker } from "../tagging/picker";
-import { openLightbox } from "./view";
+import { openLightbox, type Steps } from "./view";
 
 export function openLightboxWithPicker(
   api: Api,
   store: Store,
   refId: string,
-  deps: { beforePicker?(): void; onClose?(): void },
+  /** `list`: the pictures Previous and Next step through (a board's); without one there are no buttons.
+   * `onClose` gets the picture that was showing. */
+  deps: { beforePicker?(): void; onClose?(last: string): void; open?(id: string): void; list?: string[] },
+): { close(): void } {
+  let stepping = false; // the caller's onClose waits for the last picture
+  let cur = openOne(refId);
+  return { close: () => cur.close() };
+
+  function openOne(id: string) {
+    const list = deps.list?.filter((x) => x === id || store.refs.has(x));
+    const at = list?.indexOf(id) ?? -1;
+    const go = (to: string | undefined) =>
+      to === undefined ? undefined : () => {
+        stepping = true;
+        cur.close(); // focus goes back to the opener, which the next one then takes over
+        stepping = false;
+        cur = openOne(to);
+      };
+    return dockOne(api, store, id, {
+      ...deps,
+      steps: list && at >= 0 ? { prev: go(list[at - 1]), next: go(list[at + 1]) } : undefined,
+      onClose: () => void (stepping || deps.onClose?.(id)),
+    });
+  }
+}
+
+function dockOne(
+  api: Api,
+  store: Store,
+  refId: string,
+  deps: { beforePicker?(): void; onClose?(): void; open?(id: string): void; steps?: Steps },
 ): { close(): void } {
   let picker: ReturnType<typeof mountPicker> | null = null;
   const closePicker = () => {
@@ -18,6 +48,9 @@ export function openLightboxWithPicker(
     picker = null;
   };
   return openLightbox(api, store, refId, {
+    open: deps.open,
+    steps: deps.steps,
+    closePicker,
     openPicker: (opts) => {
       deps.beforePicker?.(); // e.g. the Reference view's margin picker closes first
       closePicker();

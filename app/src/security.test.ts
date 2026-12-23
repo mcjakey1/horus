@@ -55,7 +55,7 @@ const halo = (n: string, region = true) => ({
   id: n, operationId: branch.operationId, techniqueId: "halo", branchId: branch.id, suggested: false,
   ...(region ? { region: { x: 0.1, y: 0.2, w: 0.4, h: 0.3 } } : {}),
 });
-const X1 = ref("x1", TITLE, [halo("t1"), { id: "t2", operationId: "xop", suggested: false }], { note: NOTE, credit: CREDIT, creator: CREDIT });
+const X1 = ref("x1", TITLE, [halo("t1"), { id: "t2", operationId: "xop", suggested: false }], { note: NOTE, credit: CREDIT, creator: CREDIT, sourceUrl: `https://x/${TITLE}`, folder: CREDIT });
 const X2 = ref("x2", "Plate B", [halo("t3", false)]);
 const X3 = ref("x3", INBOX_TITLE, [], { note: NOTE });
 const links: Link[] = [{ id: "l1", fromRef: "x1", toRef: "x2", why: WHY }];
@@ -72,7 +72,7 @@ function fakeApi(): Api {
     getSettings: vi.fn(async () => ({ lastLibrary: "C:\\lib", theme: "light" as const, findSimilar: "on" as const, introSeen: true })),
     getTaxonomy: vi.fn(async () => taxonomy),
     related: vi.fn(async (id: string) => [{ id: id === "x1" ? "x2" : "x1", score: 0.5, sharedTechniques: ["halo"], sharedBranches: [branch.id] }]),
-    search: vi.fn(async () => [{ kind: "technique" as const, id: "halo", operationId: branch.operationId, count: 2 }, { kind: "reference" as const, id: "x1" }]),
+    search: vi.fn(async () => ({ hits: [{ kind: "technique" as const, id: "halo", operationId: branch.operationId, count: 2 }, { kind: "reference" as const, id: "x1" }], techniques: 1, references: ["x1"] })),
     assetUrl: (p: string) => `asset://${encodeURIComponent(p)}`,
     similarStatus: vi.fn(async () => status()),
     onSimilarStatus: vi.fn(async () => () => {}),
@@ -81,7 +81,7 @@ function fakeApi(): Api {
     similarByFile: vi.fn(async () => [{ id: "x1", score: 0.8 }]),
     demoExamples: vi.fn(async () => [{ techniqueId: "halo", title: TITLE, path: "C:\\demo\\a.jpg" }]),
     scorePair: vi.fn(async () => ({ id: "x2", score: 0.5, sharedTechniques: ["halo"], sharedBranches: [branch.id] })),
-    lightboxSource: vi.fn(async () => ({ path: "C:\\lib\\images\\x1.jpg", full: true, width: 300, height: 400 })),
+    lightboxSource: vi.fn(async () => ({ path: "C:\\lib\\images\\x1.jpg", full: true, width: 300, height: 400, originalWidth: 300, originalHeight: 400, alpha: false })),
   };
   return new Proxy(base as Api, {
     get: (t, k: string) => (k in t ? t[k as keyof Api] : ((t as unknown as Record<string, unknown>)[k] = vi.fn(async () => undefined))),
@@ -308,7 +308,7 @@ describe("untrusted text renders as text (Plan 6 Task 3)", () => {
     const say = noticeIn(document);
     say(warningHTML(WARNING) + intakeHTML(
       { added: ["x3"], duplicates: [[FILE, "x1"]], skipped: [[FILE, { kind: "unreadable", detail: WARNING }]], warnings: [[FILE, WARNING]] },
-      [{ existingId: "x1", title: TITLE, action: "show", fills: [] }],
+      { dups: [{ index: 0, file: FILE, existingId: "x1", title: TITLE, action: "show", fills: [], added: false }], similar: [[TITLE, FILE]] },
     ));
     const n = document.querySelector("#import-notice")!;
     readsAsText(n, [WARNING, TITLE, `<img src=x onerror="window.__xss=7">.jpg`]);

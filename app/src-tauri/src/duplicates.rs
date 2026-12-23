@@ -1,0 +1,455 @@
+//! Find duplicates: the same picture saved twice, resized or recompressed (A13). A scan the
+//! artist starts; it changes nothing. Pictures are compared by a 64-bit difference hash of the
+//! 256 px thumbnail, and only those that look identical are decoded in full.
+
+use crate::import::decode_srgb;
+use crate::library::{image_path_in, thumb_path_in};
+use crate::model::Reference;
+use image::imageops::{grayscale, thumbnail};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Bits of the 64 that may differ: a resized or recompressed copy stays within `LIKELY_BITS`.
+const LIKELY_BITS: u32 = 4;
+const MAYBE_BITS: u32 = 8;
+/// The hash knows where a picture gets lighter, not by how much, so two different logos on
+/// white can share one. No cell of the 9 x 8 reduction may differ by more than this in any
+/// channel (0 to 255).
+const LIKELY_COLOUR: u8 = 40;
+const MAYBE_COLOUR: u8 = 80;
+/// How far the ratio of width to height may differ: what rounding does to a small copy.
+const RATIO: f32 = 0.02;
+/// Full decodes at a time: each can take several hundred MB.
+const DECODES: usize = 4;
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Certainty {
+    /// The same pixels.
+    Same,
+    Likely,
+    Maybe,
+}
+
+/// `ids[0]` is the one the others were compared with, the first in library order. It can lead
+/// one group of each certainty.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct DupGroup {
+    pub ids: Vec<String>,
+    pub certainty: Certainty,
+}
+
+struct Print<'a> {
+    r: &'a Reference,
+    /// Of the thumbnail's bytes: the same pixels always give the same thumbnail.
+    thumb: blake3::Hash,
+    bits: u64,
+    cells: Vec<u8>,
+}
+
+/// `None` when the thumbnail is missing or damaged: the picture is left out of the scan.
+fn print<'a>(root: &Path, r: &'a Reference) -> Option<Print<'a>> {
+    let bytes = fs::read(thumb_path_in(root, &r.hash, 256).ok()?).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.into_rgb8();
+    let cells = thumbnail(&img, 9, 8);
+    let grey = grayscale(&cells);
+    let mut bits = 0;
+    for y in 0..8 {
+        for x in 0..8 {
+            let lighter = grey.get_pixel(x, y)[0] < grey.get_pixel(x + 1, y)[0];
+            bits = bits << 1 | u64::from(lighter);
+        }
+    }
+    Some(Print {
+        r,
+        thumb: blake3::hash(&bytes),
+        bits,
+        cells: cells.into_raw(),
+    })
+}
+
+/// How sure it is that `a` and `b` are one picture, with the bits they differ by.
+fn compare(a: &Print, b: &Print) -> Option<(u32, Certainty)> {
+    let bits = (a.bits ^ b.bits).count_ones();
+    if bits > MAYBE_BITS {
+        return None;
+    }
+    let ratio = |p: &Print| p.r.width as f32 / p.r.height.max(1) as f32;
+    if (ratio(a) / ratio(b) - 1.0).abs() > RATIO {
+        return None;
+    }
+    let cells = a.cells.iter().zip(&b.cells);
+    let colour = cells.map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+    // The thumbnail of an animation is its first frame.
+    let still = !a.r.animated && !b.r.animated;
+    if still && bits <= LIKELY_BITS && colour <= LIKELY_COLOUR {
+        Some((bits, Certainty::Likely))
+    } else if colour <= MAYBE_COLOUR {
+        Some((bits, Certainty::Maybe))
+    } else {
+        None
+    }
+}
+
+/// `f` of every item on `threads` threads, in order. `None` also where `f` panicked: a decoder
+/// can, on a damaged file, and the scan goes on without that picture.
+fn each<T: Sync, U: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(&T) -> Option<U> + Sync,
+) -> Vec<Option<U>> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = vec![];
+        while let Some((i, item)) = {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            items.get(i).map(|item| (i, item))
+        } {
+            // AssertUnwindSafe: `f` only reads what it shares.
+            let u = panic::catch_unwind(AssertUnwindSafe(|| f(item)));
+            done.push((i, u.ok().flatten()));
+        }
+        done
+    };
+    let mut all: Vec<Option<U>> = items.iter().map(|_| None).collect();
+    std::thread::scope(|s| {
+        let running: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+        for (i, u) in running
+            .into_iter()
+            .flat_map(|t| t.join().unwrap_or_default())
+        {
+            all[i] = u;
+        }
+    });
+    all
+}
+
+/// Every group of two or more, the surest first. References that share a file (`Add anyway`)
+/// are one picture on purpose and are not reported.
+pub fn find(root: &Path, refs: &[Reference]) -> Vec<DupGroup> {
+    let mut seen = HashSet::new();
+    let refs: Vec<&Reference> = refs.iter().filter(|r| seen.insert(&r.hash)).collect();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let prints: Vec<Print> = each(&refs, threads, |r| print(root, r))
+        .into_iter()
+        .flatten()
+        .collect();
+
+    // The same pixels: the same size and thumbnail, then the pictures themselves.
+    let mut alike: HashMap<_, Vec<usize>> = HashMap::new();
+    for (i, p) in prints.iter().enumerate() {
+        let key = (p.r.width, p.r.height, p.thumb);
+        alike.entry(key).or_default().push(i);
+    }
+    let mut check: Vec<usize> = alike
+        .into_values()
+        .filter(|v| v.len() > 1)
+        .flatten()
+        .collect();
+    check.sort();
+    let pixels = each(&check, DECODES, |&i| {
+        let d = decode_srgb(&image_path_in(root, &prints[i].r.file).ok()?).ok()?;
+        // Of an animation only the first frame is decoded, so nothing is the same for sure.
+        (!d.animated).then(|| (d.width, d.height, blake3::hash(d.rgba.as_raw())))
+    });
+    let mut first: HashMap<_, usize> = HashMap::new();
+    let mut same: Vec<(usize, usize)> = vec![]; // (leader, member)
+    for (i, px) in check.into_iter().zip(pixels) {
+        let Some(px) = px else { continue };
+        let leader = *first.entry(px).or_insert(i);
+        if leader != i {
+            same.push((leader, i));
+        }
+    }
+    let members: HashSet<usize> = same.iter().map(|(_, m)| *m).collect();
+    let rest: Vec<usize> = (0..prints.len()).filter(|i| !members.contains(i)).collect();
+    let (likely, rest) = cluster(&prints, rest, Certainty::Likely);
+    let (maybe, _) = cluster(&prints, rest, Certainty::Maybe);
+
+    let mut out = vec![];
+    for (certainty, pairs) in [
+        (Certainty::Same, same),
+        (Certainty::Likely, likely),
+        (Certainty::Maybe, maybe),
+    ] {
+        let mut groups: Vec<(usize, Vec<usize>)> = vec![];
+        let mut at: HashMap<usize, usize> = HashMap::new();
+        for (leader, member) in pairs {
+            let g = *at.entry(leader).or_insert_with(|| {
+                groups.push((leader, vec![leader]));
+                groups.len() - 1
+            });
+            groups[g].1.push(member);
+        }
+        groups.sort_by_key(|g| g.0);
+        out.extend(groups.into_iter().map(|(_, ids)| DupGroup {
+            ids: ids.into_iter().map(|i| prints[i].r.id.clone()).collect(),
+            certainty,
+        }));
+    }
+    out
+}
+
+/// Each picture joins the closest leader it matches, or becomes one. Members are never compared
+/// with each other's matches, so a slow pan can't chain a whole shoot into one group. Returns
+/// the (leader, member) pairs and the leaders.
+// ponytail: every picture against every leader, about 50 million comparisons at 10,000 pictures;
+// a BK-tree if libraries grow past that.
+fn cluster(
+    prints: &[Print],
+    items: Vec<usize>,
+    certainty: Certainty,
+) -> (Vec<(usize, usize)>, Vec<usize>) {
+    let (mut pairs, mut leaders): (Vec<(usize, usize)>, Vec<usize>) = (vec![], vec![]);
+    for i in items {
+        let close = leaders.iter().filter_map(|&l| {
+            let (bits, c) = compare(&prints[l], &prints[i])?;
+            (c == certainty).then_some((bits, l))
+        });
+        match close.min() {
+            Some((_, l)) => pairs.push((l, i)),
+            None => leaders.push(i),
+        }
+    }
+    (pairs, leaders)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::{import_paths, write_thumbs};
+    use image::codecs::jpeg::JpegEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{Rgb, RgbImage, imageops};
+    use std::path::PathBuf;
+
+    /// Soft shapes, different for every `seed`.
+    fn scene(seed: u32, w: u32, h: u32) -> RgbImage {
+        let s = seed as f32;
+        RgbImage::from_fn(w, h, |x, y| {
+            let (x, y) = (x as f32 / w as f32, y as f32 / h as f32);
+            let v = |a: f32, b: f32, c: f32| {
+                let t = (x * a * 7.0 + (y * b * 5.0 + s * c).sin() * 2.0 + s * 1.7).sin();
+                (t * 100.0 + 128.0) as u8
+            };
+            Rgb([v(1.0, 1.3, 0.7), v(1.1, 0.9, 1.9), v(0.8, 1.1, 2.3)])
+        })
+    }
+
+    fn jpeg(path: &Path, img: &RgbImage, quality: u8) {
+        let f = fs::File::create(path).unwrap();
+        img.write_with_encoder(JpegEncoder::new_with_quality(f, quality))
+            .unwrap();
+    }
+
+    /// The same pixels as `save` writes, in other bytes.
+    fn save_fast(path: &Path, img: &RgbImage) {
+        let f = fs::File::create(path).unwrap();
+        let png =
+            PngEncoder::new_with_quality(f, CompressionType::Uncompressed, FilterType::NoFilter);
+        img.write_with_encoder(png).unwrap();
+    }
+
+    /// Imports the files in order; ids are their names without the ending.
+    fn library(make: impl Fn(&Path)) -> (tempfile::TempDir, Vec<Reference>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, root) = (dir.path().join("src"), dir.path().join("library"));
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&root).unwrap();
+        make(&src);
+        let mut files: Vec<PathBuf> = fs::read_dir(&src)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        let mut out = import_paths(&root, &HashMap::new(), &files);
+        assert_eq!(out.references.len(), files.len(), "{:?}", out.report);
+        for r in &mut out.references {
+            r.id = r.title.clone();
+        }
+        (dir, out.references)
+    }
+
+    fn got(dir: &tempfile::TempDir, refs: &[Reference]) -> Vec<(Vec<String>, Certainty)> {
+        let groups = find(&dir.path().join("library"), refs);
+        groups.into_iter().map(|g| (g.ids, g.certainty)).collect()
+    }
+
+    fn ids(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn a_resaved_file_and_a_small_copy_are_found() {
+        // p12: only the metadata changed, or the picture was sent through a chat app
+        let (dir, refs) = library(|src| {
+            let img = scene(1, 900, 600);
+            img.save(src.join("a.png")).unwrap();
+            save_fast(&src.join("b.png"), &img);
+            jpeg(&src.join("c.jpg"), &imageops::thumbnail(&img, 450, 300), 60);
+            scene(2, 900, 600).save(src.join("d.png")).unwrap();
+        });
+        let want = [
+            (ids(&["a", "b"]), Certainty::Same),
+            (ids(&["a", "c"]), Certainty::Likely),
+        ];
+        assert_eq!(got(&dir, &refs), want);
+        // The same picture added again on purpose is not a duplicate.
+        let mut twice = vec![refs[0].clone(), refs[0].clone()];
+        twice[1].id = "a-2".into();
+        assert!(got(&dir, &twice).is_empty());
+    }
+
+    #[test]
+    fn an_animation_is_at_most_maybe_its_first_frame() {
+        let (dir, refs) = library(|src| {
+            let gif = crate::decode::tests::gif;
+            let still = crate::decode::decode(gif(2), "gif").unwrap().rgba;
+            fs::write(src.join("a.gif"), gif(2)).unwrap();
+            still.save(src.join("b.png")).unwrap();
+            fs::write(src.join("c.gif"), gif(3)).unwrap();
+            still.save(src.join("d.bmp")).unwrap();
+        });
+        let want = [
+            (ids(&["b", "d"]), Certainty::Same),
+            (ids(&["a", "b", "c"]), Certainty::Maybe),
+        ];
+        assert_eq!(got(&dir, &refs), want);
+    }
+
+    #[test]
+    fn a_big_change_of_light_is_only_a_maybe() {
+        let (dir, refs) = library(|src| {
+            let img = scene(3, 600, 400);
+            img.save(src.join("a.png")).unwrap();
+            imageops::brighten(&img, 60)
+                .save(src.join("b.png"))
+                .unwrap();
+        });
+        assert_eq!(got(&dir, &refs), [(ids(&["a", "b"]), Certainty::Maybe)]);
+    }
+
+    #[test]
+    fn different_marks_on_white_are_not_duplicates() {
+        let (dir, refs) = library(|src| {
+            let white = || RgbImage::from_pixel(600, 600, Rgb([255; 3]));
+            let (mut round, mut bar) = (white(), white());
+            for (x, y, p) in round.enumerate_pixels_mut() {
+                if x.abs_diff(300).pow(2) + y.abs_diff(300).pow(2) < 150 * 150 {
+                    *p = Rgb([20, 20, 20]);
+                }
+            }
+            for (x, y, p) in bar.enumerate_pixels_mut() {
+                if x.abs_diff(300) < 150 && y.abs_diff(300) < 40 {
+                    *p = Rgb([200, 30, 30]);
+                }
+            }
+            round.save(src.join("a.png")).unwrap();
+            bar.save(src.join("b.png")).unwrap();
+            white().save(src.join("c.png")).unwrap();
+            RgbImage::from_pixel(600, 600, Rgb([0; 3]))
+                .save(src.join("d.png"))
+                .unwrap();
+        });
+        assert!(got(&dir, &refs).is_empty(), "{:?}", got(&dir, &refs));
+    }
+
+    #[test]
+    fn a_missing_thumbnail_is_left_out() {
+        let (dir, refs) = library(|src| {
+            let img = scene(1, 300, 200);
+            img.save(src.join("a.png")).unwrap();
+            save_fast(&src.join("b.png"), &img);
+            image::DynamicImage::from(img)
+                .into_rgba8()
+                .save(src.join("c.png"))
+                .unwrap();
+        });
+        fs::remove_file(thumb_path_in(&dir.path().join("library"), &refs[1].hash, 256).unwrap())
+            .unwrap();
+        assert_eq!(got(&dir, &refs), [(ids(&["a", "c"]), Certainty::Same)]);
+    }
+
+    #[test]
+    fn a_decoder_panic_skips_that_file_only() {
+        let got = each(&[1, 2, 3], 2, |&i| {
+            assert_ne!(i, 2, "a decoder panic");
+            Some(i)
+        });
+        assert_eq!(got, [Some(1), None, Some(3)]);
+    }
+
+    #[test]
+    fn groups_do_not_chain() {
+        let r = |i: u32| Reference {
+            id: i.to_string(),
+            width: 3,
+            height: 2,
+            ..refs_of_one()
+        };
+        let refs: Vec<Reference> = (0..3).map(r).collect();
+        let print = |i: usize, bits| Print {
+            r: &refs[i],
+            thumb: blake3::hash(b""),
+            bits,
+            cells: vec![9; 216],
+        };
+        // 0 to 1 and 1 to 2 are 4 bits apart, 0 to 2 is 8.
+        let prints = [print(0, 0), print(1, 0xF), print(2, 0xFF)];
+        let (pairs, leaders) = cluster(&prints, vec![0, 1, 2], Certainty::Likely);
+        assert_eq!((pairs, leaders.clone()), (vec![(0, 1)], vec![0, 2]));
+        let (pairs, _) = cluster(&prints, leaders, Certainty::Maybe);
+        assert_eq!(pairs, [(0, 2)]);
+    }
+
+    fn refs_of_one() -> Reference {
+        let json = serde_json::json!({"id": "", "title": "", "file": "", "hash": "",
+            "width": 1, "height": 1, "addedAt": "", "tags": []});
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn json_is_what_the_window_expects() {
+        let g = DupGroup {
+            ids: ids(&["a", "b"]),
+            certainty: Certainty::Same,
+        };
+        let want = serde_json::json!({"ids": ["a", "b"], "certainty": "same"});
+        assert_eq!(serde_json::to_value(g).unwrap(), want);
+    }
+
+    /// `cargo test --lib scan_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn scan_speed_at_10000() {
+        let dir = tempfile::tempdir().unwrap();
+        for size in ["256", "1024"] {
+            fs::create_dir_all(dir.path().join("thumbs").join(size)).unwrap();
+        }
+        let numbers: Vec<u32> = (0..10_000).collect();
+        let refs = each(&numbers, 8, |i| {
+            let img = scene(*i, 256, 171);
+            let hash = blake3::hash(&i.to_le_bytes()).to_hex().to_string();
+            write_thumbs(dir.path(), &hash, &img).unwrap();
+            Some(Reference {
+                id: i.to_string(),
+                hash,
+                width: 256,
+                height: 171,
+                ..refs_of_one()
+            })
+        });
+        let refs: Vec<Reference> = refs.into_iter().flatten().collect();
+        let t = std::time::Instant::now();
+        let groups = find(dir.path(), &refs);
+        eprintln!(
+            "10,000 pictures: {:?}, {} groups",
+            t.elapsed(),
+            groups.len()
+        );
+    }
+}

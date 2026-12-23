@@ -31,6 +31,10 @@ export type Reference = {
   height: number;
   addedAt: string;
   tags: Tag[];
+  /** The path inside the imported folder, its name first ("Harbour/night"); "/" on every system. */
+  folder?: string;
+  /** An animated GIF, WebP or PNG: grids mark it, larger views play it. */
+  animated?: boolean;
   /** Absolute paths built in Rust. Pass through `assetUrl`, never concatenate. */
   thumb256: string;
   thumb1024: string;
@@ -40,15 +44,37 @@ export type Link = { id: string; fromRef: string; toRef: string; why: string };
 /** Plan 4: `referenceIds` in board order. */
 export type Board = { id: string; name: string; referenceIds: string[] };
 /** `written`: image file names in board order; `skipped`: [reference id, reason]. */
-export type ExportReport = { written: string[]; credits: string | null; skipped: [string, string][] };
-/** What the lightbox loads: the original (`full`), or a cached PNG preview. */
-export type LightboxSource = { path: string; full: boolean; width: number; height: number };
+export type ExportReport = {
+  written: string[];
+  credits: string | null;
+  skipped: [string, string][];
+  /** The new dated subfolder the files went into, absolute. */
+  folder: string;
+};
+/** What the lightbox loads: the original (`full`), or a cached PNG preview. `width` × `height` is
+ * the loaded picture; zoom percentages are of `originalWidth`. `note` says why it isn't the file
+ * itself: a camera's embedded preview, a reduced copy, or a converted one at full size. */
+export type LightboxSource = {
+  path: string;
+  full: boolean;
+  width: number;
+  height: number;
+  originalWidth: number;
+  originalHeight: number;
+  note?: "rawPreview" | "reduced" | "converted" | null;
+  /** Has transparency: the lightbox offers a backdrop. */
+  alpha: boolean;
+};
+/** A picture in the library's Trash. `boards`: the names it returns to. */
+export type TrashItem = { reference: Reference; removedAt: string; boards: string[] };
 
 export type LibraryView = {
   root: string;
   references: Reference[];
   links: Link[];
   boards: Board[];
+  /** Newest first. Absent in older fakes. */
+  trash?: TrashItem[];
   warning?: string | null;
   /** Demo-seed problems; already joined into `warning`. */
   seedWarnings?: string[];
@@ -63,6 +89,9 @@ export type VerifyReport = { changed: string[]; checked: number; total: number }
 
 /** Plan 6 Task 4: the Help menu's items, as Rust emits them on `menu://action`. */
 export type MenuId = "play-intro" | "about" | "verify";
+
+/** Id, width, height, animated. */
+export type RebuiltSize = [string, number, number, boolean];
 
 /** Plan 6 Task 2. Paths are absolute; ids are reference ids. */
 export type IntegrityReport = {
@@ -130,6 +159,8 @@ export type Change = {
   /** Plan 4: the full lists, set only when a link or a board changed. Absent in older fakes. */
   links?: Link[] | null;
   boards?: Board[] | null;
+  /** The full Trash, set only when it changed. */
+  trash?: TrashItem[] | null;
   canUndo: boolean;
   canRedo: boolean;
 };
@@ -152,6 +183,10 @@ export type Edge = { a: string; b: string; score: number };
 export type Skip =
   | { kind: "unsupported" | "unreadable" | "writeFailed"; detail: string }
   | { kind: "tooLarge"; detail: number }
+  /** A camera RAW with no usable preview, or a HEIC: `detail` is the extension. */
+  | { kind: "raw" | "heic"; detail: string }
+  /** A RAW whose JPEG (`detail`: its file name) sits beside it and was added instead. */
+  | { kind: "rawPaired"; detail: string }
   | { kind: "insideLibrary" };
 
 export type ImportReport = {
@@ -161,6 +196,10 @@ export type ImportReport = {
   warnings?: [string, string][];
   /** Plan 6 D15: Cancel stopped it between files; what was imported before stays. */
   cancelled?: boolean;
+  /** Were in the Trash: brought back with their tags. */
+  restored?: string[];
+  /** [new id, existing id]: a different file with the same pixels. Both are kept. */
+  similar?: [string, string][];
 };
 /** `import://progress`: files done of the import's total (Plan 6 D15). */
 export type ImportProgress = { done: number; total: number };
@@ -173,6 +212,13 @@ export type SaveStatus = { ok: boolean; message?: string };
 export type Hit =
   | { kind: "technique"; id: string; operationId: string; count: number }
   | { kind: "reference"; id: string };
+
+/** `references`: every matching id, best first (`hits` holds the first few). `techniques`: how many
+ * match in all. `corrected`: the words searched instead, when nothing matched as typed. */
+export type SearchResult = { hits: Hit[]; techniques: number; references: string[]; corrected?: string | null };
+
+/** Pictures that look the same: "same" pixels, "likely" a resave or resize, "maybe" to review. */
+export type DupGroup = { ids: string[]; certainty: "same" | "likely" | "maybe" };
 
 export type Settings = {
   lastLibrary: string | null;
@@ -210,8 +256,9 @@ export interface Api {
   graphEdges(k: number): Promise<Edge[]>;
   /** Plan 6 Task 2, "Add them": the open library's orphans as Inbox references, one undo step. */
   recoverOrphans(): Promise<Change>;
-  /** Plan 6 Task 2: the reference ids whose thumbnails were rebuilt after an open. */
-  onThumbsRebuilt(cb: (ids: string[]) => void): Promise<() => void>;
+  /** Plan 6 Task 2: the reference ids whose thumbnails were rebuilt after an open, and the sizes
+   * an older version had read wrongly. */
+  onThumbsRebuilt(cb: (ids: string[], sizes?: RebuiltSize[]) => void): Promise<() => void>;
   // Plan 6 Task 4: the native menu, About and "Verify image files…".
   /** A Help menu item was chosen (File > Open library folder is handled in Rust). */
   onMenu(cb: (id: MenuId) => void): Promise<() => void>;
@@ -231,7 +278,8 @@ export interface Api {
   onImportProgress(cb: (p: ImportProgress) => void): Promise<() => void>;
   /** A pasted image: `name` is a file name (only its last part is kept). */
   importBytes(name: string, bytes: ArrayBuffer | Uint8Array, meta?: IntakeMeta): Promise<ImportResult>;
-  search(q: string): Promise<Hit[]>;
+  /** With `boardId`, only that board's pictures are searched and counted. */
+  search(q: string, boardId?: string | null): Promise<SearchResult>;
   getSettings(): Promise<Settings>;
   /** A patch: only the fields sent change (Rust merges into the stored settings). */
   setSettings(s: Partial<Settings>): Promise<void>;
@@ -250,6 +298,22 @@ export interface Api {
   // Plan 2 Task 5 commands (Task 8 builds against them). Errors are plain strings, e.g. "NameTaken:<id>".
   /** One undo step for the whole list ("Tag like this"). */
   addTags(refId: string, tags: NewTag[]): Promise<Change>;
+  /** One undo step for every reference; a tag a reference already has is not added again. */
+  addTagsTo(refIds: string[], tags: NewTag[]): Promise<Change>;
+  /** To the Trash, off every board, one undo step. Files stay until the Trash is emptied. */
+  trashReferences(ids: string[]): Promise<Change>;
+  /** Back with tags, note, links and board places. */
+  restoreReferences(ids: string[]): Promise<Change>;
+  /** Deletes these for good, Horus's own copies included. Not undoable; clears the undo history. */
+  emptyTrash(ids: string[]): Promise<Change>;
+  /** The same picture again as a reference of its own (a repeated frame), one undo step. */
+  addRepeats(items: { refId: string; title: string; folder?: string }[]): Promise<Change>;
+  /** Saves the region as a new picture linked to its source; `Change.created` is its id. */
+  cropReference(refId: string, region: Region, title: string): Promise<Change>;
+  /** Compares every picture; changes nothing. */
+  findDuplicates(): Promise<DupGroup[]>;
+  /** `keepId` gains the others' tags, notes, links and boards; the others go to the Trash. */
+  mergeReferences(keepId: string, dropIds: string[]): Promise<Change>;
   /** Replaces the tag; sets `suggested: false` (editing confirms). */
   updateTag(refId: string, tagId: string, tag: NewTag): Promise<Change>;
   removeTag(refId: string, tagId: string): Promise<Change>;
@@ -326,7 +390,11 @@ export interface Api {
   onSimilarStatus(cb: (s: SimilarStatus) => void): Promise<() => void>;
 }
 
-const IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "tif", "tiff", "gif"];
+/** What the picker offers; `import.rs` decides by content. */
+const IMAGE_EXTS = [
+  "jpg", "jpeg", "png", "webp", "tif", "tiff", "gif", "bmp", "tga", "hdr", "exr", "psd", "psb", "svg", "pdf",
+  "nef", "dng", "cr2", "cr3", "arw", "raf", "orf", "rw2", "pef", "srw",
+];
 
 export const tauriApi: Api = {
   createLibrary: (path, seedDemo) => invoke("create_library", { path, seedDemo }),
@@ -339,7 +407,7 @@ export const tauriApi: Api = {
   // Headers carry ASCII only, so the metadata travels percent-encoded.
   importBytes: (name, bytes, meta) =>
     invoke("import_bytes", bytes, { headers: { "x-meta": encodeURIComponent(JSON.stringify({ name, ...meta })) } }),
-  search: (q) => invoke("search", { q }),
+  search: (q, boardId) => invoke("search", { q, boardId: boardId ?? null }),
   getSettings: () => invoke("get_settings"),
   setSettings: (s) => invoke("set_settings", { s }),
   systemRamGb: () => invoke("system_ram_gb"),
@@ -354,6 +422,14 @@ export const tauriApi: Api = {
   undo: () => invoke("undo"),
   redo: () => invoke("redo"),
   addTags: (refId, tags) => invoke("add_tags", { refId, tags }),
+  addTagsTo: (refIds, tags) => invoke("add_tags_to", { refIds, tags }),
+  trashReferences: (ids) => invoke("trash_references", { ids }),
+  restoreReferences: (ids) => invoke("restore_references", { ids }),
+  emptyTrash: (ids) => invoke("empty_trash", { ids }),
+  addRepeats: (items) => invoke("add_repeats", { items }),
+  cropReference: (refId, region, title) => invoke("crop_reference", { refId, region, title }),
+  findDuplicates: () => invoke("find_duplicates"),
+  mergeReferences: (keepId, dropIds) => invoke("merge_references", { keepId, dropIds }),
   updateTag: (refId, tagId, tag) => invoke("update_tag", { refId, tagId, tag }),
   removeTag: (refId, tagId) => invoke("remove_tag", { refId, tagId }),
   addTechnique: (t, tag) => invoke("add_technique", { t, tag: tag ?? null }),
@@ -400,7 +476,7 @@ export const tauriApi: Api = {
   similarByFile: (path) => invoke("similar_by_file", { path }),
   onSimilarStatus: (cb) => listen<SimilarStatus>("similar://status", (e) => cb(e.payload)),
   recoverOrphans: () => invoke("recover_orphans"),
-  onThumbsRebuilt: (cb) => listen<string[]>("library://thumbs-rebuilt", (e) => cb(e.payload)),
+  onThumbsRebuilt: (cb) => listen<{ ids: string[]; sizes: RebuiltSize[] }>("library://thumbs-rebuilt", (e) => cb(e.payload.ids, e.payload.sizes)),
   onMenu: (cb) => listen<MenuId>("menu://action", (e) => cb(e.payload)),
   appVersion: () => getVersion(),
   noticesPath: () => resolveResource("THIRD_PARTY_NOTICES.md"),

@@ -41,7 +41,7 @@ function fakeApi(lastLibrary: string | null): Api {
       report: { added: [], duplicates: [], skipped: [] },
       change: { references: [], removed: [], canUndo: false, canRedo: false },
     })),
-    search: vi.fn(async () => []),
+    search: vi.fn(async () => ({ hits: [], techniques: 0, references: [] })),
     getSettings: vi.fn(async () => ({ lastLibrary, theme: "light" as const, findSimilar: "unset" as const, introSeen: true })),
     setSettings: vi.fn(async () => {}),
     systemRamGb: vi.fn(async () => 16),
@@ -79,7 +79,15 @@ function fakeApi(lastLibrary: string | null): Api {
     deleteBoard: vi.fn(),
     exportBoard: vi.fn(),
     scorePair: vi.fn(),
-    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1, height: 1 })),
+    addTagsTo: vi.fn(),
+    trashReferences: vi.fn(),
+    restoreReferences: vi.fn(),
+    emptyTrash: vi.fn(),
+    addRepeats: vi.fn(),
+    cropReference: vi.fn(),
+    findDuplicates: vi.fn(),
+    mergeReferences: vi.fn(),
+    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1, height: 1, originalWidth: 1, originalHeight: 1, alpha: false })),
     intakeBusy: vi.fn(async () => {}),
     retrySave: vi.fn(async () => {}),
     exitWithoutSaving: vi.fn(async () => {}),
@@ -397,6 +405,26 @@ describe("boot wiring (Task 9)", () => {
     view.destroy();
   });
 
+  it("horus:show-matches opens the Library on those pictures, from any view", async () => {
+    const mk = (id: string): Reference => ({
+      id, title: `Plate ${id}`, file: `images/${id}.jpg`, hash: id, width: 3, height: 4,
+      addedAt: "2026-11-25T00:00:00Z", tags: [], thumb256: id, thumb1024: id,
+    });
+    const library: LibraryView = { root: "C:/lib", references: ["a", "b", "c"].map(mk), links: [], boards: [], warning: null, taxonomyReadOnly: false };
+    const api: Api = { ...fakeApi("C:/lib"), openLibrary: vi.fn(async () => library), getTaxonomy: vi.fn(async () => seedJson as unknown as Taxonomy) };
+    const view = await boot(document.body, api);
+    await view.ready;
+    const fire = () => document.dispatchEvent(new CustomEvent("horus:show-matches", { detail: { ids: ["c", "a"], label: "moody" } }));
+    fire();
+    expect(document.body.dataset.view).toBe("inbox");
+    expect($('[data-mode="matches"]').getAttribute("aria-pressed")).toBe("true");
+    expect([...document.querySelectorAll<HTMLElement>(".inbox-tile")].map((t) => t.dataset.id)).toEqual(["c", "a"]);
+    view.destroy();
+    document.body.dataset.view = "reference";
+    fire(); // the listener left with the app
+    expect(document.body.dataset.view).toBe("reference");
+  });
+
   it("a finished Inbox shows the empty copy on return, with no picker docked (QA F2)", async () => {
     const full: Tag = { id: "t1", operationId: "differentiate", techniqueId: "chiaroscuro", branchId: "differentiate.feature", suggested: false };
     const mk = (id: string, tags: Tag[] = []): Reference => ({
@@ -469,6 +497,15 @@ describe("rebuilt thumbnails (Plan 6 Task 2)", () => {
     reloadThumbs(document, api, store, ["a"]);
     expect(set.sort()).toEqual(["asset://C:/t/1024/a.jpg", "asset://C:/t/256/a.jpg"]);
   });
+
+  it("a rebuild corrects the sizes in the open window, and nothing else about the picture", () => {
+    const r = { id: "a", title: "Mine", file: "a.nef", hash: "a", width: 160, height: 120, addedAt: "", tags: [], thumb256: "", thumb1024: "" };
+    const store = createStore({ root: "C:/t", references: [r], links: [], boards: [], taxonomyReadOnly: false }, seedJson as unknown as Taxonomy);
+    store.canUndo = true;
+    reloadThumbs(document, { assetUrl: (p: string) => p } as unknown as Api, store, [], [["a", 6016, 4016, false], ["gone", 1, 1, false]]);
+    expect([...store.refs.values()]).toEqual([{ ...r, width: 6016, height: 4016, animated: false }]);
+    expect(store.canUndo).toBe(true);
+  });
 });
 
 describe("the intro in boot (Plan 6 Task 4, R12)", () => {
@@ -539,7 +576,7 @@ describe("the Help menu (Plan 6 Task 4)", () => {
     menu("about");
     await vi.waitFor(() => expect(document.querySelector(".about")).not.toBeNull());
     expect(document.querySelector(".settings:not(.about)")).toBeNull();
-    expect(document.querySelector(".about")!.textContent).toContain("Version 1.0 beta");
+    expect(document.querySelector(".about")!.textContent).toContain("Version 1.1 beta");
     expect(document.querySelector(".about .ab-version")!.getAttribute("title")).toBe("1.0.0");
     view.destroy();
     expect(document.querySelector(".about")).toBeNull();

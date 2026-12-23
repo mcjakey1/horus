@@ -1,6 +1,8 @@
 pub mod commands;
 pub mod correlate;
+pub mod decode;
 pub mod demo;
+pub mod duplicates;
 pub mod edit;
 pub mod export;
 pub mod history;
@@ -10,6 +12,8 @@ pub mod integrity;
 pub mod library;
 pub mod menu;
 pub mod model;
+pub mod pending;
+pub mod previews;
 pub mod saver;
 pub mod search;
 pub mod settings;
@@ -148,6 +152,14 @@ pub fn run() {
             commands::similar::similar_by_text,
             commands::similar::similar_by_file,
             commands::add_tags,
+            commands::library_edit::add_tags_to,
+            commands::library_edit::trash_references,
+            commands::library_edit::restore_references,
+            commands::library_edit::empty_trash,
+            commands::library_edit::add_repeats,
+            commands::library_edit::crop_reference,
+            commands::library_edit::find_duplicates,
+            commands::library_edit::merge_references,
             commands::update_tag,
             commands::remove_tag,
             commands::set_field,

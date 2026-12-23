@@ -126,7 +126,7 @@ export function mountLinkEditor(
     const q = $<HTMLInputElement>(".le-q");
     const list = candidates(q.value).slice(0, 50);
     $(".le-opts").innerHTML = list
-      .map((r, k) => `<li role="option" id="${name}-o${k}" data-r="${esc(r.id)}" aria-selected="${k === st.active}">${esc(r.title)}</li>`)
+      .map((r, k) => `<li role="option" id="${name}-o${k}" data-r="${esc(r.id)}" aria-selected="${k === st.active}"><img src="${esc(api.assetUrl(r.thumb256))}" alt="" loading="lazy">${esc(r.title)}</li>`)
       .join("");
     if (list.length) {
       const id = `${name}-o${Math.min(st.active, list.length - 1)}`;

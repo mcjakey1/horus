@@ -63,4 +63,58 @@ describe("windowed grid", () => {
     grid.update([]);
     expect(g.querySelectorAll("[data-i]")).toHaveLength(0);
   });
+
+  const named = (id: string) => {
+    const b = document.createElement("button");
+    b.dataset.id = id;
+    return b;
+  };
+  const list = (n: number) => Array.from({ length: n }, (_, i) => `r${i}`);
+  const at = () => (document.activeElement as HTMLElement).dataset.id;
+
+  it("s2: with a key, focus follows the item when an update moves it, even out of the window", () => {
+    const g = box(800, 300);
+    const all = list(500);
+    const grid = mountWindowedGrid(g, { items: all, tile: 100, gap: 8, render: named, key: (x) => x });
+    g.querySelector<HTMLElement>('[data-id="r3"]')!.focus();
+    grid.update(["r3", ...all.filter((x) => x !== "r3")]);
+    expect(at()).toBe("r3");
+    grid.update([...all.filter((x) => x !== "r3"), "r3"]); // far below the window
+    expect(at()).toBe("r3");
+    expect((document.activeElement as HTMLElement).dataset.i).toBe("499");
+  });
+
+  it("with a key, a removed item hands focus to its neighbour, the last one included", () => {
+    const g = box(800, 600);
+    const grid = mountWindowedGrid(g, { items: list(4), tile: 100, gap: 8, render: named, key: (x) => x });
+    g.querySelector<HTMLElement>('[data-id="r1"]')!.focus();
+    grid.update(["r0", "r2", "r3"]);
+    expect(at()).toBe("r2");
+    g.querySelector<HTMLElement>('[data-id="r3"]')!.focus();
+    grid.update(["r0", "r2"]);
+    expect(at()).toBe("r2");
+  });
+
+  it("s8: a drop point maps to a slot: gaps, the blank end of a row, and under the last row", () => {
+    const g = box(324, 600); // 3 columns of 100 + 8
+    const grid = mountWindowedGrid(g, { items: list(5), tile: 100, gap: 8, foot: 20, render: named, key: (x) => x });
+    const slot = (x: number, y: number) => grid.slotAt(x, y).index;
+    expect(slot(10, 10)).toBe(0);
+    expect(slot(104, 10)).toBe(1); // the gap between tiles 0 and 1
+    expect(slot(90, 10)).toBe(1); // the right half of tile 0
+    expect(slot(320, 10)).toBe(3); // the end of row 0
+    expect(slot(300, 140)).toBe(5); // the blank place after the last tile
+    expect(slot(10, 500)).toBe(5); // below everything
+    expect(grid.slotAt(300, 140)).toEqual({ index: 5, x: 212, y: 128, h: 100 });
+  });
+
+  it("setTile changes the columns; scrollTo leaves a visible item where it is", () => {
+    const g = box(324, 300);
+    const grid = mountWindowedGrid(g, { items: list(90), tile: 100, gap: 8, render: named });
+    expect(grid.cols()).toBe(3);
+    grid.scrollTo(4);
+    expect(g.scrollTop).toBe(0);
+    grid.setTile(50);
+    expect(grid.cols()).toBe(5);
+  });
 });

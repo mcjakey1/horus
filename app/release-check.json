@@ -1,11 +1,11 @@
 {
   "textures": "img-element",
   "budgetBytes": {
-    "nsis": 30381314,
-    "msi": 34963456,
-    "dmg": 40080072,
-    "appimage": 122748869,
-    "deb": 38411772
+    "nsis": 34285041,
+    "msi": 40473805,
+    "dmg": 44917249,
+    "appimage": 128110532,
+    "deb": 44346687
   },
-  "budgetNote": "Measured size plus 10% per installer (R9). Windows from Plan 6 Task 8's release build (NSIS 27,619,376 B, MSI 31,784,960 B). DMG 36,436,429 B, AppImage 111,589,880 B and deb 34,919,792 B from CI run 46078049599 (ci/plan6-release a54e17b)."
+  "budgetNote": "Measured size plus 10% per installer (R9). Windows from the 1.1.0 release build (NSIS 31,168,219 B, MSI 36,794,368 B; the picture decoders added about 4 MB). DMG 40,833,863 B, AppImage 116,464,120 B and deb 40,315,170 B from CI run 51390831447 (artist-update ad7d28c)."
 }

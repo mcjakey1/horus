@@ -6,10 +6,10 @@ import type { DataSource } from "../data";
 import { esc } from "../esc";
 import { NODE, TREE_BAND } from "../graph/constants";
 import { clipLabel, mountCanvasOrFallback, type Scene, type SceneEdge, type SceneNode } from "../graph/frame";
-import { blockTech, labelRows, layoutTree } from "../graph/layout-tree";
+import { blockTech, labelRows, layoutTree, type Placed } from "../graph/layout-tree";
 import { canvasKeys, move } from "../graph/navigate";
 import { createScene } from "../graph/scene";
-import { buildTaxGraph, type TaxGraph } from "../graph/taxgraph";
+import { buildTaxGraph, type TaxGraph, type TaxNode } from "../graph/taxgraph";
 import { opInk, opLabel } from "../ops";
 import type { ViewHandle } from "../views";
 import { renderInspector, sayError, selectionOf } from "./inspector";
@@ -26,6 +26,44 @@ const HAIR = "var(--line-2)"; // connectors (DESIGN's structural rule)
  * --line-2 was 1.57:1 (final review I7). Operation squares always take their own ink. */
 const OFF = "var(--ink-3)";
 const WHOLE: Region = { x: 0, y: 0, w: 1, h: 1 };
+
+/** A zoomed branch draws at most this many pictures under a technique, so one long column can't
+ * shrink the rest; the side panel shows them all. */
+const ZOOM_REFS = 4;
+const ZOOM_NODE = 2 * NODE;
+/** Its rows of names are this much further apart, so that names on neighbouring rows never hide each other. */
+const ZOOM_ROWS = 1.25;
+
+/** Closer bands and larger pictures than the whole tree's, so one branch fills the view. */
+function layoutBranch(g: TaxGraph): Placed {
+  const p: Placed = new Map();
+  const techs = [...g.nodes.values()].filter((n) => n.kind === "tech");
+  for (const n of g.nodes.values()) if (n.kind === "op" || n.kind === "branch") p.set(n.id, { x: 0, y: n.kind === "op" ? 0 : ZOOM_NODE });
+  // The 3 rows of names keep their size on screen while a wide branch is drawn smaller.
+  const names = Math.max(165, 20 * techs.length);
+  techs.forEach((t, i) => {
+    const x = (i - (techs.length - 1) / 2) * 1.25 * ZOOM_NODE;
+    p.set(t.id, { x, y: 2 * ZOOM_NODE });
+    (g.children.get(t.id) ?? []).forEach((r, k) => p.set(r, { x, y: 2 * ZOOM_NODE + names + (0.5 + 1.1 * k) * ZOOM_NODE }));
+  });
+  return p;
+}
+
+/** One branch on its own: its operation, its techniques, and their pictures on the scoped board. */
+function oneBranch(g: TaxGraph, branch: string, inScope: (refId: string) => boolean): TaxGraph {
+  const b = g.nodes.get(branch) as Extract<TaxNode, { kind: "branch" }>;
+  const out: TaxGraph = { nodes: new Map(), children: new Map() };
+  const add = (id: string, kids: string[]) => out.nodes.set(id, g.nodes.get(id)!) && out.children.set(id, kids);
+  add(`op:${b.opId}`, [branch]);
+  const techs = g.children.get(branch) ?? [];
+  add(branch, techs);
+  for (const t of techs) {
+    const refs = (g.children.get(t) ?? []).filter((id) => inScope((g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>).refId)).slice(0, ZOOM_REFS);
+    add(t, refs);
+    refs.forEach((r) => add(r, []));
+  }
+  return out;
+}
 
 /** The selection's path: its operation, branch, technique and reference node ids. */
 function pathOf(g: TaxGraph, sel: string | null): { op: string | null; ids: Set<string> } {
@@ -62,7 +100,7 @@ export function mountTree(
 ): ViewHandle {
   host.classList.add("tree");
   host.innerHTML = `<div class="tree-main">
-    <div class="tree-bar"><button class="text-btn tree-all" aria-pressed="${showAllSession}">Show all references</button></div>
+    <div class="tree-bar"><button class="text-btn tree-whole">Whole tree</button><button class="text-btn tree-all" aria-pressed="${showAllSession}">Show all references</button></div>
     <div class="tree-stage"></div>
   </div><aside class="insp" aria-label="Inspector"></aside>`;
   const stage = host.querySelector<HTMLElement>(".tree-stage")!;
@@ -72,7 +110,10 @@ export function mountTree(
   let scene: Scene | null = null;
   let dead = false;
   let sel: string | null = null;
+  let zoomed: string | null = null; // the one branch drawn, chosen in the side panel; null is the whole tree
+  let fitted: string | null = null; // the `zoomed` the camera last fitted
   let g: TaxGraph = buildTaxGraph(data.get());
+  let drawn = g; // what the canvas shows: `g`, or the zoomed branch with its first few pictures
   let shown = false;
   let stale = false;
   let fitOnShow = false;
@@ -91,6 +132,10 @@ export function mountTree(
   const expandedFor = (id: string | null): Set<string> | "all" => {
     if (showAllSession) return "all";
     const n = id ? g.nodes.get(id) : undefined;
+    const under = zoomed ? (g.children.get(zoomed) ?? []) : [];
+    const at = n?.kind === "ref" ? `tech:${n.via.techId}` : (id ?? "");
+    if (zoomed && (!id || at === zoomed || under.includes(at))) return new Set(under);
+    zoomed = null; // the selection left it
     return n?.kind === "tech" ? new Set([n.id]) : n?.kind === "ref" ? new Set([`tech:${n.via.techId}`]) : new Set();
   };
 
@@ -104,7 +149,7 @@ export function mountTree(
     renderInspector(insp, s, selectionOf(sel), {
       editable: editing(),
       openReference: deps.openReference,
-      select: (x) => select(x?.id ?? null),
+      select: (x) => (x?.kind === "branch" ? zoomTo(x.id) : select(x?.id ?? null)),
       assetUrl: (p) => deps.api.assetUrl(p),
       api: deps.api,
       apply: deps.apply,
@@ -112,29 +157,33 @@ export function mountTree(
       focusCanvas: () => stage.querySelector("canvas")?.focus(),
     });
     if (!scene) return;
-    const placed = layoutTree(g);
-    const rows = labelRows(g, placed); // labels on 3 staggered rows in each band (I1)
+    const view = (drawn = zoomed && g.nodes.has(zoomed) ? oneBranch(g, zoomed, s.inScope) : g);
+    const placed = view === g ? layoutTree(g) : layoutBranch(view);
+    const rows = labelRows(view, placed); // labels on 3 staggered rows in each band (I1)
     const path = pathOf(g, sel);
     const ink = path.op ? opInk(s.tax, path.op).base : HAIR;
     const colorOf = (id: string) => (path.op && path.ids.has(id) ? ink : OFF); // a technique with no branch has no path ink
     const opOfBranch = (b: string) => s.tax.branches.find((x) => x.id === b)?.operationId ?? "";
     const nodes: SceneNode[] = [];
-    for (const n of g.nodes.values()) {
+    /** A zoomed technique with more pictures than are drawn says so. */
+    const more = (n: TaxNode) =>
+      view !== g && n.kind === "tech" && n.count > ZOOM_REFS ? ` · ${ZOOM_REFS} of ${n.count}` : "";
+    for (const n of view.nodes.values()) {
       const { x, y } = placed.get(n.id)!;
       if (n.kind === "ref") {
         const ref = s.refs.get(n.refId)!;
         nodes.push({
-          id: n.id, kind: "ref", x, y, size: NODE, url: ref.thumb256, aspect: ref.width / ref.height || 3 / 4, // url is raw: the scene runs assetUrl
+          id: n.id, kind: "ref", x, y, size: view === g ? NODE : ZOOM_NODE, url: ref.thumb256, aspect: ref.width / ref.height || 3 / 4, // url is raw: the scene runs assetUrl
           ...(s.inScope(n.refId) ? {} : { dim: true }),
           outline: { region: n.via.region ?? WHOLE, color: opInk(s.tax, opOfBranch(n.via.branchId)).base, state: n.via.state },
         });
       } else {
-        const label = n.kind === "op" ? opLabel(s.tax, n.opId).name
+        const label = n.kind === "op" ? opLabel(s.tax, n.opId).plain
           : n.kind === "branch" ? (s.tax.domains.find((d) => d.id === n.domainId)?.name ?? n.domainId)
           : (s.tax.techniques.find((t) => t.id === n.techId)?.name ?? n.techId);
         nodes.push({
-          id: n.id, kind: n.kind, x, y, size: SIZE[n.kind], color: n.kind === "op" ? opInk(s.tax, n.opId).base : colorOf(n.id), label: clipLabel(label),
-          labelRow: rows.get(n.id)!,
+          id: n.id, kind: n.kind, x, y, size: SIZE[n.kind], color: n.kind === "op" ? opInk(s.tax, n.opId).base : colorOf(n.id), label: clipLabel(label) + more(n),
+          labelRow: rows.get(n.id)! * (view === g ? 1 : ZOOM_ROWS),
         });
       }
     }
@@ -154,9 +203,9 @@ export function mountTree(
     };
     // One expanded technique's block hangs from one joint above it; only the selected reference
     // gets its own connector, an elbow from that joint, so 1,000 references draw no fan (I5).
-    const block = blockTech(g);
+    const block = view === g ? blockTech(g) : null;
     const top = 3 * TREE_BAND - NODE; // above the block's first row, below the label rows
-    for (const [parent, kids] of g.children) {
+    for (const [parent, kids] of view.children) {
       const a = placed.get(parent)!;
       if (parent === block) {
         joint(`j:rf:${parent}`, a.x, top);
@@ -191,6 +240,8 @@ export function mountTree(
     scene.setNodes(nodes);
     scene.setEdges(edges);
     scene.select(sel);
+    if (zoomed !== fitted) scene.fitAll(zoomed ? LABEL_FIT / 4 : LABEL_FIT); // into a branch, or back out of it
+    fitted = zoomed;
   }
 
   /** A reference outside the board scope: dimmed, never selected (audit row 10). */
@@ -208,6 +259,16 @@ export function mountTree(
     render();
   }
 
+  function zoomTo(id: string) {
+    zoomed = id;
+    select(id);
+  }
+  host.querySelector(".tree-whole")!.addEventListener("click", () => {
+    zoomed = fitted = null;
+    render();
+    scene?.fitAll(LABEL_FIT); // a camera the artist moved goes back too
+  }, { signal: life.signal });
+
   allBtn.addEventListener("click", () => {
     showAllSession = !showAllSession;
     allBtn.setAttribute("aria-pressed", String(showAllSession));
@@ -219,9 +280,11 @@ export function mountTree(
       move: (dir) => {
         // Out-of-scope references are stepped over in the same direction (Plan 4 T6 M3); a refused
         // first child walks on to its next sibling. Parents are never references, so never refused.
+        // So are the pictures a zoomed technique has but doesn't draw.
         const step = dir === "child" ? "next" : dir;
+        const skip = (id: string) => refused(id) || (id.startsWith("ref:") && !drawn.nodes.has(id));
         let next = move(g, sel, dir);
-        for (let n = g.nodes.size; next && refused(next) && n > 0; n--) next = move(g, next, step);
+        for (let n = g.nodes.size; next && skip(next) && n > 0; n--) next = move(g, next, step);
         if (next) select(next);
       },
       // With a selection, Enter is the scene's: it emits `activate` (carry-in 1). With none, Enter

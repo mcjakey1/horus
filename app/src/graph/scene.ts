@@ -30,6 +30,7 @@ import {
 } from "./frame";
 import type { SpatialGrid } from "./spatial";
 import { TexCache } from "./texcache";
+import { valueCanvas, valueOn } from "../value";
 
 type Pixi = typeof PixiNS;
 
@@ -188,7 +189,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
         // ("contains cross-origin data"). Tauri's asset protocol answers with the window's origin.
         img.crossOrigin = "anonymous";
         img.decoding = "async";
-        img.onload = () => resolve(PIXI.Texture.from(img, true));
+        img.onload = () => resolve(PIXI.Texture.from(valueOn() ? valueCanvas(img) : img, true));
         img.onerror = () => reject(new Error(`thumbnail failed: ${url}`));
         img.src = api.assetUrl(url); // img-src governs this, not connect-src (audit row 3)
       }),
@@ -551,6 +552,16 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     dirty = true;
   });
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  // Value view: only the pictures change, so they load again in values; inks and names stay.
+  let inValue = valueOn();
+  const valueObserver = new MutationObserver(() => {
+    if (inValue === valueOn()) return;
+    inValue = !inValue;
+    clearObjs();
+    tex.clear();
+    dirty = true;
+  });
+  valueObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
   // Names built before the serif web font loads keep the fallback's measure and face (a cut last
   // glyph, a lighter name) until rebuilt: rebuild once it is ready (design quick look 2, Tree at 760).
   void document.fonts
@@ -640,6 +651,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       life.abort();
       unwireContext();
       themeObserver.disconnect();
+      valueObserver.disconnect();
       resize?.disconnect();
       app.ticker.remove(tick);
       perf?.();

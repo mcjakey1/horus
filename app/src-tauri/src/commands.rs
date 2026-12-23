@@ -10,27 +10,34 @@ use crate::hooks;
 use crate::import::{self, ImportReport};
 use crate::integrity::{self, IntegrityReport};
 use crate::library::{Library, LibraryError, SUBFOLDER, thumb_path_in};
-use crate::model::{Board, LibraryData, Link, Reference, Region, Tag};
+use crate::model::{Board, LibraryData, Link, Reference, Region, Tag, Trashed};
+use crate::pending::{self, Pending};
+use crate::previews;
 use crate::saver::{self, Debounce, SAVE_DEBOUNCE_MS};
-use crate::search::{self, Hit};
+use crate::search::{self, SearchResult};
 use crate::settings::{self, Settings, SettingsPatch};
 use crate::taxonomy::{
     Branch, BranchTechnique, CustomError, Domain, Operation, TaxSource, Taxonomy, free_id, name_key,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+pub mod library_edit;
+#[cfg(test)]
+mod pictures_tests;
 pub mod similar;
 pub mod taxonomy_edit;
 
 /// The open library and everything that lives and dies with it.
 struct Open {
+    /// Which open this is, so a rebuild knows a library that was closed and opened again.
+    number: u64,
     lib: Library,
     tax: Taxonomy,
     index: Index,
@@ -54,6 +61,10 @@ pub struct AppState {
     import_cancel: AtomicBool,
     /// Imports queue here for their whole run: thumbnail temp names are fixed per hash.
     import_gate: Mutex<()>,
+    /// How many wait for the gate: the rebuild lets them go first (a Mutex is not fair).
+    gate_waiting: AtomicUsize,
+    /// How many libraries were opened (`Open.number`).
+    opens: AtomicU64,
     /// Serialises the settings read-merge-write.
     settings: Mutex<()>,
     config_dir: PathBuf,
@@ -89,6 +100,8 @@ impl AppState {
             intake_busy: AtomicBool::new(false),
             import_cancel: AtomicBool::new(false),
             import_gate: Mutex::new(()),
+            gate_waiting: AtomicUsize::new(0),
+            opens: AtomicU64::new(0),
             settings: Mutex::new(()),
             config_dir,
             cache_dir,
@@ -129,6 +142,31 @@ impl ReferenceView {
     }
 }
 
+/// A picture in the Trash, and the names of the boards it returns to.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashItem {
+    reference: ReferenceView,
+    removed_at: String,
+    boards: Vec<String>,
+}
+
+/// Newest first; a hidden reference (see `visible`) is never sent.
+fn trash_view(lib: &Library) -> Vec<TrashItem> {
+    let name = |id: &String| {
+        let b = lib.data.boards.iter().find(|b| b.id == *id);
+        b.map(|b| b.name.clone())
+    };
+    let items = lib.data.trash.iter().rev().filter_map(|t| {
+        Some(TrashItem {
+            reference: ReferenceView::new(&lib.root, t.reference.clone()).ok()?,
+            removed_at: t.removed_at.clone(),
+            boards: t.boards.iter().filter_map(|p| name(&p.board_id)).collect(),
+        })
+    });
+    items.collect()
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryView {
@@ -136,6 +174,7 @@ pub struct LibraryView {
     references: Vec<ReferenceView>,
     links: Vec<Link>,
     boards: Vec<Board>,
+    trash: Vec<TrashItem>,
     warning: Option<String>,
     /// Demo-seed problems (unknown names, skipped images); also joined into `warning`.
     seed_warnings: Vec<String>,
@@ -162,6 +201,8 @@ pub struct Change {
     /// Plan 4: the full lists, only when a link or a board changed. Both stay small.
     pub links: Option<Vec<Link>>,
     pub boards: Option<Vec<Board>>,
+    /// The full Trash, only when it changed (or a board it names did).
+    pub trash: Option<Vec<TrashItem>>,
     pub can_undo: bool,
     pub can_redo: bool,
 }
@@ -351,7 +392,10 @@ struct Gate<'a, R: Runtime> {
 }
 
 fn hold_gate<R: Runtime>(app: &AppHandle<R>) -> Gate<'_, R> {
-    let guard = Some(lock(&app.state::<AppState>().inner().import_gate));
+    let st = app.state::<AppState>().inner();
+    st.gate_waiting.fetch_add(1, Ordering::SeqCst);
+    let guard = Some(lock(&st.import_gate));
+    st.gate_waiting.fetch_sub(1, Ordering::SeqCst);
     Gate { app, guard }
 }
 
@@ -441,6 +485,23 @@ fn flush_for_switch(open: &mut Option<Open>) -> Result<(), String> {
     }
 }
 
+/// Adds what a newer Horus ships to an older library's techniques, once (A18), and saves it.
+/// Not an undo step. If it can't be saved the library stays as it was, for the next open.
+fn upgrade_taxonomy(tax: &mut Taxonomy, root: &Path, seed: &Path) {
+    let mut new = tax.clone();
+    let done = Taxonomy::load(seed).and_then(|seed| {
+        if new.upgrade(&seed) {
+            new.save(&root.join("taxonomy.json"))
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    });
+    match done {
+        Ok(()) => *tax = new,
+        Err(e) => eprintln!("Couldn't add the new techniques: {e}"),
+    }
+}
+
 /// Shared tail of create and open, under the state lock: load the taxonomy (falling back to
 /// its backup, then to the read-only seed), index, allow the library's image folders in the
 /// asset scope, flush the library it replaces, and make it the open one with a fresh history.
@@ -461,7 +522,7 @@ fn install<R: Runtime>(
         );
     }
     // A damaged taxonomy never blocks opening.
-    let (tax, tax_source) = Taxonomy::load_with_fallback(&lib.root, &st.seed_taxonomy)?;
+    let (mut tax, tax_source) = Taxonomy::load_with_fallback(&lib.root, &st.seed_taxonomy)?;
     match tax_source {
         TaxSource::File => {}
         TaxSource::Backup => warnings.push(TAX_BACKUP.into()),
@@ -469,15 +530,16 @@ fn install<R: Runtime>(
     }
     if let Err(errs) = tax.validate() {
         warnings.push(format!("The taxonomy has problems: {}.", errs.join("; ")));
+    } else if tax_source == TaxSource::File {
+        upgrade_taxonomy(&mut tax, &lib.root, &st.seed_taxonomy);
     }
-    // Only the image folders: the window never needs library.json, taxonomy.json or anything
-    // else in or beside the root. ponytail: a previously opened library stays in the scope
-    // until restart; forbid it on switch if that ever matters.
-    for dir in ["images", "thumbs"] {
-        app.asset_protocol_scope()
-            .allow_directory(lib.root.join(dir), true)
-            .map_err(|e| format!("Could not give the window access to the library: {e}"))?;
-    }
+    // Only the thumbnails: the window never needs library.json, taxonomy.json or anything
+    // else in or beside the root, and an original only when `for_window` lets it through.
+    // ponytail: a previously opened library stays in the scope until restart; forbid it on
+    // switch if that ever matters.
+    app.asset_protocol_scope()
+        .allow_directory(lib.root.join("thumbs"), true)
+        .map_err(|e| format!("Could not give the window access to the library: {e}"))?;
     let references: Vec<ReferenceView> = lib
         .data
         .references
@@ -495,6 +557,7 @@ fn install<R: Runtime>(
         references,
         links: lib.data.links.clone(),
         boards: lib.data.boards.clone(),
+        trash: trash_view(&lib),
         warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
         seed_warnings,
         taxonomy_read_only: tax_source == TaxSource::SeedReadOnly,
@@ -503,6 +566,7 @@ fn install<R: Runtime>(
     // Again here: an edit can land after the caller's first flush (edits skip the gate).
     flush_for_switch(open)?;
     *open = Some(Open {
+        number: st.opens.fetch_add(1, Ordering::SeqCst),
         index: Index::build(&visible(&lib)),
         lib,
         tax,
@@ -547,8 +611,8 @@ pub fn create_library<R: Runtime>(
     // B4: with no lock held, Ok or Err, for whichever library is open now.
     trace_step("start_hook");
     similar::start_hook(&app);
-    if let Ok(view) = &r {
-        spawn_rebuild(&app, view);
+    if r.is_ok() {
+        spawn_rebuild(&app);
     }
     r
 }
@@ -623,8 +687,8 @@ pub fn open_library<R: Runtime>(app: AppHandle<R>, path: String) -> Result<Libra
     // B4: with no lock held, Ok or Err, for whichever library is open now.
     trace_step("start_hook");
     similar::start_hook(&app);
-    if let Ok(view) = &r {
-        spawn_rebuild(&app, view);
+    if r.is_ok() {
+        spawn_rebuild(&app);
     }
     r
 }
@@ -649,6 +713,7 @@ fn open_inner<R: Runtime>(
             other => other,
         }
         .map_err(library_error)?;
+        library_edit::resume_emptying(&lib, &st.cache_dir);
         // Plan 6 Task 2: under the gate and the state guard, so no library writer is live.
         let report = scan(&lib);
         // B4: state then `similar` is the legal order; the join waits for the state guard.
@@ -685,66 +750,224 @@ fn scan(lib: &Library) -> IntegrityReport {
     trace_step("sweep");
     let swept = integrity::sweep_tmp(&lib.root);
     trace_step("check");
-    IntegrityReport {
+    pending::settle(&lib.root, &lib.data);
+    let report = IntegrityReport {
         swept_tmp: swept,
         ..integrity::check(lib)
-    }
+    };
+    // What is offered now is found by its date, or because the backup was opened. The next save
+    // ends both, so it goes on the list and stays on offer until it is in the library.
+    pending::offer(&lib.root, &report.orphans);
+    report
 }
 
-/// After an `Ok` switch that found missing thumbnails: rebuilds them on a thread of its own.
-/// Per image it takes the import gate (so a reopen's sweep never meets its `.tmp`, and a close
-/// waits one image at most), checks under the state lock that the library is still open, and
-/// decodes under the gate only. Then, with no lock held: the event, Find similar's retry and
-/// the start hook (B3). Nothing joins it.
-fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>, view: &LibraryView) {
-    let Some(report) = view.integrity.as_ref() else {
-        return;
+/// One picture file for the rebuild: every reference with this hash, the Trash's too, shows it.
+struct Stale {
+    hash: String,
+    file: String,
+}
+
+/// After an `Ok` switch: makes missing thumbnails again, and all of them in a library whose
+/// thumbnails an older version made (`previews`), on a thread of its own. Per image it takes
+/// the import gate (so a reopen's sweep never meets its `.tmp`, and a close waits one image at
+/// most) after whoever waits for it, checks under the state lock that the library is still
+/// open, and decodes under the gate only. Nothing joins it; a stopped one goes on at the next
+/// open.
+fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>) {
+    let st = app.state::<AppState>();
+    let (root, number, items, missing) = {
+        let open = lock(&st.open);
+        let Some(o) = open.as_ref() else {
+            return;
+        };
+        let root = o.lib.root.clone();
+        // An original that is gone may be found again, so its preview is not given up: the
+        // library stays behind, and only what is not done yet is made at the next open.
+        let mut missing = false;
+        let old = !previews::current(&root);
+        let done = if old {
+            previews::done(&root)
+        } else {
+            HashSet::new()
+        };
+        let mut seen = HashSet::new();
+        let trash = o.lib.data.trash.iter().map(|t| &t.reference);
+        let all = o.lib.data.references.iter().chain(trash);
+        let items: Vec<Stale> = all
+            // A name Horus did not write, or no original: nothing to make it from.
+            .filter(|r| {
+                o.lib.image_path(r).is_ok_and(|p| {
+                    let there = p.is_file();
+                    missing |= !there;
+                    there
+                })
+            })
+            .filter(|r| (old && !done.contains(&r.hash)) || !integrity::has_thumbs(&root, &r.hash))
+            .filter(|r| seen.insert(&r.hash))
+            .map(|r| Stale {
+                hash: r.hash.clone(),
+                file: r.file.clone(),
+            })
+            .collect();
+        if items.is_empty() && (!old || missing) {
+            return;
+        }
+        (root, o.number, items, missing)
     };
-    if report.missing_thumbs.is_empty() {
-        return;
-    }
-    let want: HashSet<&String> = report.missing_thumbs.iter().collect();
-    let items: Vec<(String, String, String)> = view
-        .references
-        .iter()
-        .map(|v| &v.reference)
-        .filter(|r| want.contains(&r.id))
-        .map(|r| (r.id.clone(), r.hash.clone(), r.file.clone()))
-        .collect();
-    let (app, root) = (app.clone(), view.root.clone());
+    let app = app.clone();
     trace_step("rebuild");
     let spawned = std::thread::Builder::new()
         .name("horus-thumbs".into())
-        .spawn(move || rebuild(&app, &root, items));
+        .spawn(move || rebuild(&app, &root, number, items, missing));
     if let Err(e) = spawned {
-        eprintln!("Couldn't start rebuilding the missing thumbnails: {e}");
+        eprintln!("Couldn't start rebuilding the thumbnails: {e}");
     }
 }
 
-fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<(String, String, String)>) {
+/// How many new thumbnails the window and Find similar hear about at once.
+const REBUILD_BATCH: usize = 64;
+
+/// Where Find similar has a file, it is written (whole: 3 KB a picture) once in this many
+/// batches, and only then are their pictures noted as done.
+// ponytail: a stop in between makes up to 512 thumbnails again; note less at once if that hurts.
+const NOTE_BATCHES: usize = 8;
+
+/// What the window has wrong about a picture: id, width, height, animated.
+type Size = (String, u32, u32, bool);
+
+/// `library://thumbs-rebuilt`.
+#[derive(Serialize, Clone)]
+struct Rebuilt {
+    ids: Vec<String>,
+    sizes: Vec<Size>,
+}
+
+/// `missing`: some originals were not there to make thumbnails from.
+fn rebuild<R: Runtime>(
+    app: &AppHandle<R>,
+    root: &Path,
+    number: u64,
+    items: Vec<Stale>,
+    missing: bool,
+) {
     let st = app.state::<AppState>();
-    let (mut ids, mut hashes) = (vec![], vec![]);
-    for item in items {
-        let _gate = hold_gate(app);
-        if !lock(&st.open).as_ref().is_some_and(|o| o.lib.root == root) {
-            // Switched meanwhile: that library's open checks its own thumbnails, and these
-            // ids and hashes are not its to hear about (AGY #2).
-            return;
+    let is_open = || lock(&st.open).as_ref().is_some_and(|o| o.number == number);
+    let all = !previews::current(root);
+    let mut complete = !missing;
+    let batches = items.len().div_ceil(REBUILD_BATCH);
+    let (mut unnoted, mut unread) = (vec![], similar::Unread::default()); // since the last note
+    for (n, batch) in items.chunks(REBUILD_BATCH).enumerate() {
+        let (mut ids, mut sizes, mut hashes, mut made) = (vec![], vec![], vec![], vec![]);
+        for item in batch {
+            while st.gate_waiting.load(Ordering::SeqCst) > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _gate = hold_gate(app);
+            if !is_open() {
+                // Switched meanwhile: that library's open checks its own thumbnails, and these
+                // ids and hashes are not its to hear about (AGY #2).
+                return;
+            }
+            let thumb = || {
+                let path = crate::library::thumb_path_in(root, &item.hash, 1024).ok()?;
+                std::fs::read(path).ok()
+            };
+            let before = thumb();
+            match integrity::rebuild_thumbs(root, &item.hash, &item.file) {
+                Ok(d) => {
+                    ids.extend(correct(&st, number, &item.hash, &d, &mut sizes));
+                    // The first ones may be those a stop cut short: their files are new
+                    // already, but Find similar never heard of them.
+                    if (all && n < NOTE_BATCHES) || before != thumb() {
+                        hashes.push(item.hash.clone());
+                    }
+                    made.push((&item.hash, previews::pixel_hash(&d)));
+                }
+                Err(integrity::RebuildError::Decode(e)) => {
+                    made.push((&item.hash, previews::NO_PIXELS.into()));
+                    eprintln!("Couldn't make the thumbnails of {} again: {e}", item.file);
+                }
+                Err(integrity::RebuildError::Io(e)) => {
+                    complete = false;
+                    eprintln!("Couldn't read {} or write its thumbnails: {e}", item.file);
+                }
+            }
         }
-        if integrity::has_thumbs(root, &item.1) {
-            continue;
+        // The new sizes are saved before the batch counts as done: a stop in between only
+        // means it is made again.
+        let saved = match lock(&st.open).as_mut().filter(|o| o.number == number) {
+            Some(o) => flush_open(o),
+            None => return,
+        };
+        match saved {
+            Ok(()) => unnoted.append(&mut made),
+            Err(e) => {
+                complete = false;
+                eprintln!("Couldn't save the new sizes: {e}");
+            }
         }
-        if !integrity::rebuild_thumbs(root, std::slice::from_ref(&item)).is_empty() {
-            ids.push(item.0);
-            hashes.push(item.1);
+        if !ids.is_empty() {
+            let _ = app.emit("library://thumbs-rebuilt", Rebuilt { ids, sizes });
+        }
+        let note =
+            n + 1 == batches || (n + 1).is_multiple_of(NOTE_BATCHES) || !similar::has_file(root);
+        unread.hashes.extend_from_slice(&hashes);
+        let mut clean = true;
+        if !hashes.is_empty() || (note && !unread.hashes.is_empty()) {
+            clean = similar::forget(app, root, &mut unread, note);
+            similar::retry(app, &hashes);
+            similar::start_hook(app);
+        }
+        if note && clean {
+            for (hash, pixels) in unnoted.drain(..) {
+                previews::record(root, hash, &pixels);
+            }
         }
     }
-    if ids.is_empty() {
-        return;
+    complete &= unnoted.is_empty();
+    if all
+        && complete
+        && is_open()
+        && let Err(e) = previews::set_current(root)
+    {
+        eprintln!("Couldn't write thumbs/version: {e}");
     }
-    let _ = app.emit("library://thumbs-rebuilt", &ids);
-    similar::retry(app, &hashes);
-    similar::start_hook(app);
+}
+
+/// What a new decode found out about the picture, on every reference that has it: in the
+/// library, in the Trash and in the undo steps, which compare whole references. No undo step
+/// of its own, and nothing else on them changes. Returns the library's ids.
+fn correct(
+    st: &AppState,
+    number: u64,
+    hash: &str,
+    d: &crate::decode::Decoded,
+    sizes: &mut Vec<Size>,
+) -> Vec<String> {
+    let mut open = lock(&st.open);
+    let Some(o) = open.as_mut().filter(|o| o.number == number) else {
+        return vec![];
+    };
+    let before = sizes.len();
+    let mut fix = |r: &mut Reference| {
+        let new = (d.width, d.height, d.animated);
+        if r.hash == hash && (r.width, r.height, r.animated) != new {
+            (r.width, r.height, r.animated) = new;
+            sizes.push((r.id.clone(), d.width, d.height, d.animated));
+        }
+    };
+    o.lib.data.references.iter_mut().for_each(&mut fix);
+    let trash = o.lib.data.trash.iter_mut();
+    trash.for_each(|t| fix(&mut t.reference));
+    o.history.each_reference(&mut fix);
+    if sizes.len() > before {
+        o.debounce.touch(Instant::now(), true, false);
+    }
+    let data = &o.lib.data;
+    let refs = data.references.iter();
+    let trash = data.trash.iter().map(|t| &t.reference);
+    let same = refs.chain(trash).filter(|r| r.hash == hash);
+    same.map(|r| r.id.clone()).collect()
 }
 
 /// Plan 6 Task 4: the open library's folder, for File > "Open library folder".
@@ -827,16 +1050,28 @@ pub fn recover_orphans<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> 
         Library {
             root: lib.root.clone(),
             data: lib.data.clone(),
-            recovered_from_backup: false,
+            recovered_from_backup: lib.recovered_from_backup,
         }
     };
     // The file checks and decodes run with the state lock released.
     let root = snapshot.root.clone();
-    let refs: Vec<Reference> = integrity::check(&snapshot)
-        .orphans
-        .iter()
-        .filter_map(|p| integrity::recovered_reference(&root, p))
-        .collect();
+    let names = pending::unfinished(&root).map_err(|e| {
+        eprintln!("The list of unfinished imports: {e}");
+        "The names of these pictures can't be read now. Try again in a moment."
+    })?;
+    let (mut refs, mut never) = (vec![], vec![]);
+    for p in integrity::check(&snapshot).orphans {
+        match integrity::recovered_reference(&root, &p, &names) {
+            Ok(r) => refs.push(r),
+            Err(e) => {
+                eprintln!("Couldn't recover {}: {e:?}", p.display());
+                if matches!(e, integrity::RebuildError::Decode(_)) {
+                    never.push(p);
+                }
+            }
+        }
+    }
+    pending::withdraw(&root, &never);
     let change = {
         let mut open = lock(&st.open);
         let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
@@ -845,27 +1080,24 @@ pub fn recover_orphans<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> 
         let refs = refs
             .into_iter()
             .filter(|r| {
-                !o.lib
-                    .data
-                    .references
-                    .iter()
-                    .any(|x| x.id == r.id || x.hash == r.hash)
+                let trashed = o.lib.data.trash.iter().map(|t| &t.reference);
+                let mut all = o.lib.data.references.iter().chain(trashed);
+                !all.any(|x| x.id == r.id || x.hash == r.hash)
             })
             .collect();
-        add_saved(&st, o, refs)?
+        add_saved(&st, o, Edit::AddReferences { refs })?
     };
     drop(gate); // hooks run with no lock held, as in `commit`
     hooks::after_change(&app, &change);
     Ok(change)
 }
 
-/// `refs` as one undo step, saved at once; on a failed save memory is rolled back to match
-/// disk (B3). Adding nothing saves nothing and records no step. Under the state lock.
-fn add_saved(st: &AppState, o: &mut Open, refs: Vec<Reference>) -> Result<Change, String> {
-    let any = !refs.is_empty();
-    let add = Edit::AddReferences { refs };
+/// An edit that adds images, as one undo step, saved at once; on a failed save memory is rolled
+/// back to match disk (B3). Adding nothing saves nothing and records no step. Under the state
+/// lock.
+fn add_saved(st: &AppState, o: &mut Open, add: Edit) -> Result<Change, String> {
     let applied = edit::apply(&mut o.lib.data, &mut o.tax, add).map_err(|e| e.to_string())?;
-    if any {
+    if !is_noop(&applied.inverse) {
         // Through `flush`, not a bare `lib.save()`: a pending custom technique is written
         // to taxonomy.json before library.json holds tags that use it. The save also
         // writes any pending tag edits.
@@ -884,6 +1116,7 @@ fn add_saved(st: &AppState, o: &mut Open, refs: Vec<Reference>) -> Result<Change
             st.close_owed.store(false, Ordering::SeqCst);
             return Err(e);
         }
+        pending::settle(&o.lib.root, &o.lib.data);
         o.history.record(applied.inverse);
     }
     reindex(o, &applied.touched);
@@ -936,6 +1169,9 @@ fn change(o: &Open, touched: &Touched, created: Option<String>) -> Change {
         .filter(|r| wanted.contains(&r.id))
         .filter_map(|r| ReferenceView::new(&o.lib.root, r.clone()).ok())
         .collect();
+    // A board's new name shows in the Trash too.
+    let named = || o.lib.data.trash.iter().any(|t| !t.boards.is_empty());
+    let trash = touched.trash || (touched.boards && named());
     Change {
         references,
         removed,
@@ -944,6 +1180,7 @@ fn change(o: &Open, touched: &Touched, created: Option<String>) -> Change {
         made_partial: 0,
         links: touched.links.then(|| o.lib.data.links.clone()),
         boards: touched.boards.then(|| o.lib.data.boards.clone()),
+        trash: trash.then(|| trash_view(&o.lib)),
         can_undo: o.history.can_undo(),
         can_redo: o.history.can_redo(),
     }
@@ -963,7 +1200,8 @@ fn settle(o: &mut Open, touched: &Touched, created: Option<String>) -> Change {
     let library = !touched.ref_ids.is_empty()
         || !touched.removed_ref_ids.is_empty()
         || touched.links
-        || touched.boards;
+        || touched.boards
+        || touched.trash;
     o.debounce.touch(Instant::now(), library, touched.taxonomy);
     change(o, touched, created)
 }
@@ -1345,7 +1583,7 @@ pub fn delete_board<R: Runtime>(app: AppHandle<R>, board_id: String) -> Result<C
     })
 }
 
-/// Copies the board's images and a credits file into `dest`. The board and its visible
+/// Copies the board's images and a credits file into a new dated folder in `dest`. The board and its visible
 /// members are cloned under the lock; the copying runs off it, off the main thread. A
 /// refusal and the skipped reasons carry the OS's text (Task 5 words them).
 /// IPC args: `{ boardId, dest }`.
@@ -1369,7 +1607,7 @@ pub fn export_board<R: Runtime>(
             refs.cloned().collect::<Vec<_>>(),
         )
     };
-    export::export_board(&root, &board, &refs, &absolute(&dest)?)
+    export::export_board(&root, &board, &refs, &absolute(&dest)?, &export::today())
 }
 
 /// The score of any two visible references, with no `MIN_SCORE` cut (Compare). A hidden or
@@ -1390,20 +1628,36 @@ pub fn score_pair<R: Runtime>(app: AppHandle<R>, a: String, b: String) -> Result
 /// The longest side the lightbox shows at full size; a larger original gets a preview.
 pub const LIGHTBOX_MAX_SIDE: u32 = 8192;
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LightboxSource {
     pub path: String,
     /// The original itself; `false` for a cached PNG preview.
     pub full: bool,
+    /// Of the picture at `path`.
     pub width: u32,
     pub height: u32,
+    /// Upright, like `Reference.width` and `height`.
+    pub original_width: u32,
+    pub original_height: u32,
+    pub note: Option<Note>,
+    /// Some of it is really transparent.
+    pub alpha: bool,
 }
 
-/// What the lightbox loads: the original when the webview can show it (JPEG, PNG, WebP or
-/// GIF, longest side at most `LIGHTBOX_MAX_SIDE`), else a PNG decoded once into
-/// `<cache_dir>/lightbox/<hash>.png`, outside the library. The reference is resolved under the
-/// lock; the decode runs off it, off the main thread. IPC args: `{ refId }`.
+/// Why the lightbox does not show the file itself.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Note {
+    RawPreview,
+    Reduced,
+    Converted,
+}
+
+/// What the lightbox loads: the original when the webview shows it right (`Decoded.browser`,
+/// longest side at most `LIGHTBOX_MAX_SIDE`) or it moves, else an sRGB PNG decoded once into
+/// `<cache_dir>/lightbox/`, outside the library. The reference is resolved under the lock; the
+/// decode runs off it, off the main thread. IPC args: `{ refId }`.
 #[tauri::command(async)]
 pub fn lightbox_source<R: Runtime>(
     app: AppHandle<R>,
@@ -1420,55 +1674,126 @@ pub fn lightbox_source<R: Runtime>(
         let original = o.lib.image_path(r).map_err(library_error)?;
         (original, r.clone())
     };
-    lightbox_from(&original, &r, &st.cache_dir.join("lightbox"))
+    let source = lightbox_from(&original, &r, &st.cache_dir.join("lightbox"))?;
+    if source.full {
+        for_window(&app, &original)?;
+    }
+    Ok(source)
+}
+
+/// Lets the window read one original. Never a type a webview would run or guess at: SVG and
+/// PDF are only ever seen as the picture made from them.
+fn for_window<R: Runtime>(app: &AppHandle<R>, original: &Path) -> Result<(), String> {
+    let ext = original.extension().and_then(|e| e.to_str());
+    if !matches!(ext, Some("jpg" | "png" | "webp" | "gif")) {
+        return Err("This file is only shown as a converted picture.".into());
+    }
+    let scope = app.asset_protocol_scope();
+    if scope.is_allowed(original) {
+        return Ok(());
+    }
+    scope
+        .allow_file(original)
+        .map_err(|e| format!("Could not give the window access to the picture: {e}"))
 }
 
 fn lightbox_from(original: &Path, r: &Reference, cache: &Path) -> Result<LightboxSource, String> {
-    let ext = original.extension().and_then(|e| e.to_str());
-    let ext = ext.map(str::to_ascii_lowercase);
-    let shown = matches!(
-        ext.as_deref(),
-        Some("jpg" | "jpeg" | "png" | "webp" | "gif")
-    );
-    if shown && r.width.max(r.height) <= LIGHTBOX_MAX_SIDE {
+    let original_path = original.to_string_lossy().into_owned();
+    // The version is in the name: what an older Horus decoded wrong is not shown again. The
+    // hash comes first: deleting the picture removes everything that starts with it.
+    let version = previews::VERSION;
+    let png = cache.join(format!("{}.{version}.png", r.hash));
+    let facts = cache.join(format!("{}.{version}.json", r.hash));
+    // Only the facts are believed from the cache; the path is always worked out here.
+    let known = std::fs::read(&facts).ok();
+    let known = known.and_then(|b| serde_json::from_slice::<LightboxSource>(&b).ok());
+    if let Some(s) = known
+        && (s.full || png.is_file())
+    {
+        let path = if s.full {
+            original_path
+        } else {
+            png.to_string_lossy().into_owned()
+        };
+        return Ok(LightboxSource { path, ..s });
+    }
+    // Most pictures are plain JPEGs: their header says enough.
+    if original.extension().is_some_and(|e| e == "jpg")
+        && let Ok(bytes) = std::fs::read(original)
+        && let Some((width, height)) = crate::decode::browser_jpeg(&bytes)
+        && width.max(height) <= LIGHTBOX_MAX_SIDE
+    {
         return Ok(LightboxSource {
-            path: original.to_string_lossy().into_owned(),
+            path: original_path,
             full: true,
-            width: r.width,
-            height: r.height,
+            width,
+            height,
+            original_width: width,
+            original_height: height,
+            note: None,
+            alpha: false,
         });
     }
-    let png = cache.join(format!("{}.png", r.hash));
-    if !png.is_file() {
-        let d = import::decode_srgb(original).map_err(|s| format!("{s:?}"))?;
-        let (w, h) = import::fit(d.width, d.height, LIGHTBOX_MAX_SIDE);
-        let rgba = if (w, h) == (d.width, d.height) {
-            d.rgba
-        } else {
-            image::imageops::resize(&d.rgba, w, h, image::imageops::FilterType::Lanczos3)
-        };
-        // Through a temp file and a rename: a crash never leaves a half-written preview.
-        let io = |e: std::io::Error| e.to_string();
-        std::fs::create_dir_all(cache).map_err(io)?;
+
+    let d = import::decode_srgb(original).map_err(|s| format!("{s:?}"))?;
+    let (w, h) = import::fit(d.width, d.height, LIGHTBOX_MAX_SIDE);
+    let whole = (w, h) == (d.width, d.height);
+    let full = d.animated || (d.browser && whole);
+    let io = |e: std::io::Error| e.to_string();
+    std::fs::create_dir_all(cache).map_err(io)?;
+    // Through a temp file and a rename: a crash never leaves a half-written preview.
+    let write = |to: &Path, fill: &dyn Fn(&mut dyn Sink) -> Result<(), String>| {
         let tmp = tempfile::Builder::new()
             .suffix(".tmp")
             .tempfile_in(cache)
             .map_err(io)?;
         let mut w = std::io::BufWriter::new(tmp.as_file());
-        rgba.write_to(&mut w, image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?;
+        fill(&mut w)?;
         std::io::Write::flush(&mut w).map_err(io)?;
         drop(w);
-        tmp.persist(&png).map_err(|e| e.error.to_string())?;
+        tmp.persist(to).map(drop).map_err(|e| e.error.to_string())
+    };
+    // An older version's preview of this picture is of no more use.
+    let _ = std::fs::remove_file(cache.join(format!("{}.png", r.hash)));
+    if !full {
+        let rgba = if whole {
+            d.rgba
+        } else {
+            image::imageops::resize(&d.rgba, w, h, image::imageops::FilterType::Lanczos3)
+        };
+        write(&png, &|mut to| {
+            rgba.write_to(&mut to, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())
+        })?;
     }
-    let (width, height) = image::image_dimensions(&png).map_err(|e| e.to_string())?;
-    Ok(LightboxSource {
-        path: png.to_string_lossy().into_owned(),
-        full: false,
-        width,
-        height,
-    })
+    let shown = if full {
+        &original_path
+    } else {
+        &png.to_string_lossy().into_owned()
+    };
+    let source = LightboxSource {
+        path: shown.clone(),
+        full,
+        width: if full { d.width } else { w },
+        height: if full { d.height } else { h },
+        original_width: d.width,
+        original_height: d.height,
+        note: match (full, d.raw, whole) {
+            (true, ..) => None,
+            (_, true, _) => Some(Note::RawPreview),
+            (_, _, false) => Some(Note::Reduced),
+            _ => Some(Note::Converted),
+        },
+        alpha: d.alpha,
+    };
+    let bytes = serde_json::to_vec(&source).map_err(|e| e.to_string())?;
+    write(&facts, &|to| to.write_all(&bytes).map_err(io))?;
+    Ok(source)
 }
+
+/// What `image` needs to write a PNG.
+trait Sink: std::io::Write + std::io::Seek {}
+impl<T: std::io::Write + std::io::Seek> Sink for T {}
 
 /// Lets the webview read the lightbox previews. From `setup`, and from the tests' mock app.
 pub fn allow_lightbox_cache<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
@@ -1486,7 +1811,7 @@ pub fn redo<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> {
     step(&app, true)
 }
 
-/// Absolute, for the lightbox.
+/// Absolute, for a picture that plays: the original itself, so only a type `for_window` allows.
 #[tauri::command]
 pub fn image_path<R: Runtime>(app: AppHandle<R>, ref_id: String) -> Result<String, String> {
     let st = app.state::<AppState>();
@@ -1495,6 +1820,7 @@ pub fn image_path<R: Runtime>(app: AppHandle<R>, ref_id: String) -> Result<Strin
     let r = o.lib.data.references.iter().find(|r| r.id == ref_id);
     let r = r.ok_or_else(|| EditError::UnknownReference(ref_id).to_string())?;
     let path = o.lib.image_path(r).map_err(library_error)?;
+    for_window(&app, &path)?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1538,8 +1864,18 @@ pub async fn import_paths<R: Runtime>(
         .map_err(|e| format!("The import stopped unexpectedly: {e}"))?
 }
 
+/// Hash to id. The library's own last, so it wins over a copy in the Trash.
+fn known_hashes(lib: &Library) -> HashMap<String, String> {
+    let trashed = lib.data.trash.iter().map(|t| &t.reference);
+    trashed
+        .chain(&lib.data.references)
+        .map(|r| (r.hash.clone(), r.id.clone()))
+        .collect()
+}
+
 /// Saves at once and rolls back on failure (B3); an import that added something is one undo
-/// step, and one that added nothing is none.
+/// step, and one that added nothing is none. A picture that is only in the Trash comes back from
+/// there, in the same step.
 fn run_import<R: Runtime>(
     app: &AppHandle<R>,
     paths: Vec<PathBuf>,
@@ -1550,46 +1886,104 @@ fn run_import<R: Runtime>(
     // Taken before the hash snapshot, so a queued import sees the previous one's results.
     // Every exit releases it and takes a close owed meanwhile (I1).
     let gate = hold_gate(app);
-    let (root, known) = {
+    let (root, known, stored) = {
         let open = lock(&st.open);
         let lib = &open.as_ref().ok_or(NO_LIBRARY)?.lib;
-        let known = lib
-            .data
-            .references
-            .iter()
-            .map(|r| (r.hash.clone(), r.id.clone()))
-            .collect();
-        (lib.root.clone(), known)
+        let trashed = lib.data.trash.iter().map(|t| &t.reference);
+        let files = trashed.chain(&lib.data.references);
+        let files = files.map(|r| (r.hash.clone(), r.file.clone())).collect();
+        (lib.root.clone(), known_hashes(lib), files)
     };
     // A Cancel from before this import (or for an earlier one) never stops it.
     st.import_cancel.store(false, Ordering::SeqCst);
     let mut last: Option<Instant> = None;
-    let out = import::import_paths_with(&root, &known, &paths, &mut |done, total| {
-        // At most ten a second, plus the first and the last.
-        if done == 0
-            || done == total
-            || last.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
-        {
-            last = Some(Instant::now());
-            let _ = app.emit(IMPORT_PROGRESS, ImportProgress { done, total });
-        }
-        !st.import_cancel.load(Ordering::SeqCst)
-    });
-    let (note, source_url) = (clean(note.as_deref()), clean(source_url.as_deref()));
-    let refs = out.references.into_iter().map(|mut r| {
-        r.note = note.clone();
-        r.source_url = source_url.clone();
-        r
-    });
-    let change = {
+    let mut intake = import::Intake {
+        note: clean(note.as_deref()),
+        source_url: clean(source_url.as_deref()),
+        pending: Some(Pending::open(&root)),
+        stored,
+        ..Default::default()
+    };
+    let mut out =
+        import::import_paths_with(&root, &known, &paths, &mut intake, &mut |done, total| {
+            // At most ten a second, plus the first and the last.
+            if done == 0
+                || done == total
+                || last.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
+            {
+                last = Some(Instant::now());
+                let _ = app.emit(IMPORT_PROGRESS, ImportProgress { done, total });
+            }
+            !st.import_cancel.load(Ordering::SeqCst)
+        });
+    let change = loop {
         let mut open = lock(&st.open);
         let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
             return Err(
                 "Another library was opened during the import, so nothing was added to it.".into(),
             );
         };
+        // An undo or a redo does not wait for the import, so what the library has may differ
+        // from what the import was told. First, copies of pictures that are gone since:
+        // imported after all, with the lock free.
+        let now = known_hashes(&o.lib);
+        let ids: HashSet<&String> = now.values().chain(&out.report.added).collect();
+        let lost = |id: &String| !ids.contains(id);
+        if out.report.duplicates.iter().any(|(_, id)| lost(id)) {
+            let duplicates = std::mem::take(&mut out.report.duplicates);
+            let (gone, kept): (Vec<_>, Vec<_>) = duplicates.into_iter().partition(|d| lost(&d.1));
+            out.report.duplicates = kept;
+            drop(open);
+            let mut known = now;
+            let added = out.references.iter();
+            known.extend(added.map(|r| (r.hash.clone(), r.id.clone())));
+            let files = gone.into_iter().map(|d| d.0).collect();
+            let go = &mut |_, _| true;
+            let more = import::import_files(&root, &known, files, &paths, &mut intake, go);
+            out.references.extend(more.references);
+            out.report.added.extend(more.report.added);
+            out.report.duplicates.extend(more.report.duplicates);
+            out.report.skipped.extend(more.report.skipped);
+            out.report.warnings.extend(more.report.warnings);
+            out.report.similar.extend(more.report.similar);
+            continue;
+        }
+        // Then, new pictures the library has got back meanwhile.
+        out.references.retain(|r| {
+            let Some(id) = now.get(&r.hash) else {
+                return true;
+            };
+            out.report.added.retain(|a| *a != r.id);
+            out.report.similar.retain(|s| s.0 != r.id);
+            let path = out.sources.get(&r.id).cloned().unwrap_or_default();
+            out.report.duplicates.push((path, id.clone()));
+            false
+        });
+        // The Trash is out of sight: a copy of something there is no news.
+        let live: HashSet<&String> = o.lib.data.references.iter().map(|r| &r.id).collect();
+        let added: HashSet<String> = out.report.added.iter().cloned().collect();
+        let seen = |id: &String| live.contains(id) || added.contains(id);
+        out.report.similar.retain(|s| seen(&s.1));
+        let trash: HashSet<&String> = o.lib.data.trash.iter().map(|t| &t.reference.id).collect();
+        let mut back: Vec<String> = vec![];
+        out.report.duplicates.retain(|(_, id)| {
+            let restore = trash.contains(id) && !back.contains(id);
+            if restore {
+                back.push(id.clone());
+            }
+            !restore
+        });
+        let mut add = Edit::AddReferences {
+            refs: out.references,
+        };
+        if !back.is_empty() {
+            let restore = edit::restore(&o.lib.data, library_edit::own_taxonomy(o), &back)
+                .map_err(|e| e.to_string())?;
+            add = Edit::Batch(vec![restore, add]);
+        }
+        out.report.restored = back;
         // Nothing added (duplicates or skips only): nothing to save and no undo step.
-        add_saved(&st, o, refs.collect())?
+        break add_saved(&st, o, add)?;
     };
     drop(gate); // hooks run with no lock held, as in `commit`
     hooks::after_change(app, &change);
@@ -1710,12 +2104,20 @@ fn percent_decode(s: &str) -> Result<String, String> {
     String::from_utf8(out).map_err(|_| "it is not UTF-8 text".into())
 }
 
+/// With `board_id`, only that board's pictures are searched and counted. IPC args:
+/// `{ q, boardId }`.
 #[tauri::command]
-pub fn search<R: Runtime>(app: AppHandle<R>, q: String) -> Result<Vec<Hit>, String> {
+pub fn search<R: Runtime>(
+    app: AppHandle<R>,
+    q: String,
+    board_id: Option<String>,
+) -> Result<SearchResult, String> {
     let st = app.state::<AppState>();
     let open = lock(&st.open);
     let o = open.as_ref().ok_or(NO_LIBRARY)?;
-    Ok(search::search(&o.tax, &visible(&o.lib), &q))
+    let board = board_id.map(|id| find_board(o, &id)).transpose()?;
+    let board = board.map(|(_, b)| b);
+    Ok(search::search(&o.tax, &visible(&o.lib), &q, board))
 }
 
 #[tauri::command]
@@ -1837,6 +2239,7 @@ pub fn exit_without_saving<R: Runtime>(app: AppHandle<R>) -> Result<(), String> 
 mod tests {
     use super::taxonomy_edit::{add_operation, delete_domain, update_technique};
     use super::*;
+    use crate::search::Hit;
     use crate::settings::{FindSimilar, Theme};
     use std::fs;
     use std::path::Path;
@@ -1865,7 +2268,7 @@ mod tests {
         pub(super) fn handle(&self) -> AppHandle<MockRuntime> {
             self.app.handle().clone()
         }
-        fn import(&self, name: &str) -> Result<ImportReport, String> {
+        pub(super) fn import(&self, name: &str) -> Result<ImportReport, String> {
             import_with(self.handle(), name).map(|r| r.report)
         }
         pub(super) fn settings(&self) -> Settings {
@@ -1873,12 +2276,15 @@ mod tests {
         }
     }
 
-    fn import_with(h: AppHandle<MockRuntime>, name: &str) -> Result<ImportResult, String> {
+    pub(super) fn import_with(
+        h: AppHandle<MockRuntime>,
+        name: &str,
+    ) -> Result<ImportResult, String> {
         let p = fixture(name).to_string_lossy().into_owned();
         tauri::async_runtime::block_on(import_paths(h, vec![p], None, None))
     }
 
-    fn fixture(name: &str) -> PathBuf {
+    pub(super) fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(name)
@@ -2009,7 +2415,7 @@ mod tests {
         assert_eq!(second.duplicates.len(), 1);
         assert_eq!(related(e.handle(), first.added[0].clone()), Ok(vec![]));
         assert!(get_taxonomy(e.handle()).unwrap().operations.len() > 1);
-        assert!(search(e.handle(), "small".into()).is_ok());
+        assert!(search(e.handle(), "small".into(), None).is_ok());
     }
 
     #[test]
@@ -2118,7 +2524,7 @@ mod tests {
     }
 
     #[test]
-    fn scope_allows_only_images_and_thumbs() {
+    fn scope_allows_only_thumbs_and_shown_originals() {
         let e = env();
         let pics = pictures(&e);
         let view = create_library(e.handle(), pics.to_string_lossy().into_owned(), false).unwrap();
@@ -2127,7 +2533,10 @@ mod tests {
         let r = &view.references[0];
         let scope = e.app.asset_protocol_scope();
         assert!(scope.is_allowed(&r.thumb256) && scope.is_allowed(&r.thumb1024));
-        assert!(scope.is_allowed(view.root.join("images").join(&r.reference.file)));
+        let original = view.root.join("images").join(&r.reference.file);
+        assert!(!scope.is_allowed(&original));
+        lightbox_source(e.handle(), r.reference.id.clone()).unwrap();
+        assert!(scope.is_allowed(&original));
         for denied in [
             view.root.join("library.json"),
             view.root.join("library.bak.json"),
@@ -2165,11 +2574,11 @@ mod tests {
     #[test]
     fn open_refuses_newer_version() {
         let e = created();
-        e.import("small.jpg").unwrap(); // a good v1 library.bak.json now exists
+        e.import("small.jpg").unwrap(); // a good library.bak.json now exists
         let path = Path::new(&e.lib).join("library.json");
         let mut data: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        data["version"] = 2.into();
+        data["version"] = 3.into();
         data["references"] = "a shape this version cannot read".into();
         fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
         assert_eq!(
@@ -2194,11 +2603,8 @@ mod tests {
             let open = lock(&st.open);
             assert!(open.as_ref().unwrap().lib.data.references.is_empty());
         }
-        let hits = search(e.handle(), "small".into()).unwrap();
-        assert!(
-            !hits.iter().any(|h| matches!(h, Hit::Reference { .. })),
-            "{hits:?}"
-        );
+        let found = search(e.handle(), "small".into(), None).unwrap();
+        assert!(found.references.is_empty(), "{found:?}");
         // Once the disk is writable again the same file imports cleanly, once.
         fs::remove_dir(&blocker).unwrap();
         assert_eq!(e.import("small.jpg").unwrap().added.len(), 1);
@@ -2346,7 +2752,7 @@ mod tests {
         // Hidden everywhere the window can reach: related, search hits and technique counts.
         let rel = related(e.handle(), good.clone()).unwrap();
         assert!(rel.iter().all(|x| x.id != "bad"), "{rel:?}");
-        let hits = search(e.handle(), "chiaroscuro".into()).unwrap();
+        let hits = search(e.handle(), "chiaroscuro".into(), None).unwrap().hits;
         assert!(
             hits.contains(&Hit::Technique {
                 id: "chiaroscuro".into(),
@@ -2355,7 +2761,7 @@ mod tests {
             }),
             "{hits:?}"
         );
-        let hits = search(e.handle(), "evil plate".into()).unwrap();
+        let hits = search(e.handle(), "evil plate".into(), None).unwrap().hits;
         assert!(
             !hits.contains(&Hit::Reference { id: "bad".into() }),
             "{hits:?}"
@@ -2433,7 +2839,7 @@ mod tests {
     // ---------- Plan 2 Task 5: tagging, undo, intake and close ----------
 
     /// A technique tag on the seed taxonomy (seed ids are allowed in seed-fixture tests).
-    fn chiaroscuro() -> NewTag {
+    pub(super) fn chiaroscuro() -> NewTag {
         NewTag {
             operation_id: "differentiate".into(),
             technique_id: Some("chiaroscuro".into()),
@@ -2447,7 +2853,7 @@ mod tests {
     }
 
     /// A created library with `small.jpg` imported; returns its id.
-    fn with_small() -> (Env, String) {
+    pub(super) fn with_small() -> (Env, String) {
         let e = created();
         let id = e.import("small.jpg").unwrap().added[0].clone();
         (e, id)
@@ -2470,7 +2876,7 @@ mod tests {
 
     /// Waits for the saver to take the pending save, without touching library.json meanwhile:
     /// on Windows an open read handle makes the save's rename fail.
-    fn wait_saved(e: &Env) {
+    pub(super) fn wait_saved(e: &Env) {
         let state = st(e);
         poll("the debounced save never ran", || {
             lock(&state.open)
@@ -2791,6 +3197,7 @@ mod tests {
         let state = st(&e);
         let open = lock(&state.open);
         let touched = Touched {
+            trash: false,
             ref_ids: vec![id.clone()],
             removed_ref_ids: vec![id.clone()],
             taxonomy: false,
@@ -2805,18 +3212,18 @@ mod tests {
     // ---------- Plan 4 Task 3: link, board, export, pair-score and lightbox commands ----------
 
     /// Two imported references, `small.jpg` then `p3_red.png`.
-    fn two_refs() -> (Env, String, String) {
+    pub(super) fn two_refs() -> (Env, String, String) {
         let e = created();
         let a = e.import("small.jpg").unwrap().added[0].clone();
         let b = e.import("p3_red.png").unwrap().added[0].clone();
         (e, a, b)
     }
 
-    fn links_now(e: &Env) -> Vec<Link> {
+    pub(super) fn links_now(e: &Env) -> Vec<Link> {
         lock(&st(e).open).as_ref().unwrap().lib.data.links.clone()
     }
 
-    fn boards_now(e: &Env) -> Vec<Board> {
+    pub(super) fn boards_now(e: &Env) -> Vec<Board> {
         lock(&st(e).open).as_ref().unwrap().lib.data.boards.clone()
     }
 
@@ -2946,9 +3353,16 @@ mod tests {
         assert_eq!(report.written.len(), 2, "{report:?}");
         assert!(report.credits.is_some());
         assert!(report.skipped.is_empty());
+        let folder = Path::new(&report.folder);
+        assert_eq!(
+            folder.parent(),
+            Some(dest.path()),
+            "as picked, no \\\\?\\ prefix"
+        );
+        assert!(folder.join(&report.written[0]).is_file());
     }
 
-    fn cache_of(e: &Env) -> PathBuf {
+    pub(super) fn cache_of(e: &Env) -> PathBuf {
         st(e).cache_dir.join("lightbox")
     }
 
@@ -2968,6 +3382,10 @@ mod tests {
                 full: true,
                 width: r.width,
                 height: r.height,
+                original_width: r.width,
+                original_height: r.height,
+                note: None,
+                alpha: false,
             }
         );
         assert!(!cache_of(&e).exists(), "nothing decoded");
@@ -2992,7 +3410,12 @@ mod tests {
         assert!(png.starts_with(cache_of(&e)) && png.is_file());
         assert_eq!(png.extension().unwrap(), "png");
         let files: Vec<_> = fs::read_dir(cache_of(&e)).unwrap().collect();
-        assert_eq!(files.len(), 1, "no temp file left");
+        assert_eq!(
+            files.len(),
+            2,
+            "the preview and its facts, no temp file left"
+        );
+        assert_eq!(got.note, Some(Note::Converted));
         let mtime = || fs::metadata(&png).unwrap().modified().unwrap();
         let first = mtime();
         std::thread::sleep(Duration::from_millis(20));
@@ -3018,6 +3441,8 @@ mod tests {
         let got = lightbox_source(e.handle(), id).unwrap();
         assert!(!got.full, "a PNG over 8192 px gets a preview");
         assert_eq!((got.width, got.height), (LIGHTBOX_MAX_SIDE, 2));
+        assert_eq!((got.original_width, got.original_height), (9000, 2));
+        assert_eq!(got.note, Some(Note::Reduced));
         let png = PathBuf::from(&got.path);
         assert!(png.starts_with(cache_of(&e)) && png.is_file());
         assert_eq!(image::image_dimensions(&png).unwrap(), (8192, 2));
@@ -3508,7 +3933,7 @@ mod tests {
 
     // ---------- Plan 6 Task 2: integrity, the sweep, the rebuild, orphan recovery ----------
 
-    fn root_of(e: &Env) -> PathBuf {
+    pub(super) fn root_of(e: &Env) -> PathBuf {
         let st = e.app.state::<AppState>();
         lock(&st.open).as_ref().unwrap().lib.root.clone()
     }
@@ -3685,9 +4110,16 @@ mod tests {
         let root = root_of(&e);
         let junk = root.join("images").join(format!("{}.png", "c3".repeat(32)));
         fs::write(junk, b"not an image").unwrap();
+        let offered = || {
+            let view = open_library(e.handle(), e.lib.clone()).unwrap();
+            view.integrity.map_or(0, |i| i.orphans.len())
+        };
+        assert_eq!(offered(), 1);
         let c = recover_orphans(e.handle()).unwrap();
         assert!(c.references.is_empty());
         assert!(!c.can_undo, "no undo step");
+        e.import("small.jpg").unwrap();
+        assert_eq!(offered(), 0, "it was tried: not at every open again");
     }
 
     #[test]
@@ -3741,7 +4173,8 @@ mod tests {
         until("the rebuild", || {
             thumb.exists() && !heard.lock().unwrap().is_empty()
         });
-        assert_eq!(heard.lock().unwrap()[0], format!("[\"{id}\"]"));
+        let want = serde_json::json!({ "ids": [id], "sizes": [] });
+        assert_eq!(heard.lock().unwrap()[0], want.to_string());
     }
 
     #[test]
@@ -3758,11 +4191,15 @@ mod tests {
             .unwrap()
             .push((root.clone(), Duration::from_millis(800)));
         open_library(e.handle(), e.lib.clone()).unwrap();
-        std::thread::sleep(Duration::from_millis(200)); // the rebuild holds the gate, mid-image
         let live = PathBuf::from(format!(
             "{}.tmp",
             thumb_path_in(&root, &id, 256).unwrap().display()
         ));
+        // The rebuild holds the gate, mid-image, as soon as the .tmp is there.
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !live.exists() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(
             live.exists(),
             "the rebuild's .tmp is on disk while it holds the gate"
@@ -3782,6 +4219,37 @@ mod tests {
             "nothing swept, nothing left to rebuild: {:?}",
             again.integrity
         );
+    }
+
+    #[test]
+    fn a_v1_taxonomy_gains_the_new_techniques_once() {
+        // A18: a real 1.0.0-beta.1 taxonomy.json
+        let (e, _) = with_small();
+        let file = root_of(&e).join("taxonomy.json");
+        std::fs::write(&file, include_str!("../tests/fixtures/taxonomy-v1.json")).unwrap();
+        let has = |id: &str| {
+            let tax = get_taxonomy(e.handle()).unwrap();
+            tax.techniques.iter().any(|t| t.id == id)
+        };
+        // It can't be saved: the library opens as it was, and nothing is half done.
+        let blocker = root_of(&e).join("taxonomy.json.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+        open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(!has("high-key"));
+        std::fs::remove_dir(&blocker).unwrap();
+
+        let view = open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(view.warning.is_none(), "{:?}", view.warning);
+        assert!(has("high-key"));
+        let seed = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/taxonomy.json");
+        assert_eq!(
+            Taxonomy::load(&file).unwrap(),
+            Taxonomy::load(&seed).unwrap()
+        );
+        taxonomy_edit::delete_technique(e.handle(), "high-key".into(), None).unwrap();
+        wait_saved(&e);
+        open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(!has("high-key"), "deleted stays deleted");
     }
 
     // ---------- Plan 6 Task 4: Verify image files ----------
@@ -3885,8 +4353,9 @@ mod tests {
         );
         // Searchable at once.
         assert!(
-            search(e.handle(), "harbour".into())
+            search(e.handle(), "harbour".into(), None)
                 .unwrap()
+                .hits
                 .iter()
                 .any(|h| format!("{h:?}").contains(&a))
         );

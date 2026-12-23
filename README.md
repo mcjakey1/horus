@@ -21,7 +21,7 @@
   <img alt="Rust core" src="https://img.shields.io/badge/core-Rust-B7410E">
   <img alt="TypeScript UI" src="https://img.shields.io/badge/UI-TypeScript-3178C6">
   <img alt="Platforms: Windows, macOS (Apple Silicon), Linux" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-0078D6">
-  <img alt="Release: 1.0 beta, unsigned" src="https://img.shields.io/badge/release-1.0%20beta%20(unsigned)-777776">
+  <img alt="Release: 1.1 beta, unsigned" src="https://img.shields.io/badge/release-1.1%20beta%20(unsigned)-777776">
   <img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-3DA639">
 </p>
 
@@ -46,14 +46,24 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
       <br><sub><strong>Intro.</strong> At the first start, a short card shows the main idea: regions of an image, each with a technique. Press a key to skip it.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/details.png" alt="The Details dialog for Divan Japonais, with the fields Title, Creator, Year, and Credit, and the buttons Save and Cancel">
-      <br><sub><strong>Details.</strong> Edit the title, creator, year, and credit of a reference. One save is one undo step.</sub>
+      <img src="docs/images/details.png" alt="The Details dialog for Divan Japonais, with the fields Title, Creator, Year, Credit, Note, and Source, and the buttons Save and Cancel">
+      <br><sub><strong>Details.</strong> Edit the title, creator, year, credit, note, and source of a reference. One save is one undo step.</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center">
       <img src="docs/images/about.png" alt="The About dialog: the version, the offline statement, the license and source link, the fonts, Third-party notices, and the credits of the demo set" width="640">
       <br><sub><strong>About.</strong> The version, the license with a link to the source code, the fonts, the third-party notices, and the credit of each demo image.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/library-view.png" alt="The Library with eight posters selected, and the commands Tag, Same tags as last, Add to board, Details, and Move to Trash above the grid">
+      <br><sub><strong>Library.</strong> Select many images, then tag them, add them to a board, or edit their details in one step.</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/images/present-view.png" alt="Present: one poster of a board on a black screen, with its title, 3 of 8, its credit, and the buttons Previous, Next, Backdrop, Hide text, and Close">
+      <br><sub><strong>Present.</strong> Show the images of a board one at a time on the full window. Change the backdrop or hide the text.</sub>
     </td>
   </tr>
   <tr>
@@ -68,32 +78,32 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/import-summary.png" alt="A notice that tells how many references Horus added and which files have warnings">
+      <img src="docs/images/import-summary.png" alt="A notice that tells how many references Horus added, which file looks cut off, and which file is a picture that the library already has">
       <br><sub><strong>Import summary.</strong> Horus tells you what it added, what it skipped, and why.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/reference-view.png" alt="Callouts for Silhouette and Crop at the edge, with related thumbnails and scores">
-      <br><sub><strong>Callouts.</strong> Each numbered callout names a technique and shows related references with a score.</sub>
+      <img src="docs/images/reference-view.png" alt="The Tags tab, with callouts for Silhouette and Crop at the edge, with related thumbnails and scores">
+      <br><sub><strong>Tags.</strong> Each numbered callout names a technique and shows related references with a score.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/tree-view.png" alt="The Tree view with the path Differentiate, Feature, Rim light selected, its four references below it, and the inspector on the right">
-      <br><sub><strong>Tree view.</strong> Select a technique to show its path. The inspector shows its definition, synonyms, branches, and references.</sub>
+      <img src="docs/images/tree-view.png" alt="The Tree view with one branch, Stand out and Feature, its techniques in a row, their references below them, and Rim light in the inspector on the right">
+      <br><sub><strong>Tree view.</strong> Choose a branch to see its techniques with their references. The inspector shows its definition, synonyms, branches, and references.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/tree-edit.png" alt="The dialog 4 references use Rim light, with a list of other techniques and the option to keep them as partial tags">
-      <br><sub><strong>Safe delete.</strong> Before Horus deletes a technique, you move its tags to a different technique or keep them as partial tags.</sub>
+      <img src="docs/images/tree-edit.png" alt="The dialog 4 references use Rim light, with a list of other techniques and the option to keep the tags with no technique chosen yet">
+      <br><sub><strong>Safe delete.</strong> Before Horus deletes a technique, you move its tags to a different technique or keep them with no technique chosen yet.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/galaxy-view.png" alt="The Galaxy with Toward Los Angeles, Calif selected, edges to its neighbors, and a list of related references with scores">
+      <img src="docs/images/galaxy-view.png" alt="The Galaxy with a theater poster selected, edges to its neighbors, and a list of related references with scores">
       <br><sub><strong>Galaxy.</strong> Edges show for the selected reference. The inspector lists related references with a score and a shared technique.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/radial-view.png" alt="The Radial view with Differentiate at the center, its domains and techniques on rings, operation tabs at the top, and the operation list on the right">
-      <br><sub><strong>Radial.</strong> Differentiate ("Stand out") at the center, with its domains and techniques on rings. Use the tabs to change the operation.</sub>
+      <img src="docs/images/radial-view.png" alt="The Radial view with Stand out at the center, its domains and techniques on rings, operation tabs at the top, and the operation list on the right">
+      <br><sub><strong>Radial.</strong> "Stand out" at the center, with its domains and techniques on rings. Use the tabs to change the operation.</sub>
     </td>
   </tr>
   <tr>
@@ -102,8 +112,8 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
       <br><sub><strong>Boards.</strong> The board "Harbour light" has 8 references. Only this board shows in the other views, and the line at the bottom tells you this.</sub>
     </td>
     <td width="50%">
-      <img src="docs/images/compare-view.png" alt="Compare: Zodiaque (La Plume) and The Great Wave side by side, with a score of 0.49 and two shared techniques in the middle">
-      <br><sub><strong>Compare.</strong> Zodiaque ("La Plume") and The Great Wave, with a score of 0.49. Two shared techniques are in the middle. The unique techniques are on each side.</sub>
+      <img src="docs/images/compare-view.png" alt="Compare: Divan Japonais and Zodiaque (La Plume) side by side, with a score of 0.40 and one shared technique in the middle">
+      <br><sub><strong>Compare.</strong> Divan Japonais and Zodiaque ("La Plume"), with a score of 0.40. The shared technique, "Genre quotation", is in the middle. The unique techniques are on each side.</sub>
     </td>
   </tr>
   <tr>
@@ -126,10 +136,14 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 
 ## Features
 
+- **Library view.** The Library shows your images as a grid. **Inbox** has the images without a tag, **All** has each image, and **Trash** has the images that you removed. You can sort by date, name, or folder.
+- **Work with many images at once.** Click, `Ctrl`+click, `Shift`+click, or press `Ctrl+A` to select images. Then tag them, give them the tags that you used last, add them to a board, or edit their details. Each command is one undo step.
+- **Trash.** Press `Delete` in the Library to move images to the Trash. **Restore** brings back the tags, the notes, the links, and the board positions. Only **Empty Trash…** deletes the copies that Horus made. Horus never deletes your source files.
+- **Find duplicates.** This command finds the same image in different files, and images that look almost the same. You choose what to keep. A merge keeps all tags, notes, links, and boards.
 - **Technique tags in four levels.** Each tag has an operation, a domain, a technique, and a reference. An example is "Differentiate → Feature → Silhouette".
-- **Region tags.** You can tag one part of an image. The callout box shows the region on the image.
+- **Region tags.** You can tag one part of an image. The callout box shows the region on the image. **Use this region on its own** makes a new image from the region and links it to the source image.
 - **Related references with a score.** Horus compares the tags of two references. Rare techniques count more than common techniques. The score uses cosine similarity with IDF weights.
-- **Search by idea.** Type a plain word, for example "moody" or "backlit". Horus finds the techniques that match, through their names, synonyms, and descriptions.
+- **Search by idea.** Type a plain word, for example "moody" or "backlit". Horus finds the techniques that match, through their names, synonyms, and descriptions. It also finds references by title, artist, note, folder, credit, and year. If there is no exact match, Horus looks for a close spelling and tells you which word it used. **Show all** opens all matches in the Library.
 - **Find similar (optional).** Horus can also find references that look alike. It uses a local image model, Google SigLIP, on ONNX Runtime. You turn it on in the first run or in Settings. Horus then downloads the 213 MB model one time.
 - **"Looks similar" tab.** In the Reference view, this tab shows the references that look like the current reference. The results are about the look of the image, not about technique.
 - **"Looks similar" in search.** When Find similar is on, the search list has a "Looks similar" group below the technique results. Horus does not show a score for these results.
@@ -137,7 +151,7 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 - **Settings.** Select the gear to open Settings. There, you turn Find similar on or off and see the download and index progress. You can also pause the index or remove the model.
 - **Tree view.** The Tree shows the taxonomy in four bands, from top to bottom: operations, domains, techniques, and references. The inspector on the right shows the selected item. A breadcrumb at the top of the inspector shows its path.
 - **Taxonomy editing.** In the Tree inspector, you can rename an item, write its definition, and add or remove synonyms. Each edit is one undo step. Press `Ctrl+Z` to undo it.
-- **Safe delete.** When you delete a technique, Horus shows how many references use it. You move its tags to a different technique, or you keep them as partial tags (operation only).
+- **Safe delete.** When you delete a technique, Horus shows how many references use it. You move its tags to a different technique, or you keep them with no technique chosen yet.
 - **Operations and domains.** A library can have 1 to 9 operations. Each operation has its own ink color. Each domain has an icon.
 - **Drag to link.** Drag a technique onto a different branch in the Tree. The technique then also occurs under that branch. Without a mouse, use **Also use under…** in the inspector.
 - **Galaxy.** The Galaxy shows all references as points. A force layout puts references with high correlation scores near each other. The layout runs in a Web Worker.
@@ -145,22 +159,27 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 - **Radial view.** The Radial shows one operation at a time. The operation is at the center. Its domains, techniques, and references are on three rings. Press `1` to `9` to show a different operation.
 - **Keyboard control.** In the graph views, `+` and `-` zoom, `0` fits the full graph, and the arrow keys pan. With a selection, the arrow keys move the selection. `Enter` opens the selected reference in the Reference view.
 - **Boards.** A board is a named group of references for a project. Press `b` on a reference to open the board menu, then tick or clear a board. You can also make a new board there. In the Boards view, drag a tile, or press `Alt+←` and `Alt+→`, to change the order.
-- **Show only this board.** This command limits the Ranked list and the search results to the references on the board. The graph views dim the other references. A line at the bottom shows the board and its count, with a **Show all** command.
-- **Export a board.** Horus copies the original files of a board into a folder that you select, with numbers in board order, for example `1 - Title.jpg` and `2 - Title.jpg`. It also writes `credits.txt`. It never writes over a file: a name that exists gets ` (2)`. **Show in folder** opens the parent folder in the file manager, with the export folder selected.
+- **Show only this board.** This command limits the Related list and the search results to the references on the board. The graph views dim the other references. A line at the bottom shows the board (and its count in a wide window), with a **Show all** command.
+- **Present a board.** Select **Present** or press `F5` to show the board on the full screen, one image at a time. Use the arrow keys or `Space` to move, `H` to hide the text, `B` to change the background, and `Esc` to stop.
+- **Export a board.** Horus copies the original files of a board into a new folder, for example `Harbour 2026-12-23`, inside the folder that you select. The files have numbers in board order, for example `1 - Title.jpg` and `2 - Title.jpg`. It also writes `credits.txt`. Each export makes its own folder: a name that exists gets ` (2)`. **Show in folder** opens the parent folder in the file manager, with the export folder selected.
 - **Links that you draw.** Link two references and write why they are connected. Press `k`, or drag the link handle onto a different reference. Two references can have only one link. Your links show first, under "Linked by you". They never change a score.
-- **Lightbox.** Press `l` to see the image at full size. Zoom with the mouse wheel or `+`, `-`, `0`, and `1` (100%). Pan with `Space`+drag or the middle mouse button. Region tags show as outlines; move the pointer over one, or press `Tab`, to see its name. Press `o` to hide the outlines.
-- **Lightbox preview.** The lightbox shows JPEG, PNG, WebP, and GIF files at full size, up to 8,192 px. For a TIFF file or a larger image, Horus makes a PNG preview one time and keeps it in the app's cache folder. A note tells you that you see a preview.
+- **Lightbox.** Press `l` to see the image at full size. Zoom with the mouse wheel or `+`, `-`, `0`, and `1` (100%). Pan with `Space`+drag or the middle mouse button. Region tags show as outlines; move the pointer over one, or press `Tab`, to see its name. Press `o` to hide the outlines. If you open it from the Library or from a board, the left and right arrow keys show the previous and next image.
+- **Lightbox preview.** The lightbox shows JPEG, PNG, WebP, and GIF files at full size, up to 8,192 px. For other file types, larger images, and CMYK images, Horus makes a preview one time and keeps it in the app's cache folder. A note tells you what you see. At 100%, one image pixel is one screen pixel.
 - **Compare.** Shift-click a different reference in the Reference view or the Galaxy. Compare shows the two references side by side. The shared techniques are in the middle. The unique techniques are on each side. Press `v` for the value view, `x` to change the sides, and `Esc` to close.
-- **Value view.** Press `v` to show all images in grayscale.
-- **Safe import.** Horus copies each image into the library and does not change the original. It finds duplicates through a BLAKE3 hash. It makes 256 px and 1024 px thumbnails.
-- **Correct color and orientation.** Horus converts embedded color profiles to sRGB for thumbnails. It applies the EXIF orientation of phone photos.
+- **Value view.** Press `v` to show all images in grayscale. The grey of each color is its real brightness (luminance).
+- **Animated images.** A GIF has a badge in the grid. It plays in the Reference view, Compare, Present, and the lightbox. Press `p` to stop it or start it.
+- **Transparent images.** Transparent images show on the neutral grey card. In the lightbox, you can change the background to white, black, or a checkerboard.
+- **Safe import.** Horus copies each image into the library and does not change the original. It finds duplicates through a BLAKE3 hash. If a file is the same as an image that you have, Horus names the two files, and **Add anyway** keeps the second one as its own reference. It makes 256 px and 1024 px thumbnails.
+- **Many file types.** Horus reads JPEG, PNG, WebP, GIF, TIFF, BMP, TGA, HDR, EXR, PSD, PSB, SVG, PDF (first page), and camera RAW. For a RAW file, Horus shows the preview that the camera put in the file. If a RAW file and a JPEG file have the same name, Horus adds only the JPEG.
+- **Data from the file.** Horus reads the creator and the credit from the file, and the year of camera photos. It keeps the name of the source folder. It sorts numbers in file names as numbers.
+- **Correct color and orientation.** Horus converts RGB, CMYK, and grayscale color profiles to sRGB. It applies the EXIF orientation of phone photos.
 - **Safe saves.** Horus writes each save to a temporary file first. It keeps a backup copy of the last good library file. It can open a library from its backup.
 - **Demo set.** The app includes 50 public-domain works with suggested tags. Use them to learn the app before you add your own images.
 - **Local and offline.** Horus does not use a server or an account. The library is a folder that you own. The only network use is the one model download for Find similar.
 - **Intro card.** At the first start, a short animation shows the main idea of Horus. Press a key or click to skip it. **Help → Play intro** shows it again. With reduced motion, Horus shows the last frame only.
 - **App menu and About.** The menu has **Open library folder**, **Play intro**, **About Horus**, and **Verify image files…**. About shows the version, the license, the fonts, the third-party notices, and the credit of each demo image.
-- **Details.** Select **Details…** on a reference to edit its title, creator, year, and credit. The title cannot be empty. Each save is one undo step.
-- **Library checks at the start.** Horus deletes temporary files that a stopped save left. It finds images that are in `images/` but not in `library.json`, and it can add them back. It makes thumbnails again if they are missing.
+- **Details.** Select **Details…** on a reference to edit its title, creator, year, credit, note, and source link. The title cannot be empty. Each save is one undo step.
+- **Library checks at the start.** Horus deletes temporary files that a stopped save left. It finds images that are in `images/` but not in `library.json`, and it can add them back. After an import that stopped, it adds them back with their names. It makes thumbnails again if they are missing.
 - **Verify image files.** **Help → Verify image files…** compares each image with its BLAKE3 hash. It shows progress, and you can cancel it.
 - **One instance.** If you start Horus a second time, the open window comes to the front. A second copy does not open.
 - **Import progress.** A long import shows its progress and a **Cancel** button.
@@ -183,7 +202,7 @@ flowchart LR
 1. **Import.** Select images or a folder. Horus copies each file into `images/` and gives it a hash name.
 2. **Prepare.** Horus makes two thumbnails for each image. It converts the color to sRGB.
 3. **Save.** Horus records each reference in `library.json`. It writes a backup before each save.
-4. **Tag.** You tag each reference with techniques in the Inbox or in the Reference view. The demo set comes with suggested tags.
+4. **Tag.** You tag each reference with techniques in the Library view or in the Reference view. The demo set comes with suggested tags.
 5. **Index.** Horus counts how often each technique occurs. Rare techniques get a higher weight.
 6. **Relate.** Horus compares the tag sets of two references. It shows the strongest matches first.
 
@@ -210,18 +229,21 @@ The model files are in the app's local data folder, in `models/siglip-b16-224-q8
 
 | Item | Contents |
 |---|---|
-| `library.json` | All references, tags, and links |
+| `library.json` | All references, tags, links, and boards, and the Trash |
 | `library.bak.json` | The last good copy of `library.json` |
 | `taxonomy.json` | The operations, domains, and techniques for this library |
 | `images/` | Copies of the original images, named by their BLAKE3 hash |
 | `thumbs/256/`, `thumbs/1024/` | Thumbnails in two sizes |
+| `imports.pending.json`, `trash.deleting.json` | Work that is not complete yet. Horus uses these files after a crash |
 | `embeddings.bin` | The Find similar index (only when Find similar is on) |
 
 If you select a folder that contains other files, Horus makes the library in a `Horus Library` subfolder. It does not change your other files.
 
+Horus 1.1 changes the format of `library.json`. It opens a library from Horus 1.0 and changes it one time. After that, Horus 1.0 cannot open the library.
+
 ## The taxonomy
 
-The seed taxonomy has 4 operations, 6 domains, and 48 techniques. The four operations are:
+The seed taxonomy has 4 operations, 6 domains, and 59 techniques. The four operations are:
 
 | Operation | Plain label |
 |---|---|
@@ -256,15 +278,17 @@ For all the measured values, read [`app/README.md`](app/README.md#find-similar-v
 
 ## Install
 
+The 1.1 installers are not published yet. Until then, build Horus from the source.
+
 Get the installers from the [GitHub Releases page](https://github.com/mcjakey1/horus/releases). The release has a `SHA256SUMS` file. Use it to make sure that your download is correct.
 
 | System | File |
 |---|---|
-| Windows 10 and 11 (x64) | `Horus_1.0.0_x64-setup.exe` or the `.msi` file |
-| macOS 11 and later (Apple Silicon) | `Horus_1.0.0_aarch64.dmg` |
+| Windows 10 and 11 (x64) | `Horus_1.1.0_x64-setup.exe` or the `.msi` file |
+| macOS 11 and later (Apple Silicon) | `Horus_1.1.0_aarch64.dmg` |
 | Linux (x64) | The `.AppImage` file or the `.deb` file |
 
-The 1.0 beta is not code-signed. When you open Horus for the first time, Windows and macOS show a warning. This warning does not mean that Horus is not safe. [`docs/release/INSTALL-UNSIGNED.md`](docs/release/INSTALL-UNSIGNED.md) tells you how to check the download and how to open Horus on each system.
+The 1.1 beta is not code-signed. When you open Horus for the first time, Windows and macOS show a warning. This warning does not mean that Horus is not safe. [`docs/release/INSTALL-UNSIGNED.md`](docs/release/INSTALL-UNSIGNED.md) tells you how to check the download and how to open Horus on each system.
 
 ## Run it locally
 
@@ -323,14 +347,14 @@ cargo test
    ```
 
 4. Find the installers in `app/src-tauri/target/release/bundle/`:
-   - `msi/Horus_1.0.0_x64_en-US.msi`
-   - `nsis/Horus_1.0.0_x64-setup.exe`
+   - `msi/Horus_1.1.0_x64_en-US.msi`
+   - `nsis/Horus_1.1.0_x64-setup.exe`
 
 The installers are not signed. Windows SmartScreen can show "Windows protected your PC". To continue, select **More info**, then **Run anyway**.
 
 ## Project status
 
-Horus 1.0 is a beta. The project has six plans in [`docs/superpowers/plans/`](docs/superpowers/plans/).
+Horus is a beta. The project has seven plans in [`docs/superpowers/plans/`](docs/superpowers/plans/).
 
 | Plan | Scope | Status |
 |---|---|---|
@@ -340,13 +364,16 @@ Horus 1.0 is a beta. The project has six plans in [`docs/superpowers/plans/`](do
 | 4 | Boards, Lightbox, Compare, and links between references | Done |
 | 5 | Find similar (local SigLIP image model) and Settings | Done |
 | 6 | Intro, app menu, About, Details, library checks, macOS and Linux builds, release checks | Done: released as 1.0 beta (unsigned) |
+| Artist update | 67 findings from a test with five artist roles: Trash, selection of many images, Present, more file types, color, search, and crash recovery | Done: 1.1 |
 
 ## Architecture
 
 | Path | Responsibility |
 |---|---|
 | `app/src-tauri/src/library.rs` | Library folder, safe save, and backup recovery |
-| `app/src-tauri/src/import.rs` | Copy, hash, thumbnails, color conversion, and duplicate check |
+| `app/src-tauri/src/import.rs`, `pending.rs` | Copy, hash, thumbnails, duplicate check, and the list for crash recovery |
+| `app/src-tauri/src/decode/` | One decoder for each file type, color conversion, orientation, and the data in the file |
+| `app/src-tauri/src/edit/trash.rs`, `duplicates.rs` | Trash, merge, and Find duplicates |
 | `app/src-tauri/src/taxonomy.rs` | Load and validate the taxonomy |
 | `app/src-tauri/src/correlate.rs` | Related-reference scores and the Galaxy edges (`graph_edges`) |
 | `app/src-tauri/src/search.rs` | Search by idea |
@@ -364,6 +391,8 @@ Horus 1.0 is a beta. The project has six plans in [`docs/superpowers/plans/`](do
 | `app/src/graph/` | Graph engine: camera, culling, level of detail, texture cache, layouts, PixiJS scene, and the force-layout worker |
 | `app/src/views/` | Tree, Galaxy, and Radial views, the inspector, the move-tags dialogs, and the technique form |
 | `app/src/boards/` | Boards view, the board menu, the board scope line, and export |
+| `app/src/inbox/`, `app/src/duplicates/` | Library view and the duplicates panel |
+| `app/src/present/` | Present: one image at a time on the full screen |
 | `app/src/links/` | Link editor |
 | `app/src/compare/` | Compare view |
 | `app/src/lightbox/` | Lightbox: zoom and pan (`zoom.ts`), and the tag picker docked in the lightbox (`dock.ts`) |
@@ -382,10 +411,14 @@ For the product design, read [`SPEC.md`](SPEC.md), [`PRODUCT.md`](PRODUCT.md), a
 
 ## Limits
 
-- The 1.0 beta is not code-signed. Windows and macOS show a warning at the first start. Read [`docs/release/INSTALL-UNSIGNED.md`](docs/release/INSTALL-UNSIGNED.md).
+- The beta is not code-signed. Windows and macOS show a warning at the first start. Read [`docs/release/INSTALL-UNSIGNED.md`](docs/release/INSTALL-UNSIGNED.md).
 - On macOS, Horus supports Apple Silicon only, on macOS 11 and later. Find similar needs macOS 14 or later. There is no build for Intel Macs.
 - On Windows, Find similar needs the Microsoft Visual C++ Redistributable (x64). Most computers have it.
 - Only CI builds and tests the macOS and Linux versions. We tested the Windows version by hand.
+- Horus does not read HEIC files. Export these files as JPEG.
+- Horus does not develop RAW files. It shows only the preview in the file. It skips a RAW file that has only a small preview.
+- A CMYK file without a color profile shows approximate colors. Horus tells you this.
+- For PSD files, Horus needs the flat image that Photoshop saves with "Maximize Compatibility".
 - Compare opens from the Reference view and the Galaxy only. It does not open from the Tree or the Radial.
 - **Show in folder** opens the parent folder and selects the export folder in it. It does not open the export folder.
 - At the zoom that fits the full graph, the Tree and the Radial show only the names that have space. Zoom in to read the other names.
@@ -404,7 +437,7 @@ For the product design, read [`SPEC.md`](SPEC.md), [`PRODUCT.md`](PRODUCT.md), a
 - Horus does not change your original image files. It copies them into the library folder.
 - All library data stays in the library folder on your computer.
 - Horus uses `tauri-plugin-opener` only to show an export folder in the file manager.
-- Lightbox previews of TIFF files and very large images stay in the app's cache folder on your computer.
+- Lightbox previews stay in the app's cache folder on your computer.
 
 ## Credits
 

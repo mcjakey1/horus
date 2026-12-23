@@ -7,6 +7,9 @@
 <script type="module" src="/src/main.ts"></script>
 </head>
 <body>
+<!-- Value view: true luminance, so the weights apply to linear light (grayscale(1) weighs the
+     encoded values: pure red came out 54, not 127). -->
+<svg class="svg-defs" aria-hidden="true"><filter id="value-filter" x="0" y="0" width="100%" height="100%" color-interpolation-filters="linearRGB"><feColorMatrix type="matrix" values=".2126 .7152 .0722 0 0  .2126 .7152 .0722 0 0  .2126 .7152 .0722 0 0  0 0 0 1 0"/></filter></svg>
 <header class="top">
   <span class="brand">Horus</span>
   <nav class="tabs" aria-label="Views">
@@ -14,7 +17,7 @@
     <button class="tab" data-view-tab="tree" disabled title="Not built yet">Tree</button>
     <button class="tab" data-view-tab="galaxy" disabled title="Not built yet">Galaxy</button>
     <button class="tab" data-view-tab="radial" disabled title="Not built yet">Radial</button>
-    <button class="tab" data-view-tab="inbox">Inbox <span class="count" id="inbox-count">0</span></button>
+    <button class="tab" data-view-tab="inbox">Library <span class="count" id="inbox-count" title="Waiting in the Inbox">0</span><span class="sr-only"> in the Inbox</span></button>
     <button class="tab" data-view-tab="boards" disabled title="Not built yet">Boards</button>
   </nav>
   <div class="search">
@@ -22,7 +25,7 @@
     <input id="q" type="search" role="combobox" aria-autocomplete="list" autocomplete="off" placeholder="Search by idea — “stand out”, “moody”, “backlit”…" aria-controls="q-results" aria-expanded="false">
     <ul id="q-results" class="q-results" role="listbox" hidden></ul>
   </div>
-  <div class="lib"><button class="lib-btn" id="library-menu">Library</button></div>
+  <div class="lib"><button class="lib-btn" id="library-menu">Switch library</button></div>
   <button class="icon-btn" id="theme" aria-label="Switch to dark theme" title="Theme">
     <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 3.5a6.5 6.5 0 0 1 0 13z" fill="currentColor"/></svg>
   </button>
@@ -53,8 +56,8 @@
   <svg class="leaders" id="leaders" aria-hidden="true"></svg>
   <aside class="margin" aria-label="Connections">
     <div class="m-tabs" role="tablist">
-      <button role="tab" class="m-tab is-on" id="tab-callouts" aria-controls="pane-callouts" aria-selected="true" data-pane="callouts">Callouts</button>
-      <button role="tab" class="m-tab" id="tab-ranked" aria-controls="pane-ranked" aria-selected="false" tabindex="-1" data-pane="ranked">Ranked</button>
+      <button role="tab" class="m-tab is-on" id="tab-callouts" aria-controls="pane-callouts" aria-selected="true" data-pane="callouts">Tags</button>
+      <button role="tab" class="m-tab" id="tab-ranked" aria-controls="pane-ranked" aria-selected="false" tabindex="-1" data-pane="ranked">Related</button>
       <button role="tab" class="m-tab" id="tab-links" aria-controls="pane-links" aria-selected="false" tabindex="-1" data-pane="links">Links <span class="count" id="links-count"></span></button>
     </div>
     <div class="pane" id="pane-callouts" role="tabpanel" aria-labelledby="tab-callouts"></div>
@@ -63,7 +66,7 @@
   </aside>
 </main>
 
-<section class="inbox" id="inbox" aria-label="Inbox"></section>
+<section class="inbox" id="inbox" aria-label="Library"></section>
 <section class="graph-host" data-view-host="tree"></section>
 <section class="graph-host" data-view-host="galaxy"></section>
 <section class="graph-host" data-view-host="radial"></section>
@@ -73,7 +76,8 @@
   <span class="mono" id="lib-count"></span>
   <span class="sep"></span>
   <button class="text-btn" data-import="files">Add images…</button>
-  <button class="text-btn" data-import="folder">Add folder…</button>
+  <button class="text-btn" data-import="folder" title="Horus reads JPEG, PNG, WebP, GIF, TIFF, BMP, TGA, HDR, EXR, PSD, PSB, SVG, PDF (first page) and camera RAW (the camera's own preview).">Add folder…</button>
+  <span class="progress-slot" data-progress-slot></span>
   <span class="sep"></span>
   <label class="toggle"><input type="checkbox" id="value"> <span>Value view</span></label>
   <span class="sep"></span>

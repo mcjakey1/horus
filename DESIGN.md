@@ -273,7 +273,7 @@ Contrast is WCAG 2 against light panel `#FAFAF9` and dark panel `#1B1B1B`; ΔE20
 - **Caption** (system UI 400, 12-13px): operation paths, sublines, pane notes and the status bar (13px).
 - **Readout** (Red Hat Mono 500, 16px): the reference id and other mono values in the record header.
 - **Score** (Red Hat Mono 500, 12-14px, tabular): correlation scores, counts and the library count.
-- **Label** (Red Hat Mono 500, 11px, 0.03em, lowercase): tag states ("full tag", "partial", "region") and the "pinned" marker.
+- **Label** (Red Hat Mono 500, 11px, 0.03em, lowercase): tag states ("full tag", "no technique chosen yet", "region") and the "pinned" marker.
 
 The record header's field keys ("01 Operation" through "04 Reference") are the one uppercase mono setting (500, 11px, 0.06em). They are numbered keys on a data row, not headings or section labels. Do not reuse them elsewhere.
 
@@ -327,7 +327,7 @@ Quiet and native.
 - **Style:** the panel fill with a hairline bottom rule. Tabs are full-height text buttons with 12px side padding, set in body 500 and secondary ink.
 - **Active:** ink colour plus a 2px inset ink underline. **Disabled:** tertiary ink. Counts sit beside the label in score mono.
 - **Mobile:** the tabs move to their own 40px horizontally scrolling row.
-- **Order:** the wordmark leads the bar, then the view tabs. Library (an app-level menu) sits with the search field, Theme and Settings on the right.
+- **Order:** the wordmark leads the bar, then the view tabs. Switch library (an app-level menu) sits with the search field, Theme and Settings on the right.
 
 ### Search field
 - **Style:** 32px tall, a strong-hairline border, a 2px radius, the shell fill and 12px side padding. The placeholder is in tertiary ink. The native clear glyph is replaced by a masked SVG cross in secondary ink.
@@ -343,10 +343,10 @@ The signature of the path.
 
 ### Specimen card
 - **Ground:** Grey Card N5, square, inset 20px from the shell. The plate carries Plate lift.
-- **Callouts:** numbered 26px circular badges in operation ink, with a 2px card-coloured halo, set at the top-left corner of each region box.
-- **Readout:** a panel-filled chip at the bottom-left, set in mono 12px secondary ink. It reads credit, then "Grey card N5", then the Value view state, separated by middots.
+- **Callouts:** numbered 26px circular badges in operation ink, with a 2px card-coloured halo, set at the top-left corner of each region box. On a region less than 52px wide or high, the badge sits just outside the box, inside the plate, so it never covers the region.
+- **Readout:** a panel-filled chip at the bottom-left, set in mono 12px secondary ink. It reads credit, then "Grey card", then the Value view state, separated by middots.
 - **Hover/pin:** the hot box takes its operation ink and the Hot ring, and the other boxes dim to 22% card ink. On desktop a curved leader draws out to the callout card (stroke-dash, 0.55s, 1.75px).
-- **Value view:** turns the plate and every thumbnail to grayscale.
+- **Value view:** turns the plate and every thumbnail, in every view, to true-luminance grey through the one SVG filter `#value-filter`. Never use `grayscale(1)`: it works on encoded values and makes reds and blues too dark.
 
 ### Callout card
 - **Style:** a square card with the shell fill, a hairline border and 12px padding, in a 26px badge column plus a content column. The tag state label (mono) sits beside the technique title. Below them come the operation path (caption, with the operation name in its `-text` ink at weight 600), the definition and the related thumbnails.
@@ -357,10 +357,18 @@ The primary action.
 - **Style:** a 64px square on Grey Card N5 with a strong-hairline inset ring. The related region is outlined in its operation ink with a dark Hot ring. The score sits beneath in mono 12px.
 - **Hover/focus:** a 2px outline in the operation ink, offset 1px.
 
-### Ranked and link rows
+### Related and link rows
 - **Style:** a 52px thumbnail, then the title (Item serif) and subline (caption), then a mono score at 14px. Rows are separated by hairlines.
 - **Hover:** underlines the title. A newly arrived row flashes a 12% Sequence Blue fill that fades over 0.6s.
 - **Links:** sit in a shell-filled, hairline-bordered card with the "why" note set in italic serif.
+
+### Library grid
+- **Tiles:** a 160px square on Grey Card N5, the title below in Item serif with its end kept when it is shortened, and the folder in caption under it. A GIF badge marks an animated picture.
+- **Selection:** a 2px ink outline and a square tick. The bar above the grid says how many are selected and holds every action for them.
+- **Trash:** the same grid. Restore and Delete permanently replace the other actions. Only what can't be undone asks in a dialog with Cancel in focus.
+
+### Present
+A black, grey or white ground over the whole screen, one picture at a time, with a thin panel bar for title, place, credit and controls. H hides the bar's text. The picture is never cropped.
 
 ### Status bar
 A panel strip with a hairline top rule, 13px caption text and 16px strong-hairline separators. It holds the mono library count, the Value view checkbox (accent in ink) and the Find similar state.

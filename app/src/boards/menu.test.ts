@@ -32,6 +32,25 @@ describe("mountBoardMenu", () => {
     expect(api.setBoardMembers).toHaveBeenLastCalledWith("s", []);
   });
 
+  it("an edit starts from the board as the edit before it left it", async () => {
+    const store = storeWith([ref("r1"), ref("r2"), ref("r3")], [harbour, ships]);
+    const api = boardsApi({
+      setBoardMembers: vi.fn(async (id: string, referenceIds: string[]) => {
+        await flush();
+        return change({ boards: store.boards.map((b) => (b.id === id ? { ...b, referenceIds } : b)) });
+      }),
+    });
+    const tick = () => $<HTMLInputElement>('[data-board="h"]').click();
+    const first = mountBoardMenu(host, api, store, "r3");
+    tick();
+    first.close();
+    mountBoardMenu(host, api, store, "r4"); // the next picture, before the first is saved
+    tick();
+    for (let i = 0; i < 6; i++) await flush();
+    expect(vi.mocked(api.setBoardMembers).mock.calls).toEqual([["h", ["r1", "r2", "r3"]], ["h", ["r1", "r2", "r3", "r4"]]]);
+    expect($<HTMLInputElement>('[data-board="h"]').checked).toBe(true);
+  });
+
   it("New board… creates a board holding this reference", async () => {
     const store = storeWith([ref("r3")], []);
     const api = boardsApi({ createBoard: vi.fn(async () => change({ boards: [{ id: "n", name: "Ships", referenceIds: ["r3"] }] })) });

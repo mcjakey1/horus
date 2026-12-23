@@ -132,7 +132,7 @@ export function mountGalaxy(
     const t = sel.tags.find((x) => x.techniqueId) ?? sel.tags[0];
     const br = t?.branchId ? s.tax.branches.find((b) => b.id === t.branchId) : undefined;
     const crumb = crumbHTML([
-      t ? opLabel(s.tax, t.operationId).name : undefined,
+      t ? opLabel(s.tax, t.operationId).plain : undefined,
       br ? s.tax.domains.find((d) => d.id === br.domainId)?.name : undefined,
       t?.techniqueId ? techName(t.techniqueId) : undefined,
       sel.title,

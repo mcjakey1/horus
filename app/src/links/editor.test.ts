@@ -71,6 +71,7 @@ describe("mountLinkEditor", () => {
     };
     store = createStore(view, taxonomy);
     api = {
+      assetUrl: (p: string) => `asset://${p}`,
       addLink: vi.fn(async () => ({ ...changed, links: [...store.links, link("L9", "A", "B", "same raking light")] })),
       updateLink: vi.fn(async () => changed),
     } as unknown as Api;
@@ -92,6 +93,15 @@ describe("mountLinkEditor", () => {
     expect(save.disabled).toBe(true);
     type($(".le-why"), "same raking light");
     expect(save.disabled).toBe(false);
+  });
+
+  it("t9: the list shows a small preview beside each title", () => {
+    mountLinkEditor(host, api, store, { fromRef: "A" });
+    const rows = [...document.querySelectorAll('.le-opts [role="option"]')];
+    expect(rows.map((r) => [r.textContent, r.querySelector("img")?.getAttribute("src")])).toEqual([
+      ["Pier", "asset://t/B.jpg"],
+      ["Gulls", "asset://t/C.jpg"],
+    ]);
   });
 
   it("saves through addLink and applies the Change", async () => {

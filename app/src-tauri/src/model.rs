@@ -47,6 +47,12 @@ pub struct Reference {
     /// ISO-8601
     pub added_at: String,
     pub tags: Vec<Tag>,
+    /// The path inside the imported folder, its name first, with `/` on every system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// An animated GIF, WebP or PNG.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub animated: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -66,6 +72,27 @@ pub struct Board {
     pub reference_ids: Vec<String>,
 }
 
+/// Where a trashed reference stood on a board.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    pub board_id: String,
+    pub index: usize,
+}
+
+/// A reference in the Trash, with what a restore puts back (`edit::trash`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Trashed {
+    pub reference: Reference,
+    /// Its place in `LibraryData.references`.
+    pub index: usize,
+    pub links: Vec<Link>,
+    pub boards: Vec<Place>,
+    /// ISO-8601
+    pub removed_at: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryData {
@@ -73,6 +100,10 @@ pub struct LibraryData {
     pub references: Vec<Reference>,
     pub links: Vec<Link>,
     pub boards: Vec<Board>,
+    /// Oldest first (version 2). The indexes are those of the moment each one was removed, so
+    /// restoring from the end puts everything back exactly.
+    #[serde(default)]
+    pub trash: Vec<Trashed>,
 }
 
 #[cfg(test)]

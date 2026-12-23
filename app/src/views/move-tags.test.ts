@@ -30,7 +30,7 @@ describe("move-tags dialog", () => {
     const targets = radios().filter((r) => r.value !== "partial").map((r) => r.value);
     expect(targets).toEqual(allPairs(seed).filter((v) => !v.startsWith("rim-light|")));
     const sil = radios().find((r) => r.value === "silhouette|differentiate.feature")!;
-    expect(labelOf(sil)).toBe("Silhouette — Differentiate · Feature");
+    expect(labelOf(sil)).toBe("Silhouette — Stand out · Feature");
     expect(ok().textContent).toBe("Move and delete");
     sil.click();
     ok().click();
@@ -40,7 +40,7 @@ describe("move-tags dialog", () => {
 
   it("move_targets_exclude_self (unlink: only the pair)", async () => {
     const p = openMoveTags(host, { s, techId: "chiaroscuro", branchId: "differentiate.feature" });
-    expect(dlg().querySelector(".tx-title")!.textContent).toBe("1 reference uses Chiaroscuro under Differentiate · Feature");
+    expect(dlg().querySelector(".tx-title")!.textContent).toBe("1 reference uses Chiaroscuro under Stand out · Feature");
     const targets = radios().filter((r) => r.value !== "partial").map((r) => r.value);
     expect(targets).toContain("chiaroscuro|sequence.feature");
     expect(targets).not.toContain("chiaroscuro|differentiate.feature");
@@ -61,7 +61,7 @@ describe("move-tags dialog", () => {
     expect(radios().some((r) => r.checked)).toBe(false);
     expect(ok().disabled).toBe(true);
     const partial = radios().find((r) => r.value === "partial")!;
-    expect(labelOf(partial)).toBe("Keep them as partial tags (operation only)");
+    expect(labelOf(partial)).toBe("Keep the tags, with no technique chosen yet");
     partial.click();
     expect(ok().disabled).toBe(false);
     ok().click();
@@ -142,7 +142,7 @@ describe("move-branches dialog", () => {
     const rs = radios();
     expect(rs.filter((r) => r.value !== "delete").map(labelOf)).toEqual(
       ["Move to Feature", "Move to Grouping", "Move to Space", "Move to Social", "Move to Semantic"]);
-    expect(labelOf(rs.find((r) => r.value === "delete")!)).toMatch(/^Delete; tags become partial/);
+    expect(labelOf(rs.find((r) => r.value === "delete")!)).toMatch(/^Delete; their tags keep only the operation/);
     rs.find((r) => r.value === "delete")!.click();
     ok().click();
     expect(await p).toEqual({ kind: "delete" });

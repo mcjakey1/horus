@@ -8,8 +8,9 @@ const BACKUP: &str = "library.bak.json";
 const TMP: &str = "library.json.tmp";
 /// Where `create` puts the library when the chosen folder already holds other files.
 pub const SUBFOLDER: &str = "Horus Library";
-/// The `library.json` format this build writes; `open` refuses anything newer.
-const VERSION: u32 = 1;
+/// The `library.json` format this build writes; `open` refuses anything newer. 2 added the
+/// Trash, so 1.0 refuses the file instead of dropping what is in it.
+const VERSION: u32 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -63,10 +64,15 @@ impl Library {
                 references: vec![],
                 links: vec![],
                 boards: vec![],
+                trash: vec![],
             },
             recovered_from_backup: false,
         };
         lib.save()?;
+        // Nothing to rebuild here. A failure costs one needless look on the next open.
+        if let Err(e) = crate::previews::set_current(root) {
+            eprintln!("Couldn't write thumbs/version: {e}");
+        }
         Ok(lib)
     }
 
@@ -83,7 +89,7 @@ impl Library {
         } else {
             None
         };
-        let (data, recovered_from_backup) = match primary {
+        let (mut data, recovered_from_backup) = match primary {
             Some(data) => (data, false),
             None => match fs::read(&backup)
                 .ok()
@@ -99,6 +105,7 @@ impl Library {
                 }
             },
         };
+        data.version = VERSION; // a version 1 library is saved as 2
         Ok(Library {
             root: root.to_path_buf(),
             data,
@@ -180,16 +187,18 @@ fn is_hash(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// `file` is the bare `Reference.file` name: `<hash>.<ext>`, the ext 2-5 of `[a-z0-9]`.
+/// The extensions an import writes, and no others.
+const IMAGE_EXTS: [&str; 23] = [
+    "jpg", "png", "gif", "webp", "tiff", "bmp", "tga", "hdr", "exr", "psd", "psb", "svg", "pdf",
+    "nef", "dng", "cr2", "cr3", "arw", "raf", "orf", "rw2", "pef", "srw",
+];
+
+/// `file` is the bare `Reference.file` name: `<hash>.<ext>`, the ext one of `IMAGE_EXTS`.
 /// Anything else (`..`, a separator, a drive) is refused, so library.json can't point outside.
 pub fn image_path_in(root: &Path, file: &str) -> Result<PathBuf, LibraryError> {
-    let ok = file.split_once('.').is_some_and(|(hash, ext)| {
-        is_hash(hash)
-            && (2..=5).contains(&ext.len())
-            && ext
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    });
+    let ok = file
+        .split_once('.')
+        .is_some_and(|(hash, ext)| is_hash(hash) && IMAGE_EXTS.contains(&ext));
     if !ok {
         return Err(LibraryError::InvalidFile(file.into()));
     }
@@ -330,6 +339,24 @@ mod tests {
     }
 
     #[test]
+    fn version_1_opens_and_is_saved_as_2() {
+        let (dir, lib) = new_lib();
+        let path = dir.path().join("library.json");
+        let v1 = r#"{"version":1,"references":[{"id":"r1","title":"Kept","file":"r1.jpg","hash":"abc","width":10,"height":10,"addedAt":"2026-11-25T00:00:00Z","tags":[]}],"links":[],"boards":[]}"#;
+        fs::write(&path, v1).unwrap();
+        let opened = Library::open(&lib.root).unwrap();
+        assert!(!opened.recovered_from_backup);
+        assert_eq!(opened.data.references[0].title, "Kept");
+        assert!(opened.data.trash.is_empty());
+        opened.save().unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["version"], 2);
+        // Absent stays absent, so a version 1 reference is written as it was.
+        assert!(saved["references"][0].get("folder").is_none());
+        assert!(saved["references"][0].get("animated").is_none());
+    }
+
+    #[test]
     fn corrupt_json_recovers_from_backup() {
         let (dir, mut lib) = new_lib();
         add_board(&mut lib, "b1");
@@ -362,6 +389,8 @@ mod tests {
             width: 10,
             height: 10,
             added_at: "2026-11-25T00:00:00Z".into(),
+            folder: None,
+            animated: false,
             tags: vec![],
         });
         lib.save().unwrap();

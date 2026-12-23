@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../../index.html?raw";
-import type { Api, Hit, ImportReport, ImportResult, LibraryView, Reference, Scored, Tag, Taxonomy } from "../api";
+// @ts-expect-error type error without @types/node package (as vite.config.ts)
+import { readFileSync } from "node:fs";
+import type { Api, Hit, ImportReport, ImportResult, LibraryView, Reference, Scored, SearchResult, Tag, Taxonomy } from "../api";
 import { summaryHTML } from "../importer";
 import { createStore, type Store } from "../store";
 import { mountReference } from "./view";
 import { makeOpenCompare } from "../compare/view";
+
+/** A search answer from its hits. */
+const found = (hits: Hit[]): SearchResult => ({
+  hits,
+  techniques: hits.filter((h) => h.kind === "technique").length,
+  references: hits.flatMap((h) => (h.kind === "reference" ? [h.id] : [])),
+});
 
 const tag = (id: string, operationId: string, techniqueId?: string, branchId?: string): Tag => ({
   id,
@@ -75,7 +84,7 @@ function fakeApi(): Api {
     related: vi.fn(async (id: string) => scored[id] ?? []),
     graphEdges: vi.fn(),
     importPaths: vi.fn(async () => imported([])),
-    search: vi.fn(async () => []),
+    search: vi.fn(async () => ({ hits: [], techniques: 0, references: [] })),
     getSettings: vi.fn(async () => ({ lastLibrary: "C:\\lib", theme: "light" as const, findSimilar: "unset" as const, introSeen: true })),
     setSettings: vi.fn(async () => {}),
     systemRamGb: vi.fn(async () => 16),
@@ -113,7 +122,15 @@ function fakeApi(): Api {
     deleteBoard: vi.fn(),
     exportBoard: vi.fn(),
     scorePair: vi.fn(),
-    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1, height: 1 })),
+    addTagsTo: vi.fn(),
+    trashReferences: vi.fn(),
+    restoreReferences: vi.fn(),
+    emptyTrash: vi.fn(),
+    addRepeats: vi.fn(),
+    cropReference: vi.fn(),
+    findDuplicates: vi.fn(),
+    mergeReferences: vi.fn(),
+    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 300, height: 400, originalWidth: 300, originalHeight: 400, alpha: false })),
     intakeBusy: vi.fn(async () => {}),
     retrySave: vi.fn(async () => {}),
     exitWithoutSaving: vi.fn(async () => {}),
@@ -167,7 +184,10 @@ describe("Reference view", () => {
     view.show("a");
     await settle();
   });
-  afterEach(() => view.destroy());
+  afterEach(() => {
+    view.destroy();
+    document.body.classList.remove("value");
+  });
 
   // ---------- Plan 5 Task 7: the onShow seam (R14) ----------
   it("calls onShow with every shown reference", async () => {
@@ -210,11 +230,11 @@ describe("Reference view", () => {
     const before = value.checked;
     const cmp = document.querySelector<HTMLElement>(".compare")!;
     cmp.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true, cancelable: true }));
-    expect(value.checked).toBe(before); // the Reference view's v did not fire
-    expect(cmp.querySelector(".cmp-tile")!.classList.contains("is-value")).toBe(true);
+    expect(value.checked).toBe(!before); // once, by Compare: one Value switch for every view
+    expect(cmp.querySelector(".cmp-value")!.getAttribute("aria-pressed")).toBe(String(!before));
     // a key that lands on <body> under the modal is not the Reference view's either
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true, cancelable: true }));
-    expect(value.checked).toBe(before);
+    expect(value.checked).toBe(before); // re-sent from Compare, so once here too
     cmp.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     expect(document.querySelector(".compare")).toBeNull();
     expect(document.querySelector("#ref-id")?.textContent).toBe("a"); // Esc closes; it never navigates
@@ -232,7 +252,13 @@ describe("Reference view", () => {
 
   it("labels the partial callout", () => {
     const calls = document.querySelectorAll("#pane-callouts .call");
-    expect(calls[1].textContent).toContain("technique not chosen yet");
+    expect(calls[1].textContent).toContain("no technique chosen yet");
+    expect(document.querySelector(".margin")!.textContent!.toLowerCase()).not.toContain("partial");
+  });
+
+  it("t12: the tabs and what names them are in plain words", () => {
+    expect([...document.querySelectorAll(".m-tab")].map((t) => t.firstChild!.textContent!.trim())).toEqual(["Tags", "Related", "Links"]);
+    expect($("#pane-callouts .filter-by").getAttribute("aria-label")).toBe("Filter the Related list by Silhouette");
   });
 
   it("shows the link count on the Links tab", () => {
@@ -281,12 +307,12 @@ describe("Reference view", () => {
     const notice = document.querySelector<HTMLElement>("#import-notice")!;
     expect(notice.hidden).toBe(false);
     expect(notice.textContent).toContain("Added 1 to the Inbox · 1 file skipped");
-    expect(notice.textContent).toContain("y.psd not a supported image type");
+    expect(notice.textContent).toContain("y.psd not a type Horus reads");
   });
 
   it("ignores a search response that arrives after the field was cleared", async () => {
     let resolve!: (h: Hit[]) => void;
-    vi.mocked(api.search).mockImplementationOnce(() => new Promise<Hit[]>((r) => (resolve = r)));
+    vi.mocked(api.search).mockImplementationOnce(() => new Promise<SearchResult>((r) => (resolve = (h: Hit[]) => r(found(h)))));
     const q = document.querySelector<HTMLInputElement>("#q")!;
     q.value = "sil";
     q.dispatchEvent(new Event("input"));
@@ -389,6 +415,7 @@ describe("Reference view", () => {
     store.reset({ ...library, integrity }, taxonomy);
     await settle();
     $<HTMLButtonElement>("[data-recover]").click();
+    expect($("[data-recover]").textContent).toMatch(/^Adding them/);
     await settle();
     expect(api.recoverOrphans).toHaveBeenCalledTimes(1);
     expect(store.refs.has("r1")).toBe(true);
@@ -456,6 +483,142 @@ describe("Reference view", () => {
     expect($("#plate img").getAttribute("alt")).toBe("Renamed A");
   });
 
+  it("s4: an animated picture is marked and plays; p and its button pause it; a still one has neither", async () => {
+    store.apply({ ...none, references: [{ ...B, animated: true }] });
+    view.show("b");
+    await settle();
+    const img = () => $("#plate img").getAttribute("src");
+    const moving = api.assetUrl("C:\\lib\\images\\b.jpg"), still = api.assetUrl(B.thumb1024);
+    expect(img()).toBe(moving);
+    expect($(".lab-actions .anim").textContent).toBe("AnimatedPause animation");
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true }));
+    expect(img()).toBe(still);
+    store.apply({ ...none, references: [{ ...B, animated: true, title: "Walk" }] }); // a re-render keeps it paused
+    await settle();
+    expect(img()).toBe(still);
+    $<HTMLButtonElement>(".lab-actions .anim-btn").click();
+    await settle();
+    expect(img()).toBe(moving);
+    $("#plate img").dispatchEvent(new Event("error")); // the file is gone
+    expect(img()).toBe(still);
+    view.show("a");
+    await settle();
+    expect($<HTMLElement>(".lab-actions .anim").hidden).toBe(true);
+    expect(img()).toBe(api.assetUrl(A.thumb1024));
+  });
+
+  // ---------- artist update t9 d10 t11: note and source, Move to Trash, a region on its own ----------
+  it("t9 d10: the note and the source show beside the picture; only a web address can be copied", async () => {
+    const about = () => $(".margin .ref-about");
+    expect(about().hidden).toBe(true); // nothing to say
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    store.apply({ ...none, references: [{ ...A, note: "Rim light\nfrom the left", sourceUrl: "https://a.example/x" }] });
+    await settle();
+    expect(about().hidden).toBe(false);
+    expect(about().querySelector(".ref-note")!.textContent).toBe("Rim light\nfrom the left");
+    expect(about().textContent).toContain("https://a.example/x");
+    expect(about().querySelector("a")).toBeNull(); // a link would navigate the app's own window
+    about().querySelector<HTMLButtonElement>("[data-copy-source]")!.click();
+    await settle();
+    expect(writeText).toHaveBeenCalledWith("https://a.example/x");
+    expect(about().querySelector('[role="status"]')!.textContent).toBe("Copied");
+    store.apply({ ...none, references: [{ ...A, sourceUrl: "javascript:alert(1)" }] });
+    await settle();
+    expect(about().textContent).toContain("javascript:alert(1)");
+    expect(about().querySelector("[data-copy-source]")).toBeNull();
+  });
+
+  it("t9: Move to Trash says which boards it was on, moves to the next picture, and Undo brings it back", async () => {
+    store.apply({ ...none, boards: [{ id: "x", name: "Harbour <i>", referenceIds: ["b"] }] });
+    view.show("b");
+    await settle();
+    $("#back").click(); // the trail is empty now
+    await settle();
+    view.show("b");
+    await settle();
+    const gone = { ...none, removed: ["b"], boards: [{ id: "x", name: "Harbour <i>", referenceIds: [] }] };
+    vi.mocked(api.trashReferences).mockResolvedValue(gone);
+    vi.mocked(api.restoreReferences).mockResolvedValue({ ...none, references: [B] });
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect(api.trashReferences).toHaveBeenCalledWith(["b"]);
+    expect($("#import-notice").textContent).toContain("Moved “Plate B” to the Trash. It is off the board “Harbour <i>” too.");
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate A"); // where the artist came from
+    $<HTMLButtonElement>("#import-notice [data-restore]").click();
+    await settle();
+    expect(api.restoreReferences).toHaveBeenCalledWith(["b"]);
+    expect($("#import-notice").hidden).toBe(true);
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate B");
+  });
+
+  it("t9: with nowhere to go back to, trashing moves on to the next picture in the library", async () => {
+    view.destroy();
+    view = mountReference(document.body, api, store);
+    await view.ready;
+    await settle();
+    store.apply({ ...none, references: [], removed: [] });
+    vi.mocked(api.trashReferences).mockImplementation(async (ids) => ({ ...none, removed: ids }));
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate A");
+    view.show("b");
+    await settle();
+    $("#back").click();
+    await settle();
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate B");
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate C");
+  });
+
+  it("t9: a refused trash says so and keeps the picture", async () => {
+    vi.mocked(api.trashReferences).mockRejectedValueOnce("The disk is full");
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect($("#import-notice").textContent).toContain("Couldn't move it to the Trash: The disk is full");
+    expect(store.refs.has("a")).toBe(true);
+  });
+
+  it("the trash notice never takes the place of a save-failure notice", async () => {
+    const notice = $("#import-notice");
+    notice.querySelector("[data-body]")!.innerHTML = `<p data-save-failed>Couldn't save your last changes.</p>`;
+    notice.hidden = false;
+    vi.mocked(api.trashReferences).mockResolvedValue({ ...none, removed: ["a"] });
+    $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    await settle();
+    expect(store.refs.has("a")).toBe(false);
+    expect(notice.querySelector("[data-save-failed]")).not.toBeNull();
+  });
+
+  it("no shortcut acts behind an open dialog", () => {
+    document.body.insertAdjacentHTML("beforeend", `<div id="dlg" role="dialog" aria-modal="true"><button>x</button></div>`);
+    for (const key of ["t", "l", "k", "b"]) $("#dlg button").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    expect(document.querySelector(".picker, .lightbox, .link-editor, .board-menu")).toBeNull();
+    $("#dlg").remove();
+  });
+
+  it("t11: a region callout makes a picture of its own, then offers to open it", async () => {
+    const region = { x: 0.1, y: 0.2, w: 0.3, h: 0.4 };
+    store.apply({ ...none, references: [{ ...A, tags: [{ ...A.tags[0], region }, A.tags[1]] }] });
+    await settle();
+    const crops = [...document.querySelectorAll<HTMLButtonElement>("#pane-callouts [data-crop]")];
+    expect(crops).toHaveLength(1); // the whole-image tag has none
+    expect(crops[0].textContent).toBe("Use this region on its own");
+    vi.mocked(api.cropReference).mockResolvedValue({ ...none, references: [ref("n", "Plate A, detail", [])], links: [{ id: "l9", fromRef: "a", toRef: "n", why: "detail" }], created: "n" });
+    crops[0].focus();
+    crops[0].click();
+    crops[0].click(); // while it works: once only
+    await settle();
+    expect(vi.mocked(api.cropReference).mock.calls).toEqual([["a", region, "Plate A, detail"]]);
+    expect($("#import-notice").textContent).toContain("Saved “Plate A, detail” as its own picture, linked to this one.");
+    expect(document.activeElement).toBe($("#import-notice [data-go]")); // its callout was drawn again
+    $<HTMLButtonElement>("#import-notice [data-go]").click();
+    await settle();
+    expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate A, detail");
+    expect($("#import-notice").hidden).toBe(true);
+  });
+
   it("details_closes_when_the_focus_moves", async () => {
     $<HTMLButtonElement>(".lab-actions .details-open").click();
     expect(document.querySelector(".details")).not.toBeNull();
@@ -521,7 +684,8 @@ describe("Reference view", () => {
   // ---------- Plan 6 Task 3b, design review F1 and F2 ----------
   it("lab_actions_one_row (F1): Tag, Link, Boards and the lightbox share one row, apart from the readout", () => {
     const row = $(".work > .lab-actions");
-    expect([...row.querySelectorAll("button")].map((b) => b.className)).toEqual(["tag-open", "link-handle", "boards-open", "lb-open", "details-open"]); // Task 3c adds Details…
+    expect([...row.querySelectorAll("button")].map((b) => b.className)).toEqual(["tag-open", "link-handle", "boards-open", "lb-open", "details-open", "trash-open", "text-btn anim-btn"]); // Task 3c adds Details…, the artist update Move to Trash and Pause
+    expect(row.querySelector<HTMLElement>(".anim")!.hidden).toBe(true); // only for an animated picture
     expect(row.contains($("#lab-meta"))).toBe(false);
     expect($("#lab").contains(row)).toBe(false); // design judgement #7: a toolbar above the card, not on it
     expect(row.nextElementSibling).toBe($("#lab"));
@@ -532,13 +696,13 @@ describe("Reference view", () => {
     store.apply({ ...none, references: [{ ...A, creator: "Toulouse-Lautrec", year: "1893", credit }] });
     await settle();
     const spans = [...document.querySelectorAll<HTMLElement>("#lab-meta span")];
-    expect(spans.map((s) => s.textContent)).toEqual([credit, "Grey card N5", "Value view off"]);
+    expect(spans.map((s) => s.textContent)).toEqual([credit, "Grey card", "Value view off"]);
     expect(spans[0].classList.contains("lab-credit")).toBe(true);
     expect(spans[0].title).toBe(credit);
     // A credit that doesn't name them keeps the creator and year.
     store.apply({ ...none, references: [{ ...A, creator: "Hokusai", year: "1831", credit: "The Art Institute of Chicago" }] });
     await settle();
-    expect([...document.querySelectorAll("#lab-meta span")].map((s) => s.textContent)).toEqual(["Hokusai", "1831", "The Art Institute of Chicago", "Grey card N5", "Value view off"]);
+    expect([...document.querySelectorAll("#lab-meta span")].map((s) => s.textContent)).toEqual(["Hokusai", "1831", "The Art Institute of Chicago", "Grey card", "Value view off"]);
   });
 
   it("unknown_op_is_neutral", async () => {
@@ -610,16 +774,16 @@ describe("Reference view", () => {
   it("l_opens_the_lightbox_and_v_stays_inside", () => {
     keyOn("l", document.body);
     expect($(".lightbox").getAttribute("aria-label")).toContain("Plate A");
-    const lbValue = () => $(".lightbox").classList.contains("is-value");
+    const lbValue = () => document.body.classList.contains("value"); // one switch for every view (p6)
     const before = lbValue(); // it starts from the Reference view's value state (body.value)
     expect(before).toBe(document.body.classList.contains("value"));
     const checked = $<HTMLInputElement>("#value").checked;
     keyOn("v");
     expect(lbValue()).toBe(!before);
-    expect($<HTMLInputElement>("#value").checked).toBe(checked); // the Reference view's checkbox is untouched
+    expect($<HTMLInputElement>("#value").checked).toBe(!checked); // the status bar's tick box says so
     keyOn("Escape");
     expect(document.querySelector(".lightbox")).toBeNull();
-    expect($<HTMLInputElement>("#value").checked).toBe(checked);
+    expect($<HTMLInputElement>("#value").checked).toBe(!checked);
   });
 
   it("lightbox_keys_never_reach_the_view_from_body", () => {
@@ -627,7 +791,7 @@ describe("Reference view", () => {
     const checked = $<HTMLInputElement>("#value").checked;
     (document.activeElement as HTMLElement).blur(); // a click on blank lightbox space
     keyOn("v", document.body);
-    expect($<HTMLInputElement>("#value").checked).toBe(checked);
+    expect($<HTMLInputElement>("#value").checked).toBe(!checked); // once, by the lightbox
     (document.activeElement as HTMLElement).blur();
     keyOn("t", document.body);
     expect(document.querySelector(".margin .picker")).toBeNull();
@@ -685,12 +849,12 @@ describe("Reference view", () => {
     expect(refId).toBe("a");
     expect(tags[0].operationId).toBe("differentiate");
     for (const [k, v] of Object.entries({ x: 0.1, y: 0.1, w: 0.3, h: 0.4 })) expect(tags[0].region![k as "x"]).toBeCloseTo(v, 6);
-    // the picker closed after tagging: focus is back in the lightbox, so v never reaches the Reference view
+    // the picker closed after tagging: focus is back in the lightbox, so v is heard once, there
     expect(document.querySelector(".lightbox .picker")).toBeNull();
     expect($(".lightbox").contains(document.activeElement)).toBe(true);
     const checked = $<HTMLInputElement>("#value").checked;
     keyOn("v");
-    expect($<HTMLInputElement>("#value").checked).toBe(checked);
+    expect($<HTMLInputElement>("#value").checked).toBe(!checked);
   });
 
   /** Opens the lightbox on "a" and drags a box, so a picker docks inside it. */
@@ -808,6 +972,25 @@ describe("Reference view", () => {
     expect(pin.getAttribute("aria-pressed")).toBe("true"); // Compare's Esc never reaches the Reference view's Esc
   });
 
+  it("the Library's own mode switch never touches the Related filter", async () => {
+    byCallout("silhouette");
+    document.body.insertAdjacentHTML("beforeend", `<button id="lib-mode" data-mode="all">All</button>`);
+    $("#lib-mode").click();
+    expect(pressed()).toBe("Any of");
+    $("#lib-mode").remove();
+  });
+
+  it("t11: filtered by a technique, a row outlines the region that has it", async () => {
+    const region = { x: 0.5, y: 0.5, w: 0.5, h: 0.25 };
+    store.apply({ ...none, references: [{ ...B, tags: [{ ...B.tags[0], region }] }] });
+    await settle();
+    const outline = () => $('#pane-ranked .row[data-go="b"]').querySelector<HTMLElement>(".treg");
+    expect(outline()).toBeNull(); // no filter: the plain picture
+    byCallout("silhouette");
+    expect(outline()!.style.width).toBe("19.5px"); // half of a 3:4 plate in 52 px
+    expect($('#pane-ranked .row[data-go="a"]').querySelector(".treg")).toBeNull(); // its tag is on the whole picture
+  });
+
   it("filter_show_clears_chips", async () => {
     byCallout("silhouette");
     $<HTMLButtonElement>('#pane-ranked [data-mode="and"]').click();
@@ -853,14 +1036,14 @@ describe("Reference view", () => {
     await settle();
     vi.mocked(api.related).mockClear();
     const q = $<HTMLInputElement>("#q");
-    vi.mocked(api.search).mockResolvedValue([{ kind: "reference", id: "b" }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "reference", id: "b" }]));
     q.value = "plate b";
     q.dispatchEvent(new Event("input"));
     await settle();
     $('#q-results li[data-r="b"]').click();
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(api.related).toHaveBeenCalledWith("b");
-    vi.mocked(api.search).mockResolvedValue([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]));
     q.value = "rhy";
     q.dispatchEvent(new Event("input"));
     await settle();
@@ -872,7 +1055,7 @@ describe("Reference view", () => {
 
   // ---------- Task 9 carry-ins ----------
   it("filtered_ranked_refreshes_for_a_change_outside_the_focus (Task 11 carry-in)", async () => {
-    vi.mocked(api.search).mockResolvedValue([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "rhy";
     q.dispatchEvent(new Event("input"));
@@ -886,7 +1069,7 @@ describe("Reference view", () => {
   });
 
   it("filtered_ranked_refreshes_when_a_ranked_reference_loses_its_tag (Task 11 carry-in)", async () => {
-    vi.mocked(api.search).mockResolvedValue([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "rhy";
     q.dispatchEvent(new Event("input"));
@@ -959,7 +1142,7 @@ describe("Reference view", () => {
   });
 
   it("filter_from_search_and_empty_copy", async () => {
-    vi.mocked(api.search).mockResolvedValue([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "rhy";
     q.dispatchEvent(new Event("input"));
@@ -969,6 +1152,126 @@ describe("Reference view", () => {
     expect($("#pane-ranked").textContent).toContain("No reference has any of these yet.");
     $<HTMLButtonElement>('#pane-ranked [data-mode="and"]').click();
     expect($("#pane-ranked").textContent).toContain("No reference has all of these yet.");
+  });
+
+  // ---------- artist update ----------
+  const press = (k: string) => {
+    const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true });
+    (document.activeElement ?? document.body).dispatchEvent(e);
+    return e;
+  };
+  async function searchFor(q: string, hits: Hit[]) {
+    vi.mocked(api.search).mockResolvedValue(found(hits));
+    const box = $<HTMLInputElement>("#q");
+    box.focus();
+    box.value = q;
+    box.dispatchEvent(new Event("input"));
+    await settle();
+  }
+  const SIL: Hit = { kind: "technique", id: "silhouette", operationId: "differentiate", count: 2 };
+
+  it("d1 e1 t1: with the real CSS, no button in the filtered pane is a window-wide backdrop", () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync("src/styles.css", "utf8");
+    document.head.append(style);
+    byCallout("silhouette");
+    const buttons = [...document.querySelectorAll<HTMLElement>("#pane-ranked button")];
+    expect(buttons.some((b) => b.id === "clear-filter")).toBe(true);
+    expect(buttons.filter((b) => getComputedStyle(b).position === "fixed" || b.matches(".settings"))).toEqual([]);
+    style.remove();
+  });
+
+  it("d1 e1 t1: a filtered row opens its picture and the filter stays, Back included; only Clear clears", async () => {
+    byCallout("silhouette");
+    const row = $<HTMLButtonElement>('#pane-ranked .row[data-go="b"]');
+    row.focus();
+    row.click();
+    await settle();
+    expect($("#ref-id").textContent).toBe("b");
+    expect(chips()).toEqual(["Silhouette"]);
+    expect($("#pane-ranked").hidden).toBe(false);
+    expect((document.activeElement as HTMLElement).dataset.go).toBe("b"); // the keyboard stays in the list
+    $("#back").click();
+    await settle();
+    expect($("#ref-id").textContent).toBe("a");
+    expect(chips()).toEqual(["Silhouette"]);
+    $("#clear-filter").click();
+    expect(chips()).toEqual([]);
+  });
+
+  it("s3: choosing a result leaves the search box, so the next key is a shortcut", async () => {
+    await searchFor("plate b", [{ kind: "reference", id: "b" }]);
+    press("Enter");
+    await settle();
+    expect(document.activeElement).not.toBe($("#q"));
+    press("b");
+    expect(document.querySelector(".board-menu")).not.toBeNull();
+    expect($<HTMLInputElement>("#q").value).toBe("");
+    await searchFor("sil", [SIL]);
+    press("Enter");
+    expect(document.activeElement).toBe($('.m-tab[data-pane="ranked"]')); // beside the results
+    press("t");
+    expect(document.querySelector(".picker")).not.toBeNull();
+  });
+
+  it("t5: every shortcut is spent, so its letter never types into the field it opens", () => {
+    for (const k of ["k", "K", "b", "t", "/", "v", "1"]) {
+      expect([k, press(k).defaultPrevented]).toEqual([k, true]);
+      document.querySelectorAll<HTMLElement>(".le-cancel, .bm-close").forEach((b) => b.click());
+      (document.activeElement as HTMLElement).blur();
+      if (k === "t") document.querySelector(".picker")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    }
+    expect(press("l").defaultPrevented).toBe(true);
+    press("Escape");
+    expect(press("j").defaultPrevented).toBe(false); // not a shortcut: left alone
+  });
+
+  it("d3 d9: the Reference view gives search its board, and says which field matched", async () => {
+    store.apply({ ...none, references: [{ ...B, creator: "Claude Monet", folder: "Harbour/night" }], boards: [{ id: "bd", name: "Night", referenceIds: ["b"] }] });
+    store.setScope("bd");
+    await searchFor("monet", [{ kind: "reference", id: "b" }]);
+    expect(api.search).toHaveBeenLastCalledWith("monet", "bd");
+    const why = () => $('#q-results li[data-r="b"] small').textContent;
+    expect(why()).toBe("artist: Claude Monet");
+    await searchFor("harbour", [{ kind: "reference", id: "b" }]);
+    expect(why()).toBe("folder: Harbour/night");
+    await searchFor("plate b", [{ kind: "reference", id: "b" }]);
+    expect(why()).toBe("title");
+    await searchFor("sil", [SIL, { kind: "reference", id: "b" }]);
+    expect(why()).toBe("tagged Silhouette");
+  });
+
+  it("t4: a tag chip and its region box light each other", () => {
+    press("t");
+    const chip = $('.margin .pk-chip[data-i="1"]');
+    const box = $('.box[data-i="1"]');
+    chip.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(box.classList.contains("is-hot")).toBe(true);
+    chip.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    expect(box.classList.contains("is-hot")).toBe(false);
+    box.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(chip.classList.contains("is-hot")).toBe(true);
+    box.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    chip.focus();
+    expect(box.classList.contains("is-hot")).toBe(true);
+    $(".pk-search").focus();
+    expect(box.classList.contains("is-hot")).toBe(false);
+  });
+
+  it("t6: choosing a search result closes an open Tag, Link or Boards panel", async () => {
+    for (const [k, panel] of [["t", ".picker"], ["k", ".link-editor"], ["b", ".board-menu"]]) {
+      (document.activeElement as HTMLElement).blur();
+      press(k);
+      expect(document.querySelector(panel)).not.toBeNull();
+      await searchFor("sil", [SIL]);
+      $('#q-results li[data-t="silhouette"]').click();
+      expect(document.querySelector(panel)).toBeNull();
+      expect($("#pane-ranked").hidden).toBe(false);
+      press(k);
+      await searchFor("plate a", [{ kind: "reference", id: "a" }]); // the picture already open
+      $('#q-results li[data-r="a"]').click();
+      expect(document.querySelector(panel)).toBeNull();
+    }
   });
 });
 
@@ -1055,7 +1358,7 @@ describe("notices", () => {
     el.innerHTML = out;
     expect(el.textContent).toContain("Added 1 to the Inbox");
     expect(el.textContent).toContain("p3 <red>.png");
-    expect(el.textContent).toContain("ICC profile could not be parsed; colours left unconverted");
+    expect(el.textContent).toContain("approximate colours");
     expect(el.querySelector("red")).toBeNull();
   });
 });
@@ -1295,7 +1598,7 @@ describe("board scope in the Reference view", () => {
 
   it("search reference hits keep only members", async () => {
     await scope(["a"]);
-    vi.mocked(api.search).mockResolvedValueOnce([{ kind: "reference", id: "b" }, { kind: "reference", id: "a" }]);
+    vi.mocked(api.search).mockResolvedValueOnce(found([{ kind: "reference", id: "b" }, { kind: "reference", id: "a" }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "plate";
     q.dispatchEvent(new Event("input"));

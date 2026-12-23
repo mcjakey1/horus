@@ -55,7 +55,7 @@ export function sayError(err: unknown, tax?: Taxonomy): string {
 
 export const branchLabel = (tax: Taxonomy, id: string) => {
   const b = tax.branches.find((x) => x.id === id);
-  return b ? `${opLabel(tax, b.operationId).name} · ${tax.domains.find((d) => d.id === b.domainId)?.name ?? b.domainId}` : id;
+  return b ? `${opLabel(tax, b.operationId).plain} · ${tax.domains.find((d) => d.id === b.domainId)?.name ?? b.domainId}` : id;
 };
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -149,7 +149,7 @@ export function openMoveTags(host: HTMLElement, ctx: { s: Snapshot; techId: stri
     }));
   return sheet(host, {
     title,
-    options: [...targets, { value: "partial", label: "Keep them as partial tags (operation only)" }],
+    options: [...targets, { value: "partial", label: "Keep the tags, with no technique chosen yet" }],
     ok: ctx.branchId ? "Move and unlink" : "Move and delete",
     search: true,
   }).then((v) => {
@@ -171,10 +171,10 @@ export function openMoveBranches(host: HTMLElement, ctx: { s: Snapshot; kind: "o
   const others = op
     ? tax.operations.filter((o) => o.id !== ctx.id).map((o) => ({ value: o.id, label: `Move its branches and tags to ${o.plainLabel || o.name}` }))
     : tax.domains.filter((d) => d.id !== ctx.id).map((d) => ({ value: d.id, label: `Move to ${d.name}` }));
-  const name = op ? opLabel(tax, ctx.id).name : (tax.domains.find((d) => d.id === ctx.id)?.name ?? ctx.id);
+  const name = op ? opLabel(tax, ctx.id).plain : (tax.domains.find((d) => d.id === ctx.id)?.name ?? ctx.id);
   return sheet(host, {
     title: `Delete ${name}?`,
-    options: [...others, { value: "delete", label: op ? `Delete them and their tags: ${counts}` : `Delete; tags become partial: ${counts}` }],
+    options: [...others, { value: "delete", label: op ? `Delete them and their tags: ${counts}` : `Delete; their tags keep only the operation: ${counts}` }],
     ok: op ? "Delete operation" : "Delete domain",
   }).then((v) => {
     if (v === null) return null;

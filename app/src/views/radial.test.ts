@@ -233,14 +233,14 @@ describe("Radial view", () => {
 
   it("with nothing selected, the crumb names the centred operation (design review F6)", () => {
     expect(fake.lastSel()).toBeNull();
-    expect(host.querySelector('.insp-crumb .cell[data-level="op"] .v')!.textContent).toBe("Infer");
+    expect(host.querySelector('.insp-crumb .cell[data-level="op"] .v')!.textContent).toBe("Make them think");
   });
 
   it("Enter with nothing selected selects the centre (final review I3)", () => {
     expect(fake.lastSel()).toBeNull();
     key("Enter");
     expect(fake.lastSel()).toBe("op:infer");
-    expect(host.querySelector('.insp-crumb .cell[data-level="op"] .v')!.textContent).toBe("Infer");
+    expect(host.querySelector('.insp-crumb .cell[data-level="op"] .v')!.textContent).toBe("Make them think");
   });
 
   it("at rest, the centre takes its ink and other outlines --ink-3 (final review I7)", () => {
@@ -338,7 +338,7 @@ describe("Radial view", () => {
     host.querySelector<HTMLElement>('.insp-used [data-sel="br:differentiate.feature"]')!.click();
     expect(pressed()).toBe("Stand out");
     expect(fake.lastSel()).toBe("br:differentiate.feature");
-    expect(host.querySelector('.insp-crumb .cell[data-level="op"] .v')!.textContent).toBe("Differentiate");
+    expect(host.querySelector('.insp-crumb .cell[data-level="op"] .v')!.textContent).toBe("Stand out");
   });
 
   it("the fallback keeps the switch and the inspector", async () => {

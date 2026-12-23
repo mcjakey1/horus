@@ -1,6 +1,6 @@
 // The UI's one copy of the open library. Rust owns the data; every command that changes it
 // returns a `Change`, which `apply` merges here and then announces to the views.
-import type { Board, Change, IntegrityReport, LibraryView, Link, Reference, Taxonomy } from "./api";
+import type { Board, Change, IntegrityReport, LibraryView, Link, Reference, Taxonomy, TrashItem } from "./api";
 
 /** `scope`: the board scope changed (`setScope`). `scopeCleared`: a change removed the scoped
  * board, so the scope went back to everything (the status line says so). */
@@ -17,6 +17,8 @@ export type Store = {
   /** Replaced whole by a `Change` that carries them (Plan 4). */
   links: Link[];
   boards: Board[];
+  /** The library's Trash, newest first; replaced whole by a `Change` that carries it. */
+  trash: TrashItem[];
   /** The board the views are scoped to, or null for everything. */
   scope: string | null;
   /** Notifies `{ scope: true }`. */
@@ -47,6 +49,7 @@ export function createStore(view: LibraryView, tax: Taxonomy): Store {
       refs: new Map(v.references.map((r) => [r.id, r])),
       links: v.links,
       boards: v.boards,
+      trash: v.trash ?? [],
       scope: null, // a library switch never keeps a board id
       tax: t,
       taxonomyReadOnly: v.taxonomyReadOnly === true, // absent until Plan 2 Task 5's Rust sends it
@@ -59,6 +62,7 @@ export function createStore(view: LibraryView, tax: Taxonomy): Store {
     tax,
     links: [],
     boards: [],
+    trash: [],
     scope: null,
     canUndo: false,
     canRedo: false,
@@ -69,6 +73,7 @@ export function createStore(view: LibraryView, tax: Taxonomy): Store {
       if (c.taxonomy) store.tax = c.taxonomy;
       if (c.links) store.links = c.links;
       if (c.boards) store.boards = c.boards;
+      if (c.trash) store.trash = c.trash;
       store.canUndo = c.canUndo;
       store.canRedo = c.canRedo;
       if (store.scope !== null && !store.boards.some((b) => b.id === store.scope)) {

@@ -1,13 +1,36 @@
 // A windowed grid: only the rows in view (plus overscan) exist in the DOM, so a 10,000-item
 // library stays light. Tiles flow in a CSS grid; the only positions are custom properties on the
 // grid's own wrappers, set through the CSSOM, so no tile ever carries a style attribute.
-// Plan 4 reuses this for the Library grid.
-export function mountWindowedGrid<T>(
-  root: HTMLElement,
-  opts: { items: T[]; tile: number; gap: number; render(item: T, i: number): HTMLElement; overscanRows?: number },
-): { update(items: T[]): void; scrollTo(i: number): void; destroy(): void } {
+// The Library and Boards share it.
+export type GridOpts<T> = {
+  items: T[];
+  tile: number;
+  gap: number;
+  /** Height under each tile for its caption. */
+  foot?: number;
+  render(item: T, i: number): HTMLElement;
+  /** What an item is. With it, focus follows the item when `update` moves it (s2). */
+  key?(item: T): string;
+  overscanRows?: number;
+};
+/** Where a drop lands: the slot (0..n) and the insertion line, in client px. */
+export type Slot = { index: number; x: number; y: number; h: number };
+export type Grid<T> = {
+  update(items: T[]): void;
+  /** Scrolls as little as shows item `i`. */
+  scrollTo(i: number): void;
+  cols(): number;
+  setTile(px: number): void;
+  slotAt(x: number, y: number): Slot;
+  destroy(): void;
+};
+
+export function mountWindowedGrid<T>(root: HTMLElement, opts: GridOpts<T>): Grid<T> {
   const over = opts.overscanRows ?? 2;
-  const step = opts.tile + opts.gap;
+  const foot = opts.foot ?? 0;
+  let tile = opts.tile;
+  const stepX = () => tile + opts.gap;
+  const stepY = () => tile + foot + opts.gap;
   let items = opts.items;
   let top = 0;
   let shown = new Map<number, HTMLElement>();
@@ -19,27 +42,27 @@ export function mountWindowedGrid<T>(
   win.className = "wg-window";
   sizer.append(win);
   root.append(sizer);
-  win.style.setProperty("--wg-tile", `${opts.tile}px`);
+  win.style.setProperty("--wg-tile", `${tile}px`);
   win.style.setProperty("--wg-gap", `${opts.gap}px`);
 
-  const pad = (side: "Left" | "Right") => parseFloat(getComputedStyle(root)[`padding${side}`]) || 0;
+  const pad = (side: "Left" | "Right" | "Top" | "Bottom") => parseFloat(getComputedStyle(root)[`padding${side}`]) || 0;
   // ponytail: before layout (or in jsdom) the box reads 0; the window's size stands in for it
-  const cols = () => Math.max(1, Math.floor(((root.clientWidth || innerWidth) - pad("Left") - pad("Right") + opts.gap) / step));
+  const cols = () => Math.max(1, Math.floor(((root.clientWidth || innerWidth) - pad("Left") - pad("Right") + opts.gap) / stepX()));
+  const height = () => root.clientHeight || innerHeight;
+  const focused = () => [...shown].find(([, el]) => el.contains(document.activeElement))?.[0];
 
-  function paint(force = false) {
+  /** `had`: the index to focus if this paint replaces the focused tile (F3). */
+  function paint(force = false, had = focused()) {
     const c = cols();
     const rows = Math.ceil(items.length / c);
-    const h = root.clientHeight || innerHeight;
-    const first = Math.max(0, Math.floor(top / step) - over);
-    const last = Math.min(rows, Math.ceil((top + h) / step) + over);
+    const first = Math.max(0, Math.floor(top / stepY()) - over);
+    const last = Math.min(rows, Math.ceil((top + height()) / stepY()) + over);
     const from = Math.min(items.length, first * c);
     const to = Math.min(items.length, last * c);
-    sizer.style.setProperty("--wg-h", `${Math.max(0, rows * step - opts.gap)}px`);
-    win.style.setProperty("--wg-top", `${first * step}px`);
+    sizer.style.setProperty("--wg-h", `${Math.max(0, rows * stepY() - opts.gap)}px`);
+    win.style.setProperty("--wg-top", `${first * stepY()}px`);
     win.style.setProperty("--wg-cols", String(c));
     if (!force && from === range[0] && to === range[1]) return;
-    // The index whose tile has focus: if that tile is replaced, its replacement takes focus (F3).
-    const had = [...shown].find(([, el]) => el.contains(document.activeElement))?.[0];
     const next = new Map<number, HTMLElement>();
     for (let i = from; i < to; i++) {
       const el = (!force && shown.get(i)) || opts.render(items[i], i);
@@ -53,7 +76,15 @@ export function mountWindowedGrid<T>(
     });
     shown = next;
     range = [from, to];
-    if (had !== undefined && !win.contains(document.activeElement)) next.get(had)?.focus();
+    if (had !== undefined && !win.contains(document.activeElement)) next.get(had)?.focus({ preventScroll: true });
+  }
+
+  function scrollTo(i: number) {
+    const row = Math.floor(i / cols()) * stepY();
+    const low = row + tile + foot + pad("Top") + pad("Bottom") - height();
+    const to = top > row ? row : Math.max(top, Math.min(low, row));
+    if (to !== top) root.scrollTop = top = to;
+    paint();
   }
 
   const onScroll = () => {
@@ -67,13 +98,41 @@ export function mountWindowedGrid<T>(
 
   return {
     update(next) {
+      const at = focused();
+      let want = at;
+      if (at !== undefined && opts.key) {
+        const k = opts.key(items[at]);
+        const moved = next.findIndex((x) => opts.key!(x) === k);
+        want = moved >= 0 ? moved : Math.min(at, next.length - 1); // gone: its neighbour takes focus
+      }
       items = next;
+      paint(true, want);
+      // It moved out of the window: follow it there, or the keyboard would be left on nothing.
+      if (opts.key && want !== undefined && want >= 0 && !shown.has(want)) {
+        scrollTo(want);
+        shown.get(want)?.focus({ preventScroll: true });
+      }
+    },
+    scrollTo,
+    cols,
+    setTile(px) {
+      const first = Math.floor(top / stepY()) * cols();
+      tile = px;
+      win.style.setProperty("--wg-tile", `${px}px`);
+      paint(true);
+      root.scrollTop = top = Math.floor(first / cols()) * stepY(); // the same pictures stay in view
       paint(true);
     },
-    scrollTo(i) {
-      top = Math.floor(i / cols()) * step;
-      root.scrollTop = top;
-      paint();
+    slotAt(x, y) {
+      const box = root.getBoundingClientRect();
+      const left = box.left + pad("Left"), up = box.top + pad("Top") - top;
+      const c = cols(), n = items.length;
+      const last = Math.max(0, Math.ceil(n / c) - 1);
+      const at = Math.floor((y - up) / stepY());
+      const row = Math.max(0, Math.min(last, at));
+      const col = at > last ? c : Math.max(0, Math.min(c, Math.round((x - left) / stepX())));
+      const index = Math.min(n, row * c + col); // blank space after the last tile, or under it: the end
+      return { index, x: left + (index - row * c) * stepX() - opts.gap / 2, y: up + row * stepY(), h: tile };
     },
     destroy() {
       root.removeEventListener("scroll", onScroll);

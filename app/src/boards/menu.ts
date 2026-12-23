@@ -1,6 +1,7 @@
 // Plan 4 Task 5: the board menu for one reference (`b` in the Reference view, or its "Boards…"
-// button). A checkbox per board, then "New board…". Each change is one undo step.
-import type { Api } from "../api";
+// button), or for the Library's selection (s5): a box is ticked when every picture is on the board
+// and half-ticked when some are. A checkbox per board, then "New board…". Each change is one undo step.
+import type { Api, Board, Change } from "../api";
 import { esc } from "../esc";
 import type { Store } from "../store";
 
@@ -17,12 +18,26 @@ export function boardErrorCopy(err: unknown, store: Store, typed: string): strin
   return "That change didn't save. Try again.";
 }
 
-export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refId: string): { close(): void; el: HTMLElement } {
+const queues = new WeakMap<Store, Promise<void>>();
+/** One edit of a board's pictures. Edits run one at a time, and `edit` gets the board as the one
+ * before left it, so a quick second edit never puts an old list back; null changes nothing. */
+export function editMembers(api: Api, store: Store, boardId: string, edit: (b: Board) => string[] | null, land: (c: Change) => void = store.apply): Promise<void> {
+  const job = (queues.get(store) ?? Promise.resolve()).then(async () => {
+    const b = store.boards.find((x) => x.id === boardId);
+    const ids = b && edit(b);
+    if (ids) land(await api.setBoardMembers(boardId, ids));
+  });
+  queues.set(store, job.catch(() => {})); // a refused edit never blocks the next
+  return job;
+}
+
+export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refId: string | string[], onClose?: () => void): { close(): void; el: HTMLElement } {
   const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  const refIds = typeof refId === "string" ? [refId] : refId;
   const el = document.createElement("section");
   el.className = "board-menu";
   el.setAttribute("role", "dialog");
-  el.setAttribute("aria-label", `Boards for ${store.refs.get(refId)?.title ?? "this reference"}`);
+  el.setAttribute("aria-label", refIds.length > 1 ? `Boards for ${refIds.length} pictures` : `Boards for ${store.refs.get(refIds[0])?.title ?? "this reference"}`);
   const $ = <T extends Element = HTMLElement>(s: string) => el.querySelector<T>(s)!;
 
   /** Rewrites the list. Focus on a board's box stays on that box (final review I2); `focusId`
@@ -31,11 +46,14 @@ export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refI
     const was = (document.activeElement as HTMLElement | null)?.closest?.<HTMLInputElement>("input[data-board]")?.dataset.board;
     const rows = store.boards
       .map((b) => {
-        const on = b.referenceIds.includes(refId);
+        const on = refIds.every((id) => b.referenceIds.includes(id));
         return `<li><label><input type="checkbox" data-board="${esc(b.id)}"${on ? " checked" : ""}> <span>${esc(b.name)}</span> <span class="count">${b.referenceIds.length}</span></label></li>`;
       })
       .join("");
     $(".bm-list").innerHTML = rows || `<li class="none">No boards yet.</li>`;
+    el.querySelectorAll<HTMLInputElement>("input[data-board]").forEach((box, i) => {
+      box.indeterminate = !box.checked && refIds.some((id) => store.boards[i].referenceIds.includes(id));
+    });
     const id = focusId ?? (el.contains(document.activeElement) && document.activeElement !== document.body ? undefined : was);
     if (id) [...el.querySelectorAll<HTMLInputElement>("input[data-board]")].find((i) => i.dataset.board === id)?.focus();
   }
@@ -56,10 +74,11 @@ export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refI
     const box = (e.target as Element).closest<HTMLInputElement>("input[data-board]");
     const b = box && store.boards.find((x) => x.id === box.dataset.board);
     if (!box || !b) return;
-    const ids = box.checked ? [...b.referenceIds.filter((id) => id !== refId), refId] : b.referenceIds.filter((id) => id !== refId);
+    // Added at the end; pictures already on the board keep their place.
+    const on = box.checked;
     say("");
-    api.setBoardMembers(b.id, ids).then(
-      (c) => (store.apply(c), render()),
+    editMembers(api, store, b.id, ({ referenceIds: ids }) => (on ? [...new Set([...ids, ...refIds])] : ids.filter((id) => !refIds.includes(id)))).then(
+      () => render(),
       (err) => (say(boardErrorCopy(err, store, b.name)), render()),
     );
   });
@@ -67,7 +86,7 @@ export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refI
   function create() {
     const name = $<HTMLInputElement>(".bm-name").value;
     say("");
-    api.createBoard(name, [refId]).then(
+    api.createBoard(name, refIds).then(
       (c) => {
         store.apply(c);
         $<HTMLInputElement>(".bm-name").value = "";
@@ -103,6 +122,7 @@ export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refI
     unsubscribe();
     el.remove();
     if (opener?.isConnected) opener.focus();
+    onClose?.();
   }
   anchor.prepend(el);
   (el.querySelector<HTMLElement>("input[data-board]") ?? $(".bm-new")).focus();

@@ -10,7 +10,7 @@ export function mountScopeStatus(el: HTMLElement, store: Store): () => void {
     const b = store.scope ? store.boards.find((x) => x.id === store.scope) : undefined;
     if (b) {
       const n = b.referenceIds.filter((id) => store.refs.has(id)).length;
-      el.innerHTML = `Board: <b>${esc(b.name)}</b> · ${n} reference${n === 1 ? "" : "s"} · <button type="button" class="text-btn" data-scope-clear>Show all</button>`;
+      el.innerHTML = `Board: <b>${esc(b.name)}</b><span class="board-count"> · ${n} reference${n === 1 ? "" : "s"}</span> · <button type="button" class="text-btn" data-scope-clear>Show all</button>`;
     } else el.textContent = removed !== null ? "Board removed — showing all references" : "";
     el.hidden = !el.textContent;
   }
