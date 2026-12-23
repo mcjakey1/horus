@@ -197,7 +197,16 @@ body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter:
 .status .sep { width: 1px; height: 16px; background: var(--line-2); }
 .status .grow { flex: 1; }
 .status > * { flex: none; white-space: nowrap; }
-.status .source { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status .source { flex: 0 9999 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A long board name gives way first, and "Show all" beside it stays; then Find similar's words. */
+.status .board-scope { flex: 0 9999 auto; min-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.status .board-scope:has(b):not([hidden]) { display: flex; align-items: baseline; overflow: visible; white-space: pre; }
+.status .board-scope b { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status .sim-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1100px) {
+  .status { gap: 10px; }
+  .board-count { display: none; }
+}
 .toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .toggle input { accent-color: var(--ink); }
 
@@ -300,6 +309,8 @@ body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter:
 .pk-body { display: grid; gap: 3px; min-width: 0; }
 .pk-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; }
 .pk-name { font: 500 17px/1.25 var(--serif); }
+.pk-cardop { font-size: 12px; color: var(--ink-2); }
+.pk-cardop::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--c); }
 .pk-domain { font-size: 12px; color: var(--ink-2); padding: 0 6px; border: 1px solid var(--line); }
 .pk-domains { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; padding: 0; border: 0; font-size: 12px; color: var(--ink-2); }
 /* QA F4: the highlighted technique's domain choice, under the grid (a hairline above it). */
@@ -401,6 +412,11 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 @media (min-width: 761px) {
   .lightbox:not(:has(.lb-side > *)) { grid-template-columns: minmax(0, 1fr) 0; }
   .lightbox:not(:has(.lb-side > *)) .lb-stage { margin-right: 20px; }
+}
+/* The bar never runs over the docked panel: its row grows as the buttons wrap. */
+@media (max-width: 1100px) {
+  .lightbox { grid-template-rows: minmax(0, 1fr) auto; }
+  .lb-bar { flex-wrap: wrap; min-height: 36px; padding: 6px 16px; gap: 6px 14px; }
 }
 .lb-hint { margin: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px) {
@@ -553,8 +569,9 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 .le-to { margin: 0; color: var(--ink-2); }
 .le-to b { color: var(--ink); font: 500 15px var(--serif); }
 .le-q { width: 100%; padding: 6px 8px; border: 1px solid var(--line-2); background: var(--shell); color: var(--ink); }
-.le-opts { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow: auto; border: 1px solid var(--line); }
-.le-opts [role="option"] { padding: 6px 8px; cursor: pointer; font: 15px/1.3 var(--serif); }
+.le-opts { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow: auto; border: 1px solid var(--line); }
+.le-opts [role="option"] img { flex: none; width: 36px; height: 36px; object-fit: contain; }
+.le-opts [role="option"] { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; padding: 6px 8px; cursor: pointer; font: 15px/1.3 var(--serif); }
 .le-opts [role="option"][aria-selected="true"], .le-opts [role="option"]:hover { background: var(--shell); }
 .le-current { margin: 0; font: italic 400 14px/1.45 var(--serif); color: var(--ink-2); }
 .le-label { font-size: 13px; color: var(--ink-2); }
@@ -867,10 +884,14 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .dup-head { margin: 0; font: 500 17px/1.25 var(--serif); }
 .dup-why { margin: 0; color: var(--ink-2); font-size: 13px; }
 .dup-pics { display: flex; flex-wrap: wrap; gap: 16px; }
-.dup-pic { display: grid; gap: 4px; width: 240px; max-width: 100%; align-content: start; cursor: pointer; }
+.dup-pic { width: 240px; max-width: 100%; }
+.dup-one { display: grid; gap: 4px; cursor: pointer; }
+.dup-tick { display: inline-flex; align-items: center; gap: 6px; padding: 6px 0; font-size: 13px; cursor: pointer; }
+.dup-tick input { margin: 0; accent-color: var(--ink); }
+.dup-pic:has([type="radio"]:checked) .dup-tick { visibility: hidden; } /* this one stays */
 .dup-plate { position: relative; display: block; height: 240px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line-2); }
 .dup-plate img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.dup-pic:has(input:checked) .dup-plate { outline: 2px solid var(--ink); outline-offset: 1px; }
+.dup-pic:has([type="radio"]:checked) .dup-plate { outline: 2px solid var(--ink); outline-offset: 1px; }
 .dup-name { display: flex; align-items: center; gap: 6px; min-width: 0; font: 500 14px/1.3 var(--serif); }
 .dup-name input { flex: none; margin: 0; accent-color: var(--ink); }
 .dup-line { color: var(--ink-2); font-size: 12px; }
@@ -950,12 +971,12 @@ body.value .inbox-plate img, body.value .bd-plate img, body.value .dup-plate img
 .lb-acts button { min-height: 24px; }
 .lb-said { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .lb-bar { flex-wrap: wrap; padding: 6px 16px; gap: 6px 14px; }
   .lb-bar .lb-hint { flex-basis: 100%; }
 }
 .insp-scope { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
 .tree-bar { gap: 16px; }
 .pk-where { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
+.pk-later { margin: 0; color: var(--ink-2); }
 .pk-where legend { padding: 0; margin-bottom: 6px; color: var(--ink-2); }
 .pk-form .pk-where label { grid-template-columns: auto 1fr; gap: 8px; align-items: start; color: var(--ink); }
 .pk-where small { display: block; color: var(--ink-2); font-size: 12px; }
