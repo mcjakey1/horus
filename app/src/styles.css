@@ -823,6 +823,7 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .lb-back button { width: 24px; height: 24px; border: 1px solid var(--line-2); }
 .lb-back button[data-back="grey"] { background: var(--card); }
 .lb-back button[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 1px; }
+.lb-bar .text-btn:disabled { color: var(--ink-2); opacity: .6; }
 .lb-bar .text-btn, .lb-bar .lb-zoom, .lb-bar .anim { flex: none; }
 .lb-zoom { min-width: 5ch; min-height: 24px; text-align: right; text-decoration: underline dotted; text-underline-offset: 3px; }
 .lb-box.is-on { border-style: solid; border-width: 3px; }

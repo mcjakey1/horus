@@ -10,7 +10,7 @@
 // Use on its own, Delete), a transparent picture gets a backdrop, and an animated one a pause.
 import type { Api, LightboxSource, NewTag, Region, Tag } from "../api";
 import { esc } from "../esc";
-import { digitOf, isTextEntry } from "../keys";
+import { digitOf, isTextEntry, letterOf } from "../keys";
 import { opInk, opLabel } from "../ops";
 import { ANIM_HTML, type Motion, playIn } from "../reference/animated";
 import { cropRegion } from "../reference/crop";
@@ -43,12 +43,15 @@ const noteFor = (s: LightboxSource): string =>
   : s.note === "reduced" ? `Reduced copy, ${Math.max(1, Math.floor((s.width / s.originalWidth) * 100))}% of full size`
   : s.full === true ? "" : PREVIEW_NOTE;
 
+/** What Previous and Next do; an absent one is the end of the list. */
+export type Steps = { prev?: () => void; next?: () => void };
+
 export function openLightbox(
   api: Api,
   store: Store,
   refId: string,
-  /** `open`: shows another picture (a region just saved on its own). */
-  deps: { openPicker(opts: PickerOpts): void; onClose?(): void; open?(id: string): void },
+  /** `open`: shows another picture (a region just saved on its own). `steps`: Previous and Next. */
+  deps: { openPicker(opts: PickerOpts): void; onClose?(): void; open?(id: string): void; steps?: Steps },
 ): { close(): void } {
   const ref = store.refs.get(refId);
   if (!ref) return { close() {} };
@@ -70,7 +73,7 @@ export function openLightbox(
     </div>
     <div class="lb-over"><div class="lb-acts" role="group" hidden><b></b><button type="button" class="text-btn" data-act="change">Change…</button><button type="button" class="text-btn" data-act="own">Use on its own</button><button type="button" class="text-btn" data-act="delete" aria-keyshortcuts="Delete">Delete</button></div><div class="lb-saidrow"><p class="lb-said" role="status"></p><button type="button" class="text-btn lb-go" hidden>Open it</button></div></div>
     <aside class="lb-side" aria-label="Tag the region"></aside>
-    <div class="lb-bar"><p class="lb-hint" id="lb-hint">Drag to tag a region · v value · Esc closes</p><details class="lb-keys"><summary>Keys</summary><p>Enter, then the arrows (Shift resizes), then Enter tags a region · a click on a region, or Tab and Enter, selects it; Delete deletes it · wheel or + − zooms; on a tall picture at full width the wheel scrolls and Ctrl+wheel zooms · 1 is 100%, 0 the whole picture, f its full width or height · Space+drag pans, and so do the arrows, Page Up and Page Down · o shows or hides the regions · v value view · p plays or pauses an animation · Esc closes</p></details><span class="lb-back" role="group" aria-label="Backdrop" hidden>${BACKDROPS.map(([k, l]) => `<button type="button" data-back="${k}" aria-label="${l}" title="${l} backdrop" aria-pressed="${k === "grey"}"></button>`).join("")}</span>${ANIM_HTML}<button type="button" class="text-btn lb-fit" aria-keyshortcuts="f">Fit width</button><button type="button" class="lb-zoom" title="Switch between 100% (1 picture pixel = 1 screen pixel) and the whole picture">100%</button><span class="lb-size">${ref.width} × ${ref.height}</span><button type="button" class="text-btn lb-close">Close</button></div>`;
+    <div class="lb-bar"><p class="lb-hint" id="lb-hint">Drag to tag a region · v value · Esc closes</p><details class="lb-keys"><summary>Keys</summary><p>Enter, then the arrows (Shift resizes), then Enter tags a region · a click on a region, or Tab and Enter, selects it; Delete deletes it · wheel or + − zooms; on a tall picture at full width the wheel scrolls and Ctrl+wheel zooms · 1 is 100%, 0 the whole picture, f its full width or height · Space+drag pans, and so do the arrows, Page Up and Page Down · o shows or hides the regions · v value view · p plays or pauses an animation · Esc closes</p></details><span class="lb-back" role="group" aria-label="Backdrop" hidden>${BACKDROPS.map(([k, l]) => `<button type="button" data-back="${k}" aria-label="${l}" title="${l} backdrop" aria-pressed="${k === "grey"}"></button>`).join("")}</span>${ANIM_HTML}${deps.steps ? `<button type="button" class="text-btn lb-prev"${deps.steps.prev ? "" : " disabled"}>Previous</button><button type="button" class="text-btn lb-next"${deps.steps.next ? "" : " disabled"}>Next</button>` : ""}<button type="button" class="text-btn lb-fit" aria-keyshortcuts="f">Fit width</button><button type="button" class="lb-zoom" title="Switch between 100% (1 picture pixel = 1 screen pixel) and the whole picture">100%</button><span class="lb-size">${ref.width} × ${ref.height}</span><button type="button" class="text-btn lb-close">Close</button></div>`;
   const q = <T extends HTMLElement = HTMLElement>(s: string) => el.querySelector<T>(s)!;
   const stage = q(".lb-stage"), plateEl = q(".lb-plate"), img = q<HTMLImageElement>("img");
   const boxes = q(".lb-boxes"), draftEl = q(".lb-draft"), pendingEl = q(".lb-pending");
@@ -157,6 +160,11 @@ export function openLightbox(
     const r = rect();
     if (!(r.width > 0 && r.height > 0)) return;
     setView(zoomAt(cur(), factor, pt ?? { x: r.width / 2, y: r.height / 2 }, Math.min(fitScale(), 1 / dpr), MAX_ZOOM / dpr));
+  }
+  function step(to: "prev" | "next") {
+    const had = !!document.activeElement?.closest(`.lb-${to}`);
+    deps.steps?.[to]?.(); // this lightbox is closed now
+    if (had) document.querySelector<HTMLElement>(`.lightbox .lb-${to}:not([disabled])`)?.focus();
   }
   const at100 = () => Math.abs(cur().scale * dpr - 1) < 1e-6;
   const to100 = () => zoomBy(1 / dpr / cur().scale);
@@ -260,6 +268,7 @@ export function openLightbox(
           say(`Saved “${c.title}” as its own picture.`, c.id);
         } finally {
           own.disabled = false;
+          if (!closed && !el.contains(document.activeElement)) own.focus(); // disabling it may drop the focus
         }
       }
     } catch (e) {
@@ -393,8 +402,8 @@ export function openLightbox(
     if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+Z and friends reach the undo keys
     if (!isTextEntry(t)) {
       if (e.key === "v") return toggleValue();
-      if (e.key === "p") return motion?.toggle();
-      if (e.key === "f") return refit(fit === "fill" ? "whole" : "fill");
+      if (letterOf(e) === "p") return motion?.toggle();
+      if (letterOf(e) === "f") return refit(fit === "fill" ? "whole" : "fill");
       if (e.key === "o") {
         boxes.hidden = !boxes.hidden;
         return boxes.hidden ? select(null) : undefined;
@@ -418,6 +427,7 @@ export function openLightbox(
     }
     if (e.key === "PageDown" || e.key === "PageUp") {
       e.preventDefault();
+      if (deps.steps && !overflows()) return step(e.key === "PageUp" ? "prev" : "next"); // nothing to pan
       const s = rect();
       return setView(panBy(cur(), 0, (e.key === "PageUp" ? 0.9 : -0.9) * s.height, imgSize, vpOf(s)));
     }
@@ -464,6 +474,8 @@ export function openLightbox(
   el.addEventListener("click", (e) => {
     const t = e.target as Element;
     if (t.closest(".lb-close")) return close();
+    if (t.closest(".lb-prev")) return step("prev");
+    if (t.closest(".lb-next")) return step("next");
     if (t.closest(".lb-fit")) return refit(fit === "fill" ? "whole" : "fill");
     if (t.closest(".lb-zoom")) return at100() ? refit("whole") : to100();
     if (t.closest(".anim-btn")) return motion?.toggle();

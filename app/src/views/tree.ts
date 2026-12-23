@@ -96,7 +96,7 @@ export function mountTree(
 ): ViewHandle {
   host.classList.add("tree");
   host.innerHTML = `<div class="tree-main">
-    <div class="tree-bar"><button class="text-btn tree-whole" aria-keyshortcuts="0">Whole tree</button><button class="text-btn tree-all" aria-pressed="${showAllSession}">Show all references</button></div>
+    <div class="tree-bar"><button class="text-btn tree-whole">Whole tree</button><button class="text-btn tree-all" aria-pressed="${showAllSession}">Show all references</button></div>
     <div class="tree-stage"></div>
   </div><aside class="insp" aria-label="Inspector"></aside>`;
   const stage = host.querySelector<HTMLElement>(".tree-stage")!;

@@ -626,7 +626,7 @@ export function mountReference(
     if ((e.target as Element).closest?.(".picker, .lightbox, .link-editor, .board-menu, input, textarea, [contenteditable]")) return;
     if (e.key === "/") $<HTMLInputElement>("#q")!.focus();
     else if (e.key === "v") toggleValue();
-    else if (e.key === "p") motion?.toggle();
+    else if (letterOf(e) === "p") motion?.toggle();
     else if (e.key === "Escape") {
       S.pinned = null;
       hot(null);
@@ -913,6 +913,7 @@ export function mountReference(
       notify(`<p>Couldn't move it to the Trash: ${esc(String(e))}</p>`);
     } finally {
       trashOpen.disabled = false;
+      if (document.activeElement === document.body) trashOpen.focus();
     }
   }
   /** Not `api.undo()`: the last step may be another one by now. */
@@ -920,6 +921,7 @@ export function mountReference(
     try {
       if (!store.refs.has(id)) store.apply(await api.restoreReferences([id])); // Ctrl+Z may have done it already
       said.hidden = true;
+      trashOpen.focus(); // Undo just went
       show(id);
     } catch (e) {
       notify(`<p>Couldn't bring it back: ${esc(String(e))}</p>`);
@@ -937,6 +939,8 @@ export function mountReference(
       notify(`<p>Couldn't save that region: ${esc(String(e))}</p>`);
     } finally {
       btn.disabled = false;
+      // The new link draws the callouts again, which would drop the focus to <body>: it moves on first.
+      if ([btn, document.body].includes(document.activeElement as HTMLElement)) said.querySelector<HTMLElement>("[data-go]")?.focus();
     }
   }
   trashOpen.addEventListener("click", () => void trash(), { signal });

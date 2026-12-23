@@ -580,12 +580,14 @@ describe("Reference view", () => {
     const crops = [...document.querySelectorAll<HTMLButtonElement>("#pane-callouts [data-crop]")];
     expect(crops).toHaveLength(1); // the whole-image tag has none
     expect(crops[0].textContent).toBe("Use this region on its own");
-    vi.mocked(api.cropReference).mockResolvedValue({ ...none, references: [ref("n", "Plate A, detail", [])], created: "n" });
+    vi.mocked(api.cropReference).mockResolvedValue({ ...none, references: [ref("n", "Plate A, detail", [])], links: [{ id: "l9", fromRef: "a", toRef: "n", why: "detail" }], created: "n" });
+    crops[0].focus();
     crops[0].click();
     crops[0].click(); // while it works: once only
     await settle();
     expect(vi.mocked(api.cropReference).mock.calls).toEqual([["a", region, "Plate A, detail"]]);
     expect($("#import-notice").textContent).toContain("Saved “Plate A, detail” as its own picture, linked to this one.");
+    expect(document.activeElement).toBe($("#import-notice [data-go]")); // its callout was drawn again
     $<HTMLButtonElement>("#import-notice [data-go]").click();
     await settle();
     expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate A, detail");

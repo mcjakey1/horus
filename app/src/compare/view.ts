@@ -6,6 +6,7 @@
 // (the view underneath keeps its filter and pins); a caller's onClose (the Galaxy's) goes back.
 import type { Api, Reference, Scored, Tag } from "../api";
 import { esc } from "../esc";
+import { letterOf } from "../keys";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { mountLinkEditor } from "../links/editor";
 import { opInk, opLabel } from "../ops";
@@ -228,7 +229,7 @@ export function mountCompare(
     }
     if (e.key === "v") (toggleValue(), syncValue());
     else if (e.key === "x") swap();
-    else if (e.key === "p") {
+    else if (letterOf(e) === "p") {
       // Both together, to compare the movement.
       const on = !motions.a?.on() && !motions.b?.on();
       motions.a?.set(on);

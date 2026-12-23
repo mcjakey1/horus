@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api, Change, LightboxSource, Reference, Region, Tag, Taxonomy } from "../api";
 import { createStore, type Store } from "../store";
 import type { PickerOpts } from "../tagging/picker";
+import { openLightboxWithPicker } from "./dock";
 import { openLightbox } from "./view";
 
 const tag = (id: string, operationId: string, region?: Region): Tag => ({ id, operationId, region, suggested: false });
@@ -547,6 +548,45 @@ describe("openLightbox", () => {
     expect(plate().width).toBe(800);
     key("0");
     expect(plate().height).toBe(600);
+  });
+
+  it("previous and next show only with a caller's list; one handle, one onClose, at the very end", async () => {
+    expect(document.querySelector(".lb-prev, .lb-next")).toBeNull();
+    lb.close();
+    const refs = ["r", "s", "u"].map((id) => ref(id, []));
+    store = createStore({ root: "C:\\lib", references: refs, links: [], boards: [], warning: null, taxonomyReadOnly: false }, taxonomy);
+    const onClose = vi.fn();
+    lb = openLightboxWithPicker(api, store, "s", { onClose, list: ["r", "gone", "s", "u"] }); // one has left the library
+    stubStage();
+    const name = () => $(".lightbox").getAttribute("aria-label");
+    const [prev, next] = [() => $<HTMLButtonElement>(".lb-prev"), () => $<HTMLButtonElement>(".lb-next")];
+    next().focus();
+    next().click();
+    expect(name()).toBe("Lightbox: Plate u");
+    expect(next().disabled).toBe(true);
+    expect(document.querySelectorAll(".lightbox")).toHaveLength(1);
+    stubStage();
+    key("PageUp", {}, $(".lb-stage")); // the whole picture shows, so there is nothing to pan
+    stubStage();
+    key("PageUp", {}, $(".lb-stage"));
+    expect(name()).toBe("Lightbox: Plate r"); // past the one that is gone
+    expect(prev().disabled).toBe(true);
+    stubStage();
+    key("+", {}, $(".lb-stage"));
+    key("PageDown", {}, $(".lb-stage")); // zoomed in: it pans
+    expect(name()).toBe("Lightbox: Plate r");
+    expect(onClose).not.toHaveBeenCalled();
+    lb.close(); // the first handle still closes it
+    expect(document.querySelector(".lightbox")).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("p and f work with Caps Lock and on other layouts", () => {
+    key("F", { code: "KeyF" });
+    expect($(".lb-fit").textContent).toBe("Fit whole");
+    key("а", { code: "KeyF" }); // Cyrillic
+    expect($(".lb-fit").textContent).toBe("Fit width");
   });
 
   it("the zoom readout is a button between 100% and the whole picture", () => {
