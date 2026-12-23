@@ -1316,11 +1316,12 @@ mod tests {
             patch(serde_json::json!({"name": "differentiate"})),
         );
         assert_eq!(dup.unwrap_err(), "NameTaken:differentiate");
-        let hits = search(e.handle(), "pop".into()).unwrap();
+        let hits = search(e.handle(), "pop".into(), None).unwrap().hits;
         assert!(
-            hits.iter()
-                .any(|h| matches!(h, Hit::Technique { id, operation_id, .. }
-                if id == "chiaroscuro" && operation_id == "differentiate")),
+            hits.iter().any(
+                |h| matches!(h, crate::search::Hit::Technique { id, operation_id, .. }
+                if id == "chiaroscuro" && operation_id == "differentiate")
+            ),
             "{hits:?}"
         );
     }
@@ -1565,7 +1566,7 @@ mod tests {
         assert_eq!(snapshot(&e), before);
     }
 
-    /// The seed's `group` has 3 branches and 9 links (eight adjacent ones at 18-25, one at 51).
+    /// The seed's `group` has 3 branches and 14 links (eight adjacent ones at 18-25, the others apart).
     #[test]
     fn multi_branch_batch_indices() {
         let e = lib3();
@@ -1586,7 +1587,7 @@ mod tests {
                     .filter(|l| on_group(l))
                     .count()
             ),
-            (3, 9)
+            (3, 14)
         );
         delete_operation(e.handle(), "group".into(), Some(OpMove::Delete)).unwrap();
         let tax = tax_of(&e);
@@ -1596,6 +1597,11 @@ mod tests {
             "symmetry",
             "proximity-clustering",
             "limited-palette",
+            "grid-system",
+            "baseline-grid",
+            "alignment",
+            "triadic-harmony",
+            "dotwork",
         ];
         let mut branches = tax0.branches.clone();
         branches.retain(|b| !group.contains(&b.id));

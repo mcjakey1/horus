@@ -13,7 +13,7 @@ use crate::library::{Library, LibraryError, SUBFOLDER, thumb_path_in};
 use crate::model::{Board, LibraryData, Link, Reference, Region, Tag, Trashed};
 use crate::pending::{self, Pending};
 use crate::saver::{self, Debounce, SAVE_DEBOUNCE_MS};
-use crate::search::{self, Hit};
+use crate::search::{self, SearchResult};
 use crate::settings::{self, Settings, SettingsPatch};
 use crate::taxonomy::{
     Branch, BranchTechnique, CustomError, Domain, Operation, TaxSource, Taxonomy, free_id, name_key,
@@ -471,6 +471,23 @@ fn flush_for_switch(open: &mut Option<Open>) -> Result<(), String> {
     }
 }
 
+/// Adds what a newer Horus ships to an older library's techniques, once (A18), and saves it.
+/// Not an undo step. If it can't be saved the library stays as it was, for the next open.
+fn upgrade_taxonomy(tax: &mut Taxonomy, root: &Path, seed: &Path) {
+    let mut new = tax.clone();
+    let done = Taxonomy::load(seed).and_then(|seed| {
+        if new.upgrade(&seed) {
+            new.save(&root.join("taxonomy.json"))
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    });
+    match done {
+        Ok(()) => *tax = new,
+        Err(e) => eprintln!("Couldn't add the new techniques: {e}"),
+    }
+}
+
 /// Shared tail of create and open, under the state lock: load the taxonomy (falling back to
 /// its backup, then to the read-only seed), index, allow the library's image folders in the
 /// asset scope, flush the library it replaces, and make it the open one with a fresh history.
@@ -491,7 +508,7 @@ fn install<R: Runtime>(
         );
     }
     // A damaged taxonomy never blocks opening.
-    let (tax, tax_source) = Taxonomy::load_with_fallback(&lib.root, &st.seed_taxonomy)?;
+    let (mut tax, tax_source) = Taxonomy::load_with_fallback(&lib.root, &st.seed_taxonomy)?;
     match tax_source {
         TaxSource::File => {}
         TaxSource::Backup => warnings.push(TAX_BACKUP.into()),
@@ -499,6 +516,8 @@ fn install<R: Runtime>(
     }
     if let Err(errs) = tax.validate() {
         warnings.push(format!("The taxonomy has problems: {}.", errs.join("; ")));
+    } else if tax_source == TaxSource::File {
+        upgrade_taxonomy(&mut tax, &lib.root, &st.seed_taxonomy);
     }
     // Only the image folders: the window never needs library.json, taxonomy.json or anything
     // else in or beside the root. ponytail: a previously opened library stays in the scope
@@ -1381,7 +1400,7 @@ pub fn delete_board<R: Runtime>(app: AppHandle<R>, board_id: String) -> Result<C
     })
 }
 
-/// Copies the board's images and a credits file into `dest`. The board and its visible
+/// Copies the board's images and a credits file into a new dated folder in `dest`. The board and its visible
 /// members are cloned under the lock; the copying runs off it, off the main thread. A
 /// refusal and the skipped reasons carry the OS's text (Task 5 words them).
 /// IPC args: `{ boardId, dest }`.
@@ -1405,7 +1424,7 @@ pub fn export_board<R: Runtime>(
             refs.cloned().collect::<Vec<_>>(),
         )
     };
-    export::export_board(&root, &board, &refs, &absolute(&dest)?)
+    export::export_board(&root, &board, &refs, &absolute(&dest)?, &export::today())
 }
 
 /// The score of any two visible references, with no `MIN_SCORE` cut (Compare). A hidden or
@@ -1765,12 +1784,20 @@ fn percent_decode(s: &str) -> Result<String, String> {
     String::from_utf8(out).map_err(|_| "it is not UTF-8 text".into())
 }
 
+/// With `board_id`, only that board's pictures are searched and counted. IPC args:
+/// `{ q, boardId }`.
 #[tauri::command]
-pub fn search<R: Runtime>(app: AppHandle<R>, q: String) -> Result<Vec<Hit>, String> {
+pub fn search<R: Runtime>(
+    app: AppHandle<R>,
+    q: String,
+    board_id: Option<String>,
+) -> Result<SearchResult, String> {
     let st = app.state::<AppState>();
     let open = lock(&st.open);
     let o = open.as_ref().ok_or(NO_LIBRARY)?;
-    Ok(search::search(&o.tax, &visible(&o.lib), &q))
+    let board = board_id.map(|id| find_board(o, &id)).transpose()?;
+    let board = board.map(|(_, b)| b);
+    Ok(search::search(&o.tax, &visible(&o.lib), &q, board))
 }
 
 #[tauri::command]
@@ -1892,6 +1919,7 @@ pub fn exit_without_saving<R: Runtime>(app: AppHandle<R>) -> Result<(), String> 
 mod tests {
     use super::taxonomy_edit::{add_operation, delete_domain, update_technique};
     use super::*;
+    use crate::search::Hit;
     use crate::settings::{FindSimilar, Theme};
     use std::fs;
     use std::path::Path;
@@ -2067,7 +2095,7 @@ mod tests {
         assert_eq!(second.duplicates.len(), 1);
         assert_eq!(related(e.handle(), first.added[0].clone()), Ok(vec![]));
         assert!(get_taxonomy(e.handle()).unwrap().operations.len() > 1);
-        assert!(search(e.handle(), "small".into()).is_ok());
+        assert!(search(e.handle(), "small".into(), None).is_ok());
     }
 
     #[test]
@@ -2252,11 +2280,8 @@ mod tests {
             let open = lock(&st.open);
             assert!(open.as_ref().unwrap().lib.data.references.is_empty());
         }
-        let hits = search(e.handle(), "small".into()).unwrap();
-        assert!(
-            !hits.iter().any(|h| matches!(h, Hit::Reference { .. })),
-            "{hits:?}"
-        );
+        let found = search(e.handle(), "small".into(), None).unwrap();
+        assert!(found.references.is_empty(), "{found:?}");
         // Once the disk is writable again the same file imports cleanly, once.
         fs::remove_dir(&blocker).unwrap();
         assert_eq!(e.import("small.jpg").unwrap().added.len(), 1);
@@ -2404,7 +2429,7 @@ mod tests {
         // Hidden everywhere the window can reach: related, search hits and technique counts.
         let rel = related(e.handle(), good.clone()).unwrap();
         assert!(rel.iter().all(|x| x.id != "bad"), "{rel:?}");
-        let hits = search(e.handle(), "chiaroscuro".into()).unwrap();
+        let hits = search(e.handle(), "chiaroscuro".into(), None).unwrap().hits;
         assert!(
             hits.contains(&Hit::Technique {
                 id: "chiaroscuro".into(),
@@ -2413,7 +2438,7 @@ mod tests {
             }),
             "{hits:?}"
         );
-        let hits = search(e.handle(), "evil plate".into()).unwrap();
+        let hits = search(e.handle(), "evil plate".into(), None).unwrap().hits;
         assert!(
             !hits.contains(&Hit::Reference { id: "bad".into() }),
             "{hits:?}"
@@ -3005,6 +3030,13 @@ mod tests {
         assert_eq!(report.written.len(), 2, "{report:?}");
         assert!(report.credits.is_some());
         assert!(report.skipped.is_empty());
+        let folder = Path::new(&report.folder);
+        assert_eq!(
+            folder.parent(),
+            Some(dest.path()),
+            "as picked, no \\\\?\\ prefix"
+        );
+        assert!(folder.join(&report.written[0]).is_file());
     }
 
     pub(super) fn cache_of(e: &Env) -> PathBuf {
@@ -3817,11 +3849,15 @@ mod tests {
             .unwrap()
             .push((root.clone(), Duration::from_millis(800)));
         open_library(e.handle(), e.lib.clone()).unwrap();
-        std::thread::sleep(Duration::from_millis(200)); // the rebuild holds the gate, mid-image
         let live = PathBuf::from(format!(
             "{}.tmp",
             thumb_path_in(&root, &id, 256).unwrap().display()
         ));
+        // The rebuild holds the gate, mid-image, as soon as the .tmp is there.
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !live.exists() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(
             live.exists(),
             "the rebuild's .tmp is on disk while it holds the gate"
@@ -3841,6 +3877,37 @@ mod tests {
             "nothing swept, nothing left to rebuild: {:?}",
             again.integrity
         );
+    }
+
+    #[test]
+    fn a_v1_taxonomy_gains_the_new_techniques_once() {
+        // A18: a real 1.0.0-beta.1 taxonomy.json
+        let (e, _) = with_small();
+        let file = root_of(&e).join("taxonomy.json");
+        std::fs::write(&file, include_str!("../tests/fixtures/taxonomy-v1.json")).unwrap();
+        let has = |id: &str| {
+            let tax = get_taxonomy(e.handle()).unwrap();
+            tax.techniques.iter().any(|t| t.id == id)
+        };
+        // It can't be saved: the library opens as it was, and nothing is half done.
+        let blocker = root_of(&e).join("taxonomy.json.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+        open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(!has("high-key"));
+        std::fs::remove_dir(&blocker).unwrap();
+
+        let view = open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(view.warning.is_none(), "{:?}", view.warning);
+        assert!(has("high-key"));
+        let seed = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/taxonomy.json");
+        assert_eq!(
+            Taxonomy::load(&file).unwrap(),
+            Taxonomy::load(&seed).unwrap()
+        );
+        taxonomy_edit::delete_technique(e.handle(), "high-key".into(), None).unwrap();
+        wait_saved(&e);
+        open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(!has("high-key"), "deleted stays deleted");
     }
 
     // ---------- Plan 6 Task 4: Verify image files ----------
@@ -3944,8 +4011,9 @@ mod tests {
         );
         // Searchable at once.
         assert!(
-            search(e.handle(), "harbour".into())
+            search(e.handle(), "harbour".into(), None)
                 .unwrap()
+                .hits
                 .iter()
                 .any(|h| format!("{h:?}").contains(&a))
         );

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "operations": [
     {
       "id": "differentiate",
@@ -243,7 +243,8 @@
         "orange and teal",
         "color temperature",
         "warm cool contrast",
-        "cool shadows warm light"
+        "cool shadows warm light",
+        "golden hour"
       ],
       "citation": "Itten, The Art of Color (1961), contrast of warm and cool",
       "examples": [],
@@ -377,7 +378,9 @@
         "chronophotography",
         "stroboscopic",
         "before and after",
-        "motion blur"
+        "motion blur",
+        "long exposure",
+        "light trails"
       ],
       "citation": "Gombrich, \"Moment and Movement in Art\", Journal of the Warburg and Courtauld Institutes (1964)",
       "examples": [],
@@ -558,7 +561,8 @@
         "empty background",
         "lone subject",
         "breathing room",
-        "white space"
+        "white space",
+        "whitespace"
       ],
       "citation": null,
       "examples": [],
@@ -761,7 +765,9 @@
         "peeking",
         "partly covered",
         "layering",
-        "behind"
+        "behind",
+        "depth",
+        "depth layers"
       ],
       "citation": "Kanizsa, Organization in Vision (1979)",
       "examples": [],
@@ -918,7 +924,10 @@
         "analogous colors",
         "color grade",
         "unified palette",
-        "duotone"
+        "duotone",
+        "color palette",
+        "colour palette",
+        "colour harmony"
       ],
       "citation": "Itten, The Art of Color (1961), on colour harmony",
       "examples": [],
@@ -935,7 +944,8 @@
         "push into the scene",
         "foreground silhouette",
         "coulisse",
-        "foreground element"
+        "foreground element",
+        "depth"
       ],
       "citation": null,
       "examples": [],
@@ -970,6 +980,217 @@
         "gap in the row",
         "what's missing",
         "empty chair"
+      ],
+      "citation": null,
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "atmospheric-perspective",
+      "name": "Atmospheric perspective",
+      "icon": "a horizon line with two lines running to a vanishing point",
+      "description": "Let distant things turn paler, softer and bluer than near ones, so the air itself shows how deep the scene goes.",
+      "synonyms": [
+        "aerial perspective",
+        "depth",
+        "haze",
+        "fog",
+        "mist",
+        "distance",
+        "hazy background",
+        "depth layers",
+        "faded distance"
+      ],
+      "citation": "Leonardo da Vinci, Treatise on Painting (published 1651), on aerial perspective",
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "high-key",
+      "name": "High key",
+      "icon": "a dot inside a ring",
+      "description": "Keep nearly the whole picture pale and softly lit, so the few darker notes carry it.",
+      "synonyms": [
+        "bright and airy",
+        "soft light",
+        "light and airy",
+        "pale tones",
+        "low contrast",
+        "soft shadows",
+        "overexposed look"
+      ],
+      "citation": null,
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "grid-system",
+      "name": "Grid system",
+      "icon": "a rectangle divided into three flat colour fields",
+      "description": "Set every part of the layout on one shared set of columns, rows and margins, so separate pieces line up as one page.",
+      "synonyms": [
+        "grid",
+        "layout grid",
+        "column grid",
+        "modular grid",
+        "modules",
+        "columns",
+        "margins",
+        "gutters",
+        "page layout"
+      ],
+      "citation": "Müller-Brockmann, Grid Systems in Graphic Design (1981)",
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "baseline-grid",
+      "name": "Baseline grid",
+      "icon": "three short bars tied together by one bracket",
+      "description": "Sit every line of text on the same evenly spaced lines, so columns and captions keep one steady rhythm.",
+      "synonyms": [
+        "baseline rhythm",
+        "vertical rhythm",
+        "line spacing",
+        "leading",
+        "text rhythm",
+        "body text",
+        "typography"
+      ],
+      "citation": null,
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "type-hierarchy",
+      "name": "Type hierarchy",
+      "icon": "a rectangle with a bold title band across its top",
+      "description": "Step text down in size, weight and spacing, so headline, subheading and body are read in that order.",
+      "synonyms": [
+        "typography",
+        "type",
+        "lettering",
+        "font size",
+        "font weight",
+        "headline and body",
+        "text levels",
+        "subheading",
+        "kerning",
+        "letter spacing"
+      ],
+      "citation": null,
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "type-contrast",
+      "name": "Type contrast",
+      "icon": "a soft cloud shape facing a hard-edged block",
+      "description": "Set two clearly different typefaces or weights against each other, so each voice on the page has its own job.",
+      "synonyms": [
+        "type pairing",
+        "font pairing",
+        "typography",
+        "typeface",
+        "font",
+        "serif",
+        "sans serif",
+        "serif and sans",
+        "lettering",
+        "bold and light"
+      ],
+      "citation": null,
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "alignment",
+      "name": "Alignment",
+      "icon": "four corner brackets that imply a square",
+      "description": "Line up the edges or centres of separate parts on one invisible line, so they read as a set.",
+      "synonyms": [
+        "aligned",
+        "line up",
+        "flush left",
+        "flush right",
+        "justified",
+        "edge alignment",
+        "shared edge",
+        "centered text"
+      ],
+      "citation": null,
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "triadic-harmony",
+      "name": "Triadic harmony",
+      "icon": "a short strip of three swatches, dark to light",
+      "description": "Pick three hues spaced evenly around the colour wheel and let one dominate, so a bright picture still hangs together.",
+      "synonyms": [
+        "triadic colors",
+        "triad",
+        "three color scheme",
+        "color scheme",
+        "colour scheme",
+        "color harmony",
+        "colour harmony",
+        "primary colors"
+      ],
+      "citation": "Itten, The Art of Color (1961), on colour harmony",
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "dotwork",
+      "name": "Dotwork",
+      "icon": "two tight clusters of dots with a gap between them",
+      "description": "Build tone from many small dots, packed for dark and spread out for light, so they blend into one soft form.",
+      "synonyms": [
+        "stippling",
+        "stipple",
+        "stippled shading",
+        "dot shading",
+        "whip shading",
+        "pointillism",
+        "halftone"
+      ],
+      "citation": null,
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "blackwork",
+      "name": "Blackwork",
+      "icon": "a solid black figure against a light rectangle",
+      "description": "Fill large shapes with solid black, so the design reads boldly from across the room.",
+      "synonyms": [
+        "solid black",
+        "black fill",
+        "heavy black",
+        "bold black",
+        "spotting blacks",
+        "black ink",
+        "linocut look"
+      ],
+      "citation": null,
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "fine-line",
+      "name": "Fine line",
+      "icon": "three loose diagonal brush strokes",
+      "description": "Draw with thin, even lines and leave most of the surface bare, so small details stay delicate and clear.",
+      "synonyms": [
+        "fine linework",
+        "linework",
+        "line work",
+        "thin lines",
+        "single needle",
+        "delicate lines",
+        "line weight",
+        "line art"
       ],
       "citation": null,
       "examples": [],
@@ -1306,6 +1527,78 @@
       "techniqueId": "missing-piece",
       "source": "drafted",
       "rationale": "The group sets up an expectation, and the gap in it is what the viewer has to explain."
+    },
+    {
+      "branchId": "differentiate.space",
+      "techniqueId": "atmospheric-perspective",
+      "source": "drafted",
+      "rationale": "Haze drains contrast from everything far away, so a near subject stands clear of it."
+    },
+    {
+      "branchId": "sequence.space",
+      "techniqueId": "atmospheric-perspective",
+      "source": "drafted",
+      "rationale": "Each paler layer sits behind the last, so the eye steps from the foreground into the distance."
+    },
+    {
+      "branchId": "differentiate.feature",
+      "techniqueId": "high-key",
+      "source": "drafted",
+      "rationale": "In a field of near-whites, a small darker accent is all it takes to hold attention."
+    },
+    {
+      "branchId": "group.grouping",
+      "techniqueId": "grid-system",
+      "source": "drafted",
+      "rationale": "Parts that share the same columns and gaps read as one ordered layout."
+    },
+    {
+      "branchId": "group.grouping",
+      "techniqueId": "baseline-grid",
+      "source": "drafted",
+      "rationale": "An even beat running through every column ties the text into a single texture."
+    },
+    {
+      "branchId": "sequence.feature",
+      "techniqueId": "type-hierarchy",
+      "source": "drafted",
+      "rationale": "The loudest text is read first and each quieter step tells the reader where to go next."
+    },
+    {
+      "branchId": "differentiate.feature",
+      "techniqueId": "type-contrast",
+      "source": "drafted",
+      "rationale": "A sharp difference in letter shape or weight makes one piece of text leap out from the rest."
+    },
+    {
+      "branchId": "group.grouping",
+      "techniqueId": "alignment",
+      "source": "drafted",
+      "rationale": "A shared edge acts like a drawn line, joining parts that never touch."
+    },
+    {
+      "branchId": "group.feature",
+      "techniqueId": "triadic-harmony",
+      "source": "drafted",
+      "rationale": "Three evenly balanced hues that keep returning make every area feel like part of one scheme."
+    },
+    {
+      "branchId": "group.feature",
+      "techniqueId": "dotwork",
+      "source": "drafted",
+      "rationale": "The marks are too small to count, so the eye pools them into a single gradient."
+    },
+    {
+      "branchId": "differentiate.feature",
+      "techniqueId": "blackwork",
+      "source": "drafted",
+      "rationale": "Unbroken black is the strongest tone there is, so its shape is seen before any detail."
+    },
+    {
+      "branchId": "differentiate.feature",
+      "techniqueId": "fine-line",
+      "source": "drafted",
+      "rationale": "On a bare surface even a hairline is easy to see, and its lightness sets it apart from heavier work."
     }
   ]
 }

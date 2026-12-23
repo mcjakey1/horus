@@ -1,6 +1,7 @@
 //! Plan 4 Task 2: copy a board's originals into a folder, for PureRef, Photoshop or Figma.
 //! Bytes only: nothing is decoded, and no original is ever moved or modified (SPEC §9).
-//! Nothing in `dest` is ever overwritten: names that are taken get ` (2)`, ` (3)` and so on.
+//! Each export makes its own dated folder, so two never mix (A16). Nothing is ever
+//! overwritten: names that are taken get ` (2)`, ` (3)` and so on.
 
 use crate::library::image_path_in;
 use crate::model::{Board, Reference};
@@ -23,17 +24,21 @@ pub struct ExportReport {
     pub credits: Option<String>,
     /// (reference id, reason). Serialises as `[string, string][]`.
     pub skipped: Vec<(String, String)>,
+    /// The new folder the files went into, absolute, under `dest` as it was picked.
+    pub folder: String,
 }
 
-/// Copies `board`'s originals into `dest` as `<NN> - <title>.<ext>`, then writes the credits
-/// file. `refs` are the board's members in board order (cloned off the state lock by the
+/// Copies `board`'s originals into the new folder `<dest>/<board name> <date>` as
+/// `<NN> - <title>.<ext>`, then writes the credits file. `refs` are the board's members in board order (cloned off the state lock by the
 /// caller). One failed item is skipped with a reason; the rest carry on.
 pub fn export_board(
     root: &Path,
     board: &Board,
     refs: &[Reference],
     dest: &Path,
+    date: &str,
 ) -> Result<ExportReport, String> {
+    let picked = dest;
     // Canonical on both sides: case, `..` and the Windows `\\?\` prefix compare equal.
     let dest = fs::canonicalize(dest)
         .ok()
@@ -43,15 +48,16 @@ pub fn export_board(
     if dest.starts_with(&root) {
         return Err(OUTSIDE.into());
     }
-    let mut taken: HashSet<String> = fs::read_dir(&dest)
-        .map_err(|e| format!("That folder can't be read: {e}"))?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().to_lowercase())
-        .collect();
+    let folder = new_folder(&dest, &board.name, date)?;
+    let dest = dest.join(&folder);
+    let mut taken: HashSet<String> = HashSet::new();
 
     let by_id: HashMap<&str, &Reference> = refs.iter().map(|r| (r.id.as_str(), r)).collect();
     let width = board.reference_ids.len().to_string().len();
-    let mut report = ExportReport::default();
+    let mut report = ExportReport {
+        folder: picked.join(&folder).to_string_lossy().into_owned(),
+        ..ExportReport::default()
+    };
     let mut entries: Vec<(String, &Reference)> = vec![];
     for (i, id) in board.reference_ids.iter().enumerate() {
         let Some(r) = by_id.get(id.as_str()) else {
@@ -87,6 +93,53 @@ pub fn export_board(
         report.credits = Some(name);
     }
     Ok(report)
+}
+
+/// Creates `<board name> <date>` in `dir`, or the first free ` (2)`, ` (3)`..., and returns its
+/// name. `create_dir` refuses a name in use, so it is always a new, empty folder.
+fn new_folder(dir: &Path, board: &str, date: &str) -> Result<String, String> {
+    // A leading dot hides a folder on macOS and Linux.
+    let name = safe_stem(board.trim_start_matches(['.', ' ']));
+    let mut n = 1;
+    loop {
+        let name = match n {
+            1 => format!("{name} {date}"),
+            _ => format!("{name} {date} ({n})"),
+        };
+        match fs::create_dir(dir.join(&name)) {
+            Ok(()) => return Ok(name),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => {
+                eprintln!(
+                    "Export: could not create a folder in {}: {e}",
+                    dir.display()
+                );
+                return Err("That folder can't be written. Choose another folder.".into());
+            }
+        }
+    }
+}
+
+/// The date on the artist's calendar, `YYYY-MM-DD`. std knows UTC only, so the system is asked.
+#[cfg(windows)]
+pub fn today() -> String {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        /// SYSTEMTIME: eight u16, starting year, month, day of the week, day.
+        fn GetLocalTime(t: *mut [u16; 8]);
+    }
+    let mut t = [0u16; 8];
+    // SAFETY: GetLocalTime only fills the 16 bytes of the SYSTEMTIME it is given.
+    unsafe { GetLocalTime(&mut t) };
+    format!("{:04}-{:02}-{:02}", t[0], t[1], t[3])
+}
+
+#[cfg(not(windows))]
+pub fn today() -> String {
+    let out = std::process::Command::new("date").arg("+%Y-%m-%d").output();
+    let out = out.ok().and_then(|o| String::from_utf8(o.stdout).ok());
+    let out = out.map(|s| s.trim().to_string()).filter(|s| s.len() == 10);
+    out.unwrap_or_else(|| crate::import::now_iso()[..10].to_string()) // UTC
 }
 
 /// Writes through a temp file in `dir` (never an existing name), then persists without
@@ -131,8 +184,8 @@ fn reserved(stem: &str) -> bool {
             && matches!(u.as_bytes()[3], b'1'..=b'9'))
 }
 
-/// A file name valid on Windows, macOS and Linux, not in `taken` (lowercased full names).
-pub fn safe_name(stem: &str, ext: &str, taken: &HashSet<String>) -> String {
+/// The start of a file or folder name valid on Windows, macOS and Linux.
+fn safe_stem(stem: &str) -> String {
     let cut: String = stem
         .chars()
         .map(|c| {
@@ -153,6 +206,12 @@ pub fn safe_name(stem: &str, ext: &str, taken: &HashSet<String>) -> String {
     if reserved(&base) {
         base.insert(0, '_');
     }
+    base
+}
+
+/// A file name valid on Windows, macOS and Linux, not in `taken` (lowercased full names).
+pub fn safe_name(stem: &str, ext: &str, taken: &HashSet<String>) -> String {
+    let base = safe_stem(stem);
     let mut name = format!("{base}.{ext}");
     let mut n = 2;
     while taken.contains(&name.to_lowercase()) {
@@ -254,6 +313,15 @@ mod tests {
         }
     }
 
+    fn export_board(
+        root: &Path,
+        board: &Board,
+        refs: &[Reference],
+        dest: &Path,
+    ) -> Result<ExportReport, String> {
+        super::export_board(root, board, refs, dest, "2026-12-23")
+    }
+
     fn ext(r: &Reference) -> &str {
         r.file.rsplit_once('.').unwrap().1
     }
@@ -309,7 +377,7 @@ mod tests {
             let after = fs::read(image_path_in(&l.root, &r.file).unwrap()).unwrap();
             assert_eq!(&after, before, "the original is unchanged (SPEC §9)");
             assert_eq!(
-                &fs::read(dest.path().join(name)).unwrap(),
+                &fs::read(Path::new(&rep.folder).join(name)).unwrap(),
                 before,
                 "{name} is byte-identical"
             );
@@ -317,17 +385,45 @@ mod tests {
     }
 
     #[test]
-    fn never_overwrites() {
-        let l = lib(["Harbour", "Pier", "Gull"]);
+    fn each_export_gets_its_own_dated_folder() {
+        // s7: a second export never mixes with the first, or with the artist's own files
+        let mut l = lib(["Harbour", "Pier", "Gull"]);
         let dest = tempfile::tempdir().unwrap();
-        let old = format!("1 - Harbour.{}", ext(&l.refs[0]));
-        fs::write(dest.path().join(&old), b"keep me").unwrap();
-        let rep = export_board(&l.root, &l.board, &l.refs, dest.path()).unwrap();
-        assert_eq!(
-            rep.written[0],
-            format!("1 - Harbour (2).{}", ext(&l.refs[0]))
-        );
-        assert_eq!(fs::read(dest.path().join(&old)).unwrap(), b"keep me");
+        fs::write(dest.path().join("credits.txt"), b"mine").unwrap();
+        let first = export_board(&l.root, &l.board, &l.refs, dest.path()).unwrap();
+        let old = names_in(Path::new(&first.folder));
+        l.board.reference_ids.reverse();
+        let second = export_board(&l.root, &l.board, &l.refs, dest.path()).unwrap();
+        let names = ["Harbour 2026-12-23", "Harbour 2026-12-23 (2)"];
+        assert_eq!(Path::new(&first.folder), dest.path().join(names[0]));
+        assert_eq!(Path::new(&second.folder), dest.path().join(names[1]));
+        assert_eq!(names_in(dest.path()), [names[0], names[1], "credits.txt"]);
+        assert_eq!(fs::read(dest.path().join("credits.txt")).unwrap(), b"mine");
+        assert_eq!(names_in(Path::new(&first.folder)), old, "untouched");
+        assert_eq!(second.written[0], format!("1 - Gull.{}", ext(&l.refs[2])));
+    }
+
+    #[test]
+    fn a_board_name_becomes_a_safe_folder_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for (board, want) in [
+            ("Dusk: sea/sky?", "Dusk_ sea_sky_ 2026-12-23"),
+            ("../..", "_ 2026-12-23"),
+            (".hidden", "hidden 2026-12-23"),
+            ("CON", "_CON 2026-12-23"),
+            ("...", "untitled 2026-12-23"),
+        ] {
+            assert_eq!(new_folder(dir.path(), board, "2026-12-23").unwrap(), want);
+            assert!(dir.path().join(want).is_dir(), "{board}");
+        }
+    }
+
+    #[test]
+    fn today_is_a_date() {
+        let t = today();
+        let parts: Vec<u32> = t.split('-').map(|p| p.parse().unwrap()).collect();
+        assert_eq!((t.len(), parts.len()), (10, 3), "{t}");
+        assert!(parts[0] >= 2026 && (1..=12).contains(&parts[1]) && (1..=31).contains(&parts[2]));
     }
 
     #[test]
@@ -381,7 +477,7 @@ mod tests {
         want.push("credits.txt".into());
         want.sort();
         assert_eq!(
-            names_in(dest.path()),
+            names_in(Path::new(&rep.folder)),
             want,
             "no leftover temp file of any name"
         );
@@ -444,7 +540,8 @@ mod tests {
         fs::create_dir(&dest).unwrap();
         let rep = export_board(&l.root, &l.board, &l.refs, &dest).unwrap();
         assert_eq!(rep.written.len(), 3);
-        assert!(dest.join(&rep.written[2]).is_file());
+        assert!(Path::new(&rep.folder).join(&rep.written[2]).is_file());
+        assert!(rep.folder.contains("Références"));
     }
 
     #[test]
@@ -521,7 +618,7 @@ mod tests {
             rep.written.iter().all(|n| !n.ends_with(".txt")),
             "images only"
         );
-        let bytes = fs::read(dest.path().join("credits.txt")).unwrap();
+        let bytes = fs::read(Path::new(&rep.folder).join("credits.txt")).unwrap();
         assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "no BOM");
         let text = String::from_utf8(bytes).unwrap();
         assert!(!text.contains('\r'));
@@ -547,20 +644,9 @@ mod tests {
         let rep = export_board(&l.root, &board, &l.refs, dest.path()).unwrap();
         assert!(rep.written.is_empty());
         assert_eq!(
-            fs::read_to_string(dest.path().join("credits.txt")).unwrap(),
+            fs::read_to_string(Path::new(&rep.folder).join("credits.txt")).unwrap(),
             "Horus board: Empty\n"
         );
-    }
-
-    #[test]
-    fn credits_never_overwrites() {
-        let l = lib(["Harbour", "Pier", "Gull"]);
-        let dest = tempfile::tempdir().unwrap();
-        fs::write(dest.path().join("credits.txt"), b"mine").unwrap();
-        let rep = export_board(&l.root, &l.board, &l.refs, dest.path()).unwrap();
-        assert_eq!(rep.credits.as_deref(), Some("credits (2).txt"));
-        assert_eq!(fs::read(dest.path().join("credits.txt")).unwrap(), b"mine");
-        assert!(dest.path().join("credits (2).txt").is_file());
     }
 
     #[test]
@@ -623,10 +709,10 @@ mod tests {
         assert!(rep.written.is_empty());
         assert_eq!(rep.skipped.len(), 3);
         assert_eq!(
-            fs::read_to_string(dest.path().join("credits.txt")).unwrap(),
+            fs::read_to_string(Path::new(&rep.folder).join("credits.txt")).unwrap(),
             "Horus board: Harbour\n"
         );
-        assert_eq!(names_in(dest.path()), ["credits.txt"]);
+        assert_eq!(names_in(Path::new(&rep.folder)), ["credits.txt"]);
     }
 
     #[test]
@@ -635,11 +721,12 @@ mod tests {
             written: vec!["1 - a.jpg".into()],
             credits: Some("credits.txt".into()),
             skipped: vec![("r1".into(), "missing".into())],
+            folder: "/x/B 2026-12-23".into(),
         };
         let v = serde_json::to_value(&rep).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({ "written": ["1 - a.jpg"], "credits": "credits.txt", "skipped": [["r1", "missing"]] })
+            serde_json::json!({ "written": ["1 - a.jpg"], "credits": "credits.txt", "skipped": [["r1", "missing"]], "folder": "/x/B 2026-12-23" })
         );
     }
 }
