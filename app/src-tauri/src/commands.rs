@@ -811,19 +811,20 @@ fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>) {
         } else {
             HashSet::new()
         };
+        let on_disk = integrity::Files::list(&root);
         let mut seen = HashSet::new();
         let trash = o.lib.data.trash.iter().map(|t| &t.reference);
         let all = o.lib.data.references.iter().chain(trash);
         let items: Vec<Stale> = all
             // A name Horus did not write, or no original: nothing to make it from.
             .filter(|r| {
-                o.lib.image_path(r).is_ok_and(|p| {
-                    let there = p.is_file();
+                o.lib.image_path(r).is_ok_and(|_| {
+                    let there = on_disk.has_image(&r.file);
                     missing |= !there;
                     there
                 })
             })
-            .filter(|r| (old && !done.contains(&r.hash)) || !integrity::has_thumbs(&root, &r.hash))
+            .filter(|r| (old && !done.contains(&r.hash)) || !on_disk.has_thumbs(&r.hash))
             .filter(|r| seen.insert(&r.hash))
             .map(|r| Stale {
                 hash: r.hash.clone(),

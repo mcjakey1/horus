@@ -87,18 +87,43 @@ pub fn has_thumbs(root: &Path, hash: &str) -> bool {
         .all(|&s| thumb_path_in(root, hash, s).is_ok_and(|p| p.is_file()))
 }
 
-/// The names in a folder with whether each is a plain file, from one listing: asking the system
-/// about 10,000 pictures one by one takes many seconds. A name that is not here, or is not a
-/// plain file (a link), is still asked for by its path.
-fn listing(dir: &Path) -> HashMap<String, bool> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return HashMap::new();
-    };
-    let name = |e: &fs::DirEntry| e.file_name().to_string_lossy().into_owned();
-    entries
-        .flatten()
-        .map(|e| (name(&e), e.file_type().is_ok_and(|t| t.is_file())))
-        .collect()
+/// What is in the library's picture folders, from one listing of each: asking the system about
+/// 10,000 pictures one by one takes many seconds. A name that is not listed, or is not a plain
+/// file (a link), is still asked for by its path.
+pub struct Files<'a> {
+    root: &'a Path,
+    /// Name, and whether it is a plain file.
+    images: HashMap<String, bool>,
+    thumbs: [HashMap<String, bool>; 2],
+}
+
+impl Files<'_> {
+    pub fn list(root: &Path) -> Files<'_> {
+        let list = |dir: PathBuf| {
+            let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+            let name = |e: &fs::DirEntry| e.file_name().to_string_lossy().into_owned();
+            entries
+                .map(|e| (name(&e), e.file_type().is_ok_and(|t| t.is_file())))
+                .collect()
+        };
+        Files {
+            root,
+            images: list(images_dir(root)),
+            thumbs: ["thumbs/256", "thumbs/1024"].map(|d| list(root.join(d))),
+        }
+    }
+
+    pub fn has_image(&self, file: &str) -> bool {
+        self.images.get(file) == Some(&true)
+            || image_path_in(self.root, file).is_ok_and(|p| p.is_file())
+    }
+
+    /// `has_thumbs`, from the listing.
+    pub fn has_thumbs(&self, hash: &str) -> bool {
+        let name = format!("{hash}.jpg");
+        let listed = self.thumbs.iter().all(|t| t.get(&name) == Some(&true));
+        listed || has_thumbs(self.root, hash)
+    }
 }
 
 /// Existence checks only: no hashing, no decoding (the taxonomy backup is parsed and validated).
@@ -107,28 +132,22 @@ pub fn check(lib: &Library) -> IntegrityReport {
     let root = &lib.root;
     let mut r = IntegrityReport::default();
     let mut known = HashSet::new();
-    let images = listing(&images_dir(root));
-    let thumbs = [256, 1024].map(|s| listing(&root.join("thumbs").join(s.to_string())));
-    let listed = |l: &HashMap<String, bool>, name: &str| l.get(name) == Some(&true);
-    let thumbs_there = |hash: &str| {
-        let name = format!("{hash}.jpg");
-        thumbs.iter().all(|t| listed(t, &name)) || has_thumbs(root, hash)
-    };
+    let on_disk = Files::list(root);
     // A trashed picture shows its thumbnail in the Trash, but its file is not called lost.
     let live = lib.data.references.iter().map(|r| (r, true));
     let trash = lib.data.trash.iter().map(|t| (&t.reference, false));
     for (reference, live) in live.chain(trash) {
         known.insert(reference.file.as_str());
         // A name Horus did not write is hidden from the window already (commands::visible).
-        let Ok(original) = image_path_in(root, &reference.file) else {
+        if image_path_in(root, &reference.file).is_err() {
             continue;
-        };
-        if !listed(&images, &reference.file) && !original.is_file() {
+        }
+        if !on_disk.has_image(&reference.file) {
             if live {
                 r.missing_originals.push(reference.id.clone());
             }
         } else if thumb_path_in(root, &reference.hash, 256).is_ok()
-            && !thumbs_there(&reference.hash)
+            && !on_disk.has_thumbs(&reference.hash)
         {
             r.missing_thumbs.push(reference.id.clone());
         }
@@ -156,7 +175,8 @@ pub fn check(lib: &Library) -> IntegrityReport {
     let unfinished: HashSet<String> = pending::read(root).into_iter().map(|e| e.hash).collect();
     let all = lib.data.references.iter().chain(trashed);
     let mut hashes: HashSet<String> = all.map(|x| x.hash.clone()).collect();
-    let mut files: Vec<String> = images
+    let mut files: Vec<String> = on_disk
+        .images
         .into_keys()
         .filter(|name| !known.contains(name.as_str()))
         .collect();
