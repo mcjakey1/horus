@@ -31,6 +31,8 @@ const WHOLE: Region = { x: 0, y: 0, w: 1, h: 1 };
  * shrink the rest; the side panel shows them all. */
 const ZOOM_REFS = 4;
 const ZOOM_NODE = 2 * NODE;
+/** Its rows of names are this much further apart, so that names on neighbouring rows never hide each other. */
+const ZOOM_ROWS = 1.25;
 
 /** Closer bands and larger pictures than the whole tree's, so one branch fills the view. */
 function layoutBranch(g: TaxGraph): Placed {
@@ -38,7 +40,7 @@ function layoutBranch(g: TaxGraph): Placed {
   const techs = [...g.nodes.values()].filter((n) => n.kind === "tech");
   for (const n of g.nodes.values()) if (n.kind === "op" || n.kind === "branch") p.set(n.id, { x: 0, y: n.kind === "op" ? 0 : ZOOM_NODE });
   // The 3 rows of names keep their size on screen while a wide branch is drawn smaller.
-  const names = Math.max(140, 16 * techs.length);
+  const names = Math.max(165, 20 * techs.length);
   techs.forEach((t, i) => {
     const x = (i - (techs.length - 1) / 2) * 1.25 * ZOOM_NODE;
     p.set(t.id, { x, y: 2 * ZOOM_NODE });
@@ -181,7 +183,7 @@ export function mountTree(
           : (s.tax.techniques.find((t) => t.id === n.techId)?.name ?? n.techId);
         nodes.push({
           id: n.id, kind: n.kind, x, y, size: SIZE[n.kind], color: n.kind === "op" ? opInk(s.tax, n.opId).base : colorOf(n.id), label: clipLabel(label) + more(n),
-          labelRow: rows.get(n.id)!,
+          labelRow: rows.get(n.id)! * (view === g ? 1 : ZOOM_ROWS),
         });
       }
     }

@@ -23,7 +23,7 @@ The real-app column comes from runs of the Windows release build: "passed" is a 
 | p2 RAW thumbnails | Embedded preview | `raw_shows_the_large_preview_upright`, `raw_with_only_a_small_preview_is_skipped`, `a_raw_beside_its_jpeg_is_left_out` | passed |
 | p3 delete | Trash | inbox/library "the Trash", edit/trash tests | passed |
 | p4 file credits | Read at import | `exif_of_a_photograph`, `xmp_wins_and_damaged_metadata_is_ignored`, `metadata_fills_the_empty_fields_at_the_fields_lengths` | passed |
-| p5 value view tones | True luminance | value "gives each colour its true lightness" | tests only |
+| p5 value view tones | True luminance | value "gives each colour its true lightness" | passed |
 | p6 value view places | Every view | value and u1.css "p6" | looked at |
 | p7 100% over 8192 px | Percent of the original | lightbox "p7 p14"; `lightbox_source_preview_for_tiff` and the reduced-size test | looked at |
 | p8 grey and CMYK tones | One decoder | `grey_profile_is_used_and_kept_from_the_webview`, `cmyk_jpeg_by_its_profile`, `cmyk_and_ycck_jpeg_without_a_profile_are_approximate` | looked at |
@@ -125,7 +125,7 @@ All by subagents that did not write the code. AGY was not used: paused by the us
 - The lightbox showed the region actions with no region selected, in release builds only: the CSS minifier folds a list with `:has()` into `:is()`, which outweighed the rule for `[hidden]`. One global rule now always wins.
 - A still and an animation with the same first frame were called the same picture. They no longer are.
 - Two files with one name and different types were told apart by nothing. The notice now adds the type.
-- In a zoomed Tree branch with many techniques the pictures covered the lower names. The gap now grows with the branch.
+- In a zoomed Tree branch with many techniques the pictures covered the lower names. The gap now grows with the branch, and the rows of names no longer hide each other.
 
 ## Found only by the Linux build
 

@@ -98,7 +98,7 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/galaxy-view.png" alt="The Galaxy with Toward Los Angeles, Calif selected, edges to its neighbors, and a list of related references with scores">
+      <img src="docs/images/galaxy-view.png" alt="The Galaxy with a theater poster selected, edges to its neighbors, and a list of related references with scores">
       <br><sub><strong>Galaxy.</strong> Edges show for the selected reference. The inspector lists related references with a score and a shared technique.</sub>
     </td>
     <td width="50%">

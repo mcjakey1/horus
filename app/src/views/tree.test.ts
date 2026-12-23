@@ -5,7 +5,7 @@ import type { DataSource, Snapshot, SourceEvent } from "../data";
 import { refOf, seed, snap, tagOf } from "../graph/fixtures.test-util";
 import { fit } from "../graph/camera";
 import { LABEL_ROW_PX } from "../graph/constants";
-import { LABEL_PX, WebGLUnavailable, type Mods, type Scene, type SceneEdge, type SceneNode } from "../graph/frame";
+import { LABEL_PX, labelsShown, WebGLUnavailable, type Mods, type Scene, type SceneEdge, type SceneNode } from "../graph/frame";
 import type { ViewHandle } from "../views";
 import { mountTree } from "./tree";
 
@@ -56,6 +56,7 @@ const refs: Reference[] = [
   refOf("b", [tagOf(seed, { tech: "chiaroscuro", region: { x: 0, y: 0, w: 0.5, h: 0.5 } })]),
   refOf("c", [tagOf(seed, { tech: "closure" })]),
 ];
+const rowOf = (n: SceneNode) => ("labelRow" in n && n.labelRow) || 0;
 const refIds = (ns: SceneNode[]) => ns.filter((n) => n.kind === "ref").map((n) => n.id).sort();
 
 describe("Tree view", () => {
@@ -165,13 +166,15 @@ describe("Tree view", () => {
       host.querySelector<HTMLElement>(`.insp [data-sel="br:${b}"]`)!.click();
       const ns = fake.last(), at = ns.filter((n) => n.kind !== "label"), refs = at.filter((n) => n.kind === "ref"), tech = at.find((n) => n.kind === "tech")!;
       expect(refs.length).toBeGreaterThan(0);
+      const names = at.filter((n) => n.kind === "tech").map((n, i) => ({ id: n.id, x: i * 48, y: rowOf(n) * LABEL_ROW_PX, w: 125, h: LABEL_PX * 1.25 + 4, rank: 2 }));
+      expect(labelsShown(names).size).toBe(names.length); // each technique is named
       const [x, y] = [at.map((n) => n.x), at.map((n) => n.y)];
       const bounds = { x: Math.min(...x) - 48, y: -14, w: Math.max(...x) - Math.min(...x) + 96, h: Math.max(...y) + 62 };
       for (const view of [{ w: 640, h: 420 }, { w: 940, h: 500 }]) {
         const { scale } = fit(bounds, view, 60);
         const top = Math.min(...refs.map((n) => n.y)) - refs[0].size / 2;
-        // 4 px, two more rows, and the height of a name
-        expect((top - tech.y - tech.size / 2) * scale).toBeGreaterThan(4 + 2 * LABEL_ROW_PX + LABEL_PX * 1.25);
+        const low = Math.max(...at.map(rowOf)) * LABEL_ROW_PX;
+        expect((top - tech.y - tech.size / 2) * scale).toBeGreaterThan(4 + low + LABEL_PX * 1.25);
       }
     }
   });
