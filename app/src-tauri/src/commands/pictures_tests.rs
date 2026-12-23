@@ -5,6 +5,7 @@ use super::*;
 use crate::decode::tests as made;
 use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 use std::fs;
+use std::sync::Arc;
 use tauri::Listener;
 
 /// Writes the files into one new folder and imports them.
