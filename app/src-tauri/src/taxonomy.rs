@@ -86,8 +86,35 @@ pub struct BranchTechnique {
     pub extra: Map<String, Value>,
 }
 
-/// The only taxonomy format this build reads and writes (top-level `version`).
-pub const TAXONOMY_VERSION: u64 = 1;
+/// The newest taxonomy this build reads (top-level `version`); it writes back what it read.
+pub const TAXONOMY_VERSION: u64 = 2;
+
+/// What version 2 of the seed added, by id: only these are ever added to a version 1 library
+/// (`upgrade`), so a technique the artist deleted never comes back.
+const V2_TECHNIQUES: [&str; 11] = [
+    "atmospheric-perspective",
+    "high-key",
+    "grid-system",
+    "baseline-grid",
+    "type-hierarchy",
+    "type-contrast",
+    "alignment",
+    "triadic-harmony",
+    "dotwork",
+    "blackwork",
+    "fine-line",
+];
+const V2_SYNONYMS: [(&str, &[&str]); 6] = [
+    ("temporal-synthesis", &["long exposure", "light trails"]),
+    ("occlusion", &["depth", "depth layers"]),
+    ("repoussoir", &["depth"]),
+    (
+        "limited-palette",
+        &["color palette", "colour palette", "colour harmony"],
+    ),
+    ("warm-and-cool-split", &["golden hour"]),
+    ("isolation-in-void", &["whitespace"]),
+];
 const NEWER: &str = "This library was saved by a newer version of Horus.";
 
 /// Where `load_with_fallback` found the taxonomy. `SeedReadOnly` means both library files
@@ -320,6 +347,48 @@ impl Taxonomy {
                      list that ships with Horus could not be read ({e})."
                 )
             })
+    }
+
+    /// Brings a version 1 taxonomy to version 2 (A18): the new techniques whose id and name are
+    /// free, linked to those of their branches that are still there, and the new synonyms of
+    /// the seed techniques the artist has not edited. `false` when there is nothing to do.
+    pub fn upgrade(&mut self, seed: &Taxonomy) -> bool {
+        let version = self.extra.get("version").and_then(Value::as_u64);
+        if version.unwrap_or(1) >= TAXONOMY_VERSION {
+            return false;
+        }
+        for (id, added) in V2_SYNONYMS {
+            let new = seed.techniques.iter().find(|t| t.id == id);
+            let own = self.techniques.iter_mut().find(|t| t.id == id);
+            if let (Some(new), Some(own)) = (new, own) {
+                let mut old = new.clone();
+                old.synonyms.retain(|s| !added.contains(&s.as_str()));
+                if *own == old {
+                    *own = new.clone();
+                }
+            }
+        }
+        for new in &seed.techniques {
+            let id = new.id.as_str();
+            // An orphan link claims an id too, as in `custom_technique`.
+            let taken = self.techniques.iter().any(|t| t.id == id)
+                || self.branch_techniques.iter().any(|l| l.technique_id == id)
+                || self.find_by_name(&new.name).is_some();
+            if taken || !V2_TECHNIQUES.contains(&id) {
+                continue;
+            }
+            let links = seed.branch_techniques.iter().filter(|l| {
+                l.technique_id == id && self.branches.iter().any(|b| b.id == l.branch_id)
+            });
+            let links: Vec<BranchTechnique> = links.cloned().collect();
+            if !links.is_empty() {
+                self.techniques.push(new.clone());
+                self.branch_techniques.extend(links);
+            }
+        }
+        self.extra
+            .insert("version".into(), Value::from(TAXONOMY_VERSION));
+        true
     }
 
     /// Same name ignoring case and spacing only (Review Focus 4).
@@ -684,14 +753,95 @@ mod tests {
     fn seed_validates() {
         let t = seed();
         assert_eq!(t.validate_seed(), Ok(()));
-        assert_eq!(t.techniques.len(), 48);
+        assert_eq!(t.techniques.len(), 59);
         assert_eq!(t.branches.len(), 18);
-        assert_eq!(t.branch_techniques.len(), 55);
+        assert_eq!(t.branch_techniques.len(), 67);
         assert!(
             t.branch_techniques
                 .iter()
                 .any(|l| l.branch_id == "differentiate.feature"
                     && l.technique_id == "complementary-pairing")
+        );
+    }
+
+    /// The taxonomy 1.0.0-beta.1 wrote into every library.
+    fn v1() -> Taxonomy {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        Taxonomy::load(&dir.join("tests/fixtures/taxonomy-v1.json")).expect("v1 loads")
+    }
+
+    fn technique<'a>(t: &'a Taxonomy, id: &str) -> Option<&'a Technique> {
+        t.techniques.iter().find(|x| x.id == id)
+    }
+
+    #[test]
+    fn an_untouched_v1_becomes_the_seed_once() {
+        let mut t = v1();
+        assert!(t.upgrade(&seed()));
+        assert_eq!(t, seed());
+        assert!(!t.upgrade(&seed()));
+        assert_eq!(t, seed());
+    }
+
+    #[test]
+    fn upgrade_changes_nothing_the_artist_did() {
+        let mut t = v1();
+        // edited, deleted, and two of their own with the new names (e9, t8)
+        let own = t
+            .techniques
+            .iter_mut()
+            .find(|x| x.id == "occlusion")
+            .unwrap();
+        own.description = "Mine.".into();
+        t.techniques
+            .retain(|x| x.id != "rim-light" && x.id != "repoussoir");
+        t.branch_techniques
+            .retain(|l| l.technique_id != "rim-light" && l.technique_id != "repoussoir");
+        for name in ["atmospheric  Perspective", "Fine line"] {
+            let e = t.custom_technique(name, "Mine.", "infer", "space").unwrap();
+            crate::edit::apply(&mut empty_data(), &mut t, e).unwrap();
+        }
+        let before = t.clone();
+        assert!(t.upgrade(&seed()));
+        assert_eq!(t.validate(), Ok(()));
+        assert!(technique(&t, "rim-light").is_none() && technique(&t, "repoussoir").is_none());
+        for id in ["occlusion", "atmospheric-perspective", "fine-line"] {
+            assert_eq!(technique(&t, id), technique(&before, id), "{id}");
+            let links = |t: &Taxonomy| {
+                t.branch_techniques
+                    .iter()
+                    .filter(|l| l.technique_id == id)
+                    .count()
+            };
+            assert_eq!(links(&t), links(&before), "{id}");
+        }
+        assert_eq!(t.techniques.len(), before.techniques.len() + 9);
+        let long = &technique(&t, "temporal-synthesis").unwrap().synonyms;
+        assert!(long.contains(&"long exposure".into()));
+    }
+
+    #[test]
+    fn upgrade_skips_a_branch_the_artist_removed() {
+        let mut t = v1();
+        let gone = ["differentiate.space", "group.grouping"];
+        t.branches.retain(|b| !gone.contains(&b.id.as_str()));
+        t.branch_techniques
+            .retain(|l| !gone.contains(&l.branch_id.as_str()));
+        let linked: HashSet<String> = t
+            .branch_techniques
+            .iter()
+            .map(|l| l.technique_id.clone())
+            .collect();
+        t.techniques.retain(|x| linked.contains(&x.id));
+        assert!(t.upgrade(&seed()));
+        assert_eq!(t.validate(), Ok(()));
+        assert_eq!(
+            t.branches_for("sequence", "atmospheric-perspective").len(),
+            1
+        );
+        assert!(
+            technique(&t, "grid-system").is_none(),
+            "it has no branch left"
         );
     }
 
@@ -792,7 +942,7 @@ mod tests {
         // Spot-check the fields the brief names.
         assert!(back["operations"][0].get("color").is_some());
         assert!(back["techniques"][0].get("examples").is_some());
-        assert_eq!(back["version"], Value::from(1));
+        assert_eq!(back["version"], Value::from(2));
     }
 
     #[test]
@@ -845,6 +995,7 @@ mod tests {
             references: vec![],
             links: vec![],
             boards: vec![],
+            trash: vec![],
         }
     }
 
@@ -1047,7 +1198,7 @@ mod tests {
         let root = dir.path();
         let mut v: Value =
             serde_json::from_str(&std::fs::read_to_string(seed_path()).unwrap()).unwrap();
-        v["version"] = Value::from(2);
+        v["version"] = Value::from(3);
         let bytes = serde_json::to_vec(&v).unwrap();
         std::fs::write(root.join("taxonomy.json"), &bytes).unwrap();
         std::fs::copy(seed_path(), root.join("taxonomy.bak.json")).unwrap();

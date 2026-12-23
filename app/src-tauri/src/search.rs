@@ -1,8 +1,9 @@
 //! Idea search (SPEC §5a option A): words in, techniques and the artist's own references out.
 
-use crate::model::LibraryData;
+use crate::model::{Board, LibraryData, Reference};
 use crate::taxonomy::Taxonomy;
 use serde::Serialize;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 /// Over IPC: `{"kind":"technique","id","operationId","count"}` or `{"kind":"reference","id"}`.
@@ -23,13 +24,44 @@ pub enum Hit {
     },
 }
 
+/// Over IPC (api.ts `SearchResult`).
+#[derive(Serialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    /// At most `MAX_TECHNIQUES`, then at most `MAX_REFERENCES`.
+    pub hits: Vec<Hit>,
+    /// How many techniques match in all.
+    pub techniques: usize,
+    /// Every matching reference, best first.
+    pub references: Vec<String>,
+    /// The words searched instead, when nothing matched as typed.
+    pub corrected: Option<String>,
+}
+
 const MAX_TECHNIQUES: usize = 8;
 const MAX_REFERENCES: usize = 4;
 /// Shorter queries (after `normalise`) return nothing: one letter matches half the library.
 pub const MIN_QUERY_CHARS: usize = 2;
+/// "Spacing ignored" needs this many letters, or two short words match by accident.
+const MIN_SPACED_CHARS: usize = 4;
+/// Close spelling: one slip from this length, two from `TWO_SLIPS_CHARS`; shorter words never.
+const ONE_SLIP_CHARS: usize = 5;
+const TWO_SLIPS_CHARS: usize = 8;
 
 /// NFC, lowercase, every run of non-alphanumeric characters to one space, trimmed.
 pub fn normalise(s: &str) -> String {
+    // Nearly every field is plain ASCII, and search reads all of them on every keystroke.
+    if s.is_ascii() {
+        let mut out = String::with_capacity(s.len());
+        for w in s.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if !w.is_empty() && !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(w);
+        }
+        out.make_ascii_lowercase();
+        return out;
+    }
     let s = s.nfc().collect::<String>().to_lowercase();
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -42,43 +74,220 @@ fn has_phrase(hay: &str, phrase: &str) -> bool {
     !phrase.is_empty() && format!(" {hay} ").contains(&format!(" {phrase} "))
 }
 
-/// Idea search, run on every keystroke. The query and every field are `normalise`d first.
+/// How well a text matches the query, best first. A match always starts at a word's start:
+/// "fog" is not in "infographic".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    /// The whole text.
+    Exact,
+    /// Whole words.
+    Words,
+    /// From the start of a word.
+    Start,
+    /// Each word of the query is somewhere in the reference (references only).
+    Apart,
+    /// The same words with other endings: a plural, -ing, -ed.
+    Form,
+    /// The same letters, spaced otherwise: "black work" and "blackwork".
+    Spacing,
+}
+
+/// Scripts written without spaces: a match can start anywhere in them.
+fn unspaced(c: char) -> bool {
+    matches!(c, '\u{0e00}'..='\u{0eff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}')
+}
+
+/// `Words` or `Start`, or `None`. A number also starts where the letters before it end, so
+/// "4471" finds "IMG4471".
+fn word_start(hay: &str, q: &str) -> Option<Fit> {
+    let first = q.chars().next()?;
+    let mut best = None;
+    for (i, _) in hay.match_indices(q) {
+        let before = hay[..i].chars().next_back();
+        let after = hay[i + q.len()..].chars().next();
+        let at_word = before.is_none_or(|c| c == ' ');
+        let at_number = first.is_ascii_digit() && !before.is_some_and(|c| c.is_ascii_digit());
+        if at_word && after.is_none_or(|c| c == ' ') {
+            return Some(Fit::Words);
+        }
+        if at_word || at_number || unspaced(first) {
+            best = Some(Fit::Start);
+        }
+    }
+    best
+}
+
+/// The word without a simple English ending, so "lines", "lined" and "lining" meet at "lin".
+/// Only ever compared with another stem.
+fn stem(w: &str) -> &str {
+    let vowel = |s: &str| s.contains(['a', 'e', 'i', 'o', 'u', 'y']);
+    let mut s = w;
+    if let Some(x) = w.strip_suffix('s')
+        && x.len() >= 3
+        && !x.ends_with(['s', 'u', 'i'])
+    {
+        s = x;
+    }
+    for end in ["ing", "ed"] {
+        if let Some(x) = s.strip_suffix(end)
+            && x.len() >= 3
+            && vowel(x)
+        {
+            // "dotted", "running"
+            let b = x.as_bytes();
+            let double = b[b.len() - 1] == b[b.len() - 2] && b[b.len() - 1].is_ascii_alphabetic();
+            return if double { &x[..x.len() - 1] } else { x };
+        }
+    }
+    s.strip_suffix('e').filter(|x| x.len() >= 3).unwrap_or(s)
+}
+
+fn stems(s: &str) -> String {
+    s.split(' ').map(stem).collect::<Vec<_>>().join(" ")
+}
+
+/// `q`, letters only, is in `hay` without its spaces, from the start of a word.
+fn spaced(hay: &str, q: &[char]) -> bool {
+    let starts = std::iter::once(0).chain(hay.match_indices(' ').map(|(i, _)| i + 1));
+    q.len() >= MIN_SPACED_CHARS
+        && starts.into_iter().any(|i| {
+            hay[i..]
+                .chars()
+                .filter(|c| *c != ' ')
+                .take(q.len())
+                .eq(q.iter().copied())
+        })
+}
+
+/// The query, prepared once.
+struct Query {
+    text: String,
+    stems: String,
+    letters: Vec<char>,
+}
+
+impl Query {
+    fn new(text: &str) -> Query {
+        Query {
+            text: text.into(),
+            stems: stems(text),
+            letters: text.chars().filter(|c| *c != ' ').collect(),
+        }
+    }
+
+    /// `s` is normalised.
+    fn fit(&self, s: &str) -> Option<Fit> {
+        if s == self.text {
+            return Some(Fit::Exact);
+        }
+        word_start(s, &self.text)
+            .or_else(|| {
+                // A stem starts its word, so a text without the first one can't match.
+                let first = self.stems.split(' ').next()?;
+                let form = s.contains(first) && has_phrase(&stems(s), &self.stems);
+                form.then_some(Fit::Form)
+            })
+            .or_else(|| spaced(s, &self.letters).then_some(Fit::Spacing))
+    }
+}
+
+/// Everything the artist can find a reference by, normalised: the title first, then its folder,
+/// creator, credit, year, source, note and the whys of its links.
+fn fields(r: &Reference, whys: &[&str]) -> Vec<String> {
+    let site = r.source_url.as_deref().map(|u| {
+        let u = u.split_once("://").map_or(u, |(_, rest)| rest);
+        u.strip_prefix("www.").unwrap_or(u)
+    });
+    let more = [
+        r.folder.as_deref(),
+        r.creator.as_deref(),
+        r.credit.as_deref(),
+        r.year.as_deref(),
+        site,
+        r.note.as_deref(),
+    ];
+    let more = more.into_iter().flatten().chain(whys.iter().copied());
+    std::iter::once(r.title.as_str())
+        .chain(more)
+        .map(normalise)
+        .collect()
+}
+
+/// Idea search, run on every keystroke. The query and every field are `normalise`d first. With
+/// `board`, only that board's references are searched and counted.
 ///
-/// A technique matches when its name or a synonym contains the query, or the query contains
+/// A technique matches when its name or a synonym fits the query (`Fit`), or the query contains
 /// it as whole words ("chiaroscuro lighting"), or every query word longer than 3 characters
 /// is a whole word of its description. A query containing an operation's name or plain label
-/// as whole words pulls in all of that operation's techniques. A reference matches when its
-/// title, its note, or the `why` of any link touching it contains the query.
+/// as whole words pulls in all of that operation's techniques, and one that is a domain's name
+/// that domain's. A reference matches when one of its `fields` fits the query, or each word of
+/// the query fits one of them.
 ///
 /// One hit per technique. Its `operation_id` is the matched operation, if the query
 /// matched one. Otherwise it is the operation the library tags it under most, and failing
-/// that, the first operation it sits under in taxonomy order. Techniques are ranked by match
-/// tier (exact name, name, synonym, description words, operation only), then by how many
-/// references are tagged with them; ties keep taxonomy order.
-pub fn search(tax: &Taxonomy, data: &LibraryData, q: &str) -> Vec<Hit> {
+/// that, the first operation it sits under in taxonomy order. Techniques are ranked by fit
+/// (the name before a synonym), then description words, then operation only; then by how many
+/// references are tagged with them; ties keep taxonomy order. References are ranked by fit, a
+/// title before the other fields; ties keep library order.
+///
+/// Only when nothing at all matches are the words replaced by their closest spelling in the
+/// library and the taxonomy, and `corrected` says so.
+pub fn search(tax: &Taxonomy, data: &LibraryData, q: &str, board: Option<&Board>) -> SearchResult {
     let q = normalise(q);
     if q.chars().count() < MIN_QUERY_CHARS {
-        return vec![];
+        return SearchResult::default();
     }
-    let has = |s: &str| normalise(s).contains(&q);
+    let members: Option<HashSet<&str>> =
+        board.map(|b| b.reference_ids.iter().map(String::as_str).collect());
+    let shown = |r: &&Reference| members.as_ref().is_none_or(|m| m.contains(r.id.as_str()));
+    let refs: Vec<&Reference> = data.references.iter().filter(shown).collect();
+    let mut whys: HashMap<&str, Vec<&str>> = HashMap::new();
+    for l in &data.links {
+        for end in [&l.from_ref, &l.to_ref] {
+            whys.entry(end).or_default().push(&l.why);
+        }
+    }
+    let texts: Vec<Vec<String>> = refs
+        .iter()
+        .map(|r| fields(r, whys.get(r.id.as_str()).map_or(&[], Vec::as_slice)))
+        .collect();
+    let found = matches(tax, &refs, &texts, &q);
+    if found.techniques > 0 || !found.references.is_empty() {
+        return found;
+    }
+    let Some(better) = closest(tax, &texts, &q) else {
+        return found;
+    };
+    let mut again = matches(tax, &refs, &texts, &better);
+    if again.techniques > 0 || !again.references.is_empty() {
+        again.corrected = Some(better);
+    }
+    again
+}
+
+fn matches(tax: &Taxonomy, refs: &[&Reference], texts: &[Vec<String>], q: &str) -> SearchResult {
+    let query = Query::new(q);
     let field = |s: &str| {
         let s = normalise(s);
-        s.contains(&q) || has_phrase(&q, &s)
+        let fit = query.fit(&s);
+        // The query says more than the name: "chiaroscuro lighting".
+        let inside = has_phrase(q, &s).then_some(Fit::Words);
+        fit.into_iter().chain(inside).min()
     };
     let words: Vec<&str> = q.split(' ').filter(|w| w.chars().count() > 3).collect();
     let op_hits: Vec<&str> = tax
         .operations
         .iter()
-        .filter(|o| {
-            has_phrase(&q, &normalise(&o.name)) || has_phrase(&q, &normalise(&o.plain_label))
-        })
+        .filter(|o| has_phrase(q, &normalise(&o.name)) || has_phrase(q, &normalise(&o.plain_label)))
         .map(|o| o.id.as_str())
         .collect();
+    let domain = tax.domains.iter().find(|d| normalise(&d.name) == q);
 
     let mut techs: Vec<((u8, std::cmp::Reverse<usize>), Hit)> = Vec::new();
     for t in &tax.techniques {
         // operations this technique sits under, in taxonomy branch order
         let mut ops: Vec<&str> = Vec::new();
+        let mut in_domain = None;
         for b in &tax.branches {
             let linked = tax
                 .branch_techniques
@@ -87,40 +296,40 @@ pub fn search(tax: &Taxonomy, data: &LibraryData, q: &str) -> Vec<Hit> {
             if linked && !ops.contains(&b.operation_id.as_str()) {
                 ops.push(&b.operation_id);
             }
+            if linked && in_domain.is_none() && domain.is_some_and(|d| d.id == b.domain_id) {
+                in_domain = Some(b.operation_id.as_str());
+            }
         }
         // ponytail: a technique under no branch can't be tagged, so it isn't offered
         if ops.is_empty() {
             continue;
         }
-        let op_match = ops.iter().find(|o| op_hits.contains(o)).copied();
-        // 0 exact name, 1 name, 2 synonym, 3 description words (model.ts `matchTier`), 4 operation only
-        let tier = if normalise(&t.name) == q {
-            0
-        } else if field(&t.name) {
-            1
-        } else if t.synonyms.iter().any(|s| field(s)) {
-            2
+        let op_match = ops
+            .iter()
+            .find(|o| op_hits.contains(o))
+            .copied()
+            .or(in_domain);
+        let name = field(&t.name).map(|f| f as u8 * 2);
+        let synonym = t.synonyms.iter().filter_map(|s| field(s)).min();
+        let synonym = synonym.map(|f| f as u8 * 2 + 1);
+        let tier = if let Some(tier) = name.into_iter().chain(synonym).min() {
+            tier
         } else if !words.is_empty() && {
             let d = normalise(&t.description);
             words.iter().all(|w| has_phrase(&d, w))
         } {
-            3
+            100
         } else if op_match.is_some() {
-            4
+            101
         } else {
             continue;
         };
 
         let tagged = |g: &crate::model::Tag| g.technique_id.as_deref() == Some(t.id.as_str());
-        let count = data
-            .references
-            .iter()
-            .filter(|r| r.tags.iter().any(tagged))
-            .count();
+        let count = refs.iter().filter(|r| r.tags.iter().any(tagged)).count();
         let operation_id = op_match.unwrap_or_else(|| {
             let uses = |op: &str| {
-                data.references
-                    .iter()
+                refs.iter()
                     .flat_map(|r| &r.tags)
                     .filter(|g| tagged(g) && g.operation_id == op)
                     .count()
@@ -142,33 +351,120 @@ pub fn search(tax: &Taxonomy, data: &LibraryData, q: &str) -> Vec<Hit> {
     }
     techs.sort_by_key(|t| t.0); // stable: ties keep taxonomy order
 
-    let refs = data
-        .references
-        .iter()
-        .filter(|r| {
-            has(&r.title)
-                || r.note.as_deref().is_some_and(has)
-                || data
-                    .links
-                    .iter()
-                    .any(|l| (l.from_ref == r.id || l.to_ref == r.id) && has(&l.why))
-        })
-        .take(MAX_REFERENCES)
-        .map(|r| Hit::Reference { id: r.id.clone() });
+    let each: Vec<Query> = q.split(' ').map(Query::new).collect();
+    let mut found: Vec<((Fit, bool), &str)> = vec![];
+    for (r, texts) in refs.iter().zip(texts) {
+        let fits = texts.iter().enumerate();
+        let best = fits.filter_map(|(i, s)| Some((query.fit(s)?, i > 0))).min();
+        let apart = || {
+            let all = each.len() > 1
+                && each.iter().all(|w| {
+                    texts
+                        .iter()
+                        .any(|s| w.fit(s).is_some_and(|f| f <= Fit::Form))
+                });
+            all.then_some((Fit::Apart, true))
+        };
+        let best = match best {
+            Some(b) if b.0 < Fit::Apart => Some(b),
+            b => apart().or(b),
+        };
+        found.extend(best.map(|b| (b, r.id.as_str())));
+    }
+    found.sort_by_key(|f| f.0); // stable: ties keep library order
 
-    techs
-        .into_iter()
-        .take(MAX_TECHNIQUES)
-        .map(|(_, h)| h)
-        .chain(refs)
-        .collect()
+    let techniques = techs.len();
+    let first = found.iter().take(MAX_REFERENCES);
+    let first = first.map(|(_, id)| Hit::Reference { id: id.to_string() });
+    SearchResult {
+        techniques,
+        hits: techs
+            .into_iter()
+            .take(MAX_TECHNIQUES)
+            .map(|(_, h)| h)
+            .chain(first)
+            .collect(),
+        references: found.into_iter().map(|(_, id)| id.to_string()).collect(),
+        corrected: None,
+    }
+}
+
+/// The query with each word that is found nowhere replaced by the closest one that is. `None`
+/// when a word has no close one. A word with a digit in it is a number or a shot name: its
+/// neighbours are other shots, never a correction.
+fn closest(tax: &Taxonomy, texts: &[Vec<String>], q: &str) -> Option<String> {
+    let names = tax.techniques.iter();
+    let names = names.flat_map(|t| std::iter::once(&t.name).chain(&t.synonyms));
+    let ops = tax
+        .operations
+        .iter()
+        .flat_map(|o| [&o.name, &o.plain_label]);
+    let tax_words: Vec<String> = names.chain(ops).map(|s| normalise(s)).collect();
+    let all = tax_words.iter().chain(texts.iter().flatten());
+    // Sorted, so the first of two equally close words is always the same one.
+    let vocabulary: BTreeSet<&str> = all.flat_map(|s| s.split(' ')).collect();
+    let digit = |w: &str| w.contains(|c: char| c.is_ascii_digit());
+    let words = q.split(' ').map(|w| {
+        let query = Query::new(w);
+        if vocabulary.iter().any(|v| query.fit(v).is_some()) {
+            return Some(w);
+        }
+        let len = w.chars().count();
+        let slips = match len {
+            TWO_SLIPS_CHARS.. => 2,
+            ONE_SLIP_CHARS.. => 1,
+            _ => return None,
+        };
+        if digit(w) {
+            return None;
+        }
+        let near = vocabulary.iter().filter(|v| {
+            v.chars().next() == w.chars().next()
+                && v.chars().count().abs_diff(len) <= slips
+                && !digit(v)
+        });
+        let near = near
+            .map(|v| (distance(w, v), *v))
+            .filter(|(d, _)| *d <= slips);
+        near.min().map(|(_, v)| v)
+    });
+    let better = words.collect::<Option<Vec<_>>>()?.join(" ");
+    (better != q).then_some(better)
+}
+
+/// Insertions, deletions, swaps of neighbours and wrong letters between two words.
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            d[i][j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let wrong = usize::from(a[i - 1] != b[j - 1]);
+                let mut n = (d[i - 1][j] + 1)
+                    .min(d[i][j - 1] + 1)
+                    .min(d[i - 1][j - 1] + wrong);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    n = n.min(d[i - 2][j - 2] + 1);
+                }
+                n
+            };
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Link, Reference, Tag};
+    use crate::model::{Link, Tag};
     use std::path::Path;
+
+    /// The hits alone, over the whole library.
+    fn search(tax: &Taxonomy, data: &LibraryData, q: &str) -> Vec<Hit> {
+        super::search(tax, data, q, None).hits
+    }
 
     fn seed() -> Taxonomy {
         Taxonomy::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/taxonomy.json"))
@@ -189,6 +485,8 @@ mod tests {
             width: 100,
             height: 100,
             added_at: "2026-11-25T00:00:00Z".into(),
+            folder: None,
+            animated: false,
             tags,
         }
     }
@@ -227,6 +525,7 @@ mod tests {
                 why: "both use a zigzag staircase".into(),
             }],
             boards: vec![],
+            trash: vec![],
         }
     }
 
@@ -263,8 +562,8 @@ mod tests {
             .collect();
         assert_eq!(techs.len(), 8, "{hits:?}");
         assert!(techs.iter().all(|op| *op == "differentiate"), "{hits:?}");
-        // the one tagged Differentiate technique ranks first
-        assert_eq!(technique_ids(&hits)[0], "chiaroscuro");
+        // Pop-out has the synonym "standout"; then the one tagged Differentiate technique
+        assert_eq!(technique_ids(&hits)[..2], ["pop-out", "chiaroscuro"]);
         for id in technique_ids(&hits) {
             assert!(!tax.branches_for("differentiate", id).is_empty(), "{id}");
         }
@@ -310,6 +609,7 @@ mod tests {
             references: vec![],
             links: vec![],
             boards: vec![],
+            trash: vec![],
         }
     }
 
@@ -383,7 +683,7 @@ mod tests {
                 .all(|t| op_of(&hits, t) == Some("differentiate"))
         );
 
-        // "out" is not the whole label "stand out": text matches only, so the tagged
+        // "out" is not the whole label "stand out": text matches only, whole words first, so the tagged
         // Differentiate technique Chiaroscuro (no "out" in its text) is absent
         let hits = search(&tax, &library(), "out");
         assert_eq!(
@@ -392,11 +692,11 @@ mod tests {
                 "pop-out",
                 "scale-disparity",
                 "contextual-metaphor",
-                "rim-light",
-                "silhouette",
                 "pattern-break",
                 "crop-at-the-edge",
-                "set-apart"
+                "set-apart",
+                "incongruous-object",
+                "rim-light"
             ],
             "{hits:?}"
         );
@@ -443,7 +743,11 @@ mod tests {
             .unwrap();
         d.plain_label = "Pop".into();
         let hits = search(&tax, &library(), "stand out");
-        assert_eq!(technique_ids(&hits), Vec::<&str>::new(), "{hits:?}");
+        assert_eq!(
+            technique_ids(&hits),
+            ["pop-out"],
+            "its own synonym: {hits:?}"
+        );
         let hits = search(&tax, &library(), "pop");
         assert_eq!(
             op_of(&hits, "chiaroscuro"),
@@ -603,5 +907,239 @@ mod tests {
         let ids = technique_ids(&hits);
         assert_eq!(ids.len(), MAX_TECHNIQUES);
         assert_eq!(ids[0], "rim-light");
+    }
+
+    fn lib_of(titles: &[&str]) -> LibraryData {
+        let refs = titles.iter().enumerate();
+        refs_lib(
+            refs.map(|(i, t)| reference(&format!("r{i}"), t, vec![]))
+                .collect(),
+        )
+    }
+
+    fn found(data: &LibraryData, q: &str) -> SearchResult {
+        super::search(&seed(), data, q, None)
+    }
+
+    fn finds(q: &str, id: &str) {
+        let hits = search(&seed(), &empty(), q);
+        assert!(technique_ids(&hits).contains(&id), "{q}: {hits:?}");
+    }
+
+    #[test]
+    fn every_match_is_listed_and_only_four_are_hits() {
+        // s10, e7
+        let titles: Vec<String> = (1..=28).map(|i| format!("sq010_sh{:04}", i * 10)).collect();
+        let lib = lib_of(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+        let r = found(&lib, "sq010");
+        assert_eq!((r.references.len(), ref_ids(&r.hits).len()), (28, 4));
+        assert_eq!(r.references[..2], ["r0", "r1"]);
+        assert_eq!(r.corrected, None);
+    }
+
+    #[test]
+    fn a_board_is_searched_before_the_list_is_cut() {
+        // d3: the fifth to eighth Aurora logo, and Silhouette tagged off the board
+        let mut lib = lib_of(&["Aurora logo 01"; 8]);
+        for r in &mut lib.references[..7] {
+            r.tags = vec![tag("differentiate", "silhouette", "differentiate.feature")];
+        }
+        let board = Board {
+            id: "b".into(),
+            name: "Identity".into(),
+            reference_ids: vec!["r7".into(), "r6".into()],
+        };
+        let r = super::search(&seed(), &lib, "Aurora", Some(&board));
+        assert_eq!(r.references, ["r6", "r7"]);
+        assert_eq!(ref_ids(&r.hits), ["r6", "r7"]);
+        let r = super::search(&seed(), &lib, "silhouette", Some(&board));
+        assert!(
+            matches!(&r.hits[0], Hit::Technique { count: 1, .. }),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn every_detail_finds_the_picture() {
+        // d9 and e6
+        let mut r = reference("r1", "beauty.0001", vec![]);
+        r.creator = Some("Henri de Toulouse-Lautrec".into());
+        r.credit = Some("Rijksmuseum".into());
+        r.year = Some("1893".into());
+        r.folder = Some("Textures/sandstone".into());
+        r.source_url = Some("https://www.archive.org/details/x".into());
+        let lib = refs_lib(vec![reference("r0", "Other", vec![]), r]);
+        for q in [
+            "Toulouse-Lautrec",
+            "rijks",
+            "1893",
+            "sandstone",
+            "archive.org",
+            "lautrec 1893",
+        ] {
+            assert_eq!(found(&lib, q).references, ["r1"], "{q}");
+        }
+        assert!(found(&lib, "https").references.is_empty());
+    }
+
+    #[test]
+    fn a_match_starts_at_a_word() {
+        // e15, d13
+        for (q, id) in [
+            ("fog", "arrow-cue"),
+            ("tile", "texture-against-flat"),
+            ("red", "center-placement"),
+        ] {
+            let hits = search(&seed(), &empty(), q);
+            assert!(!technique_ids(&hits).contains(&id), "{q}: {hits:?}");
+        }
+        assert_eq!(
+            technique_ids(&search(&seed(), &empty(), "red"))[0],
+            "pop-out"
+        );
+        assert!(found(&lib_of(&["Wildlife"]), "life").references.is_empty());
+        assert_eq!(found(&lib_of(&["IMG4471"]), "4471").references, ["r0"]);
+        assert_eq!(
+            found(
+                &lib_of(&["\u{590f}\u{76ee}\u{6f31}\u{77f3}"]),
+                "\u{6f31}\u{77f3}"
+            )
+            .references,
+            ["r0"]
+        );
+    }
+
+    #[test]
+    fn order_is_exact_start_form_then_spacing() {
+        let lib = lib_of(&[
+            "Black works",
+            "Blackworker",
+            "Big blackwork",
+            "Blackwork",
+            "Blackworks",
+            "Black work",
+        ]);
+        let r = found(&lib, "blackwork");
+        assert_eq!(r.references, ["r3", "r2", "r1", "r4", "r0", "r5"]);
+        let mut lib = lib_of(&["Harbour night", "Pier", "Harbour"]);
+        lib.references[1].note = Some("harbour".into());
+        assert_eq!(found(&lib, "harbour").references, ["r2", "r1", "r0"]);
+    }
+
+    #[test]
+    fn endings_and_spacing_are_ignored() {
+        // t8
+        for (q, id) in [
+            ("stippling", "dotwork"),
+            ("stippled", "dotwork"),
+            ("black work", "blackwork"),
+            ("fineline", "fine-line"),
+            ("fine lines", "fine-line"),
+            ("silhouettes", "silhouette"),
+        ] {
+            finds(q, id);
+            assert_eq!(found(&empty(), q).corrected, None, "{q}");
+        }
+    }
+
+    #[test]
+    fn close_spelling_only_when_nothing_matched_and_it_says_so() {
+        // t8
+        for (q, id, words) in [
+            ("stippel", "dotwork", "stipple"),
+            ("blckwork", "blackwork", "blackwork"),
+            ("chiarscuro", "chiaroscuro", "chiaroscuro"),
+        ] {
+            finds(q, id);
+            assert_eq!(found(&empty(), q).corrected.as_deref(), Some(words));
+        }
+        // A picture matches as typed: no technique is guessed.
+        let r = found(&lib_of(&["Stippel study"]), "stippel");
+        assert_eq!((r.techniques, r.corrected), (0, None));
+        assert_eq!(
+            found(&lib_of(&["Hokusai wave"]), "hokusia wave")
+                .corrected
+                .as_deref(),
+            Some("hokusai wave")
+        );
+        // Numbered shots and short words are never corrected.
+        assert_eq!(
+            found(&lib_of(&["sq010_sh0010"]), "sq011"),
+            SearchResult::default()
+        );
+        assert_eq!(found(&empty(), "tilf"), SearchResult::default());
+        assert_eq!(found(&empty(), "zzzzzz"), SearchResult::default());
+    }
+
+    #[test]
+    fn the_words_the_testers_typed_find_a_technique() {
+        // e9, p15, d6
+        for (q, id) in [
+            ("depth", "atmospheric-perspective"),
+            ("depth", "occlusion"),
+            ("depth", "repoussoir"),
+            ("haze", "atmospheric-perspective"),
+            ("fog", "atmospheric-perspective"),
+            ("aerial perspective", "atmospheric-perspective"),
+            ("golden hour", "warm-and-cool-split"),
+            ("high key", "high-key"),
+            ("soft light", "high-key"),
+            ("long exposure", "temporal-synthesis"),
+            ("typography", "type-hierarchy"),
+            ("type", "type-contrast"),
+            ("lettering", "type-hierarchy"),
+            ("serif", "type-contrast"),
+            ("font", "type-contrast"),
+            ("kerning", "type-hierarchy"),
+            ("grid", "grid-system"),
+            ("margins", "grid-system"),
+            ("whitespace", "isolation-in-void"),
+            ("white space", "isolation-in-void"),
+            ("negative space", "isolation-in-void"),
+            ("analogous", "limited-palette"),
+            ("monochrome", "limited-palette"),
+            ("color palette", "limited-palette"),
+            ("colour palette", "limited-palette"),
+        ] {
+            finds(q, id);
+        }
+    }
+
+    #[test]
+    fn a_domain_name_finds_its_techniques() {
+        // t8, "needlework": a domain the artist made
+        let mut tax = seed();
+        let d = tax.domains.iter_mut().find(|d| d.id == "cultural").unwrap();
+        d.name = "Needlework".into();
+        let hits = search(&tax, &empty(), "needlework");
+        assert_eq!(op_of(&hits, "reading-path"), Some("sequence"), "{hits:?}");
+        assert_eq!(op_of(&hits, "visual-quotation"), Some("infer"), "{hits:?}");
+    }
+
+    #[test]
+    fn result_json_is_camel_case() {
+        let json = serde_json::to_value(SearchResult::default()).unwrap();
+        let want =
+            serde_json::json!({"hits": [], "techniques": 0, "references": [], "corrected": null});
+        assert_eq!(json, want);
+    }
+
+    /// `cargo test --lib search_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn search_speed_at_10000() {
+        let mut lib = lib_of(&["Canyon dusk DSC_4210 beauty pass"; 10_000]);
+        for r in &mut lib.references {
+            r.folder = Some("Canyon/dusk/Renders v012".into());
+            r.creator = Some("Katsushika Hokusai".into());
+            r.source_url = Some("https://www.example.org/a/b/c".into());
+            r.note = Some("The light comes in low from the left, over the ridge.".into());
+        }
+        let tax = seed();
+        for q in ["canyon", "ridge light", "nothing here", "hokusia"] {
+            let t = std::time::Instant::now();
+            let n = super::search(&tax, &lib, q, None).references.len();
+            eprintln!("{q}: {n} in {:?}", t.elapsed());
+        }
     }
 }

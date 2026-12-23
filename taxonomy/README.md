@@ -7,12 +7,13 @@
 - **4 operations**: Differentiate (*Stand out*), Group (*Hold together*), Sequence (*Lead the eye*) and Infer (*Make them think*).
 - **6 domains**: Feature, Grouping, Space, Social, Semantic and Cultural.
 - **18 branches** (operation × domain pairs), each with at least one technique.
-- **48 techniques**:
+- **59 techniques** (48 in version 1):
   - 41 seed techniques, using the reel's names exactly as written (`custom: false`);
-  - 7 custom techniques of our own, which fill the branches that had only one technique (`custom: true`; see below).
-- **55 branch→technique links**: 4 observed and 51 drafted.
+  - 7 custom techniques of our own, which fill the branches that had only one technique (`custom: true`; see below);
+  - 11 custom techniques that version 2 added (`custom: true`; see "Version 2").
+- **67 branch→technique links**: 4 observed and 63 drafted.
 
-Techniques reachable from each operation: Differentiate 19, Group 9, Sequence 10 and Infer 17. SPEC §6.1 hopes for about 10 per operation, so Differentiate and Infer are large (see decision 3 below).
+Techniques reachable from each operation: Differentiate 24, Group 14, Sequence 12 and Infer 17. SPEC §6.1 hopes for about 10 per operation, so Differentiate and Infer are large (see decision 3 below).
 
 ## Schema notes
 
@@ -54,6 +55,30 @@ Ids are kebab-case for techniques and `operation.domain` for branches.
    - The self-check was tightened.
 
    I kept one link that AGY suggested removing, **Sequence → Feature → Chiaroscuro**. A path of light through the dark is a standard way painters and cinematographers move the eye, and that is a different job from simply making one area win.
+
+## Version 2 (2026-12-23)
+
+Five artists tested 1.0.0-beta.1 and searched for words that found nothing. Version 2 adds:
+
+| Technique | Branches | Citation |
+|---|---|---|
+| Atmospheric perspective | Differentiate → Space, Sequence → Space | Leonardo, *Treatise on Painting* (1651) |
+| High key | Differentiate → Feature | `null` |
+| Grid system | Group → Grouping | Müller-Brockmann (1981) |
+| Baseline grid | Group → Grouping | `null` |
+| Type hierarchy | Sequence → Feature | `null` |
+| Type contrast | Differentiate → Feature | `null` |
+| Alignment | Group → Grouping | `null` |
+| Triadic harmony | Group → Feature | Itten (1961) |
+| Dotwork | Group → Feature | `null` |
+| Blackwork | Differentiate → Feature | `null` |
+| Fine line | Differentiate → Feature | `null` |
+
+It also adds synonyms to six techniques: Temporal synthesis, Occlusion, Repoussoir, Limited palette, Warm and cool split, and Isolation in void. The new techniques reuse icon lines of version 1, so they show existing glyphs until they get their own.
+
+An older library gets these additions once, when it is opened. `V2_TECHNIQUES` and `V2_SYNONYMS` in `app/src-tauri/src/taxonomy.rs` list them. A later version needs lists of its own.
+
+The rest of this file describes version 1.
 
 ## Link table
 
