@@ -10,6 +10,10 @@ describe("U1 styles", () => {
     const rule = css.split("\n").find((l) => l.startsWith("body.value .inbox-plate"))!;
     for (const s of [".inbox-plate img", ".bd-plate img", ".dup-plate img", ".pr-img", "url(#value-filter)"]) expect(rule).toContain(s);
   });
+  it("hidden always hides, also after the build has minified the styles", () => {
+    expect(css).toMatch(/^\[hidden\] \{ display: none !important; \}/m);
+  });
+
   it("e12: the notice's text scrolls and its Dismiss does not", () => {
     expect(css).toMatch(/\.notice \{[^}]*grid-template-rows: minmax\(0, 1fr\) auto/);
     expect(css).toMatch(/\.notice \[data-body\] \{[^}]*overflow: auto/);

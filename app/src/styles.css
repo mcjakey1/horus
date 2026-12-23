@@ -34,6 +34,8 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
+/* Always wins: the minifier folds a list with :has() into one :is(), which outweighs a plain [hidden] rule. */
+[hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
 body {
   display: grid; grid-template-rows: 52px auto 1fr 36px; grid-template-columns: minmax(0, 1fr);
