@@ -41,6 +41,35 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// From the layer info, or at 16 and 32 bit from the block Photoshop puts it in instead.
+fn layer_count(section: &[u8], big: bool) -> Option<i16> {
+    let count = |b: &[u8]| Some(i16::from_be_bytes(*b.first_chunk()?));
+    let mut c = Cursor(section);
+    if c.int(if big { 8 } else { 4 }).ok()? > 0 {
+        return count(c.0);
+    }
+    let mask = c.int(4).ok()?;
+    c.take(mask).ok()?;
+    loop {
+        if !matches!(c.take(4).ok()?, b"8BIM" | b"8B64") {
+            return None;
+        }
+        let key = c.take(4).ok()?;
+        // These have a long length in a PSB.
+        let long = [
+            b"LMsk", b"Lr16", b"Lr32", b"Layr", b"Mt16", b"Mt32", b"Mtrn", b"Alph", b"FMsk",
+            b"lnk2", b"FEid", b"FXid", b"PxSD",
+        ];
+        let long = big && long.iter().any(|k| *k == key);
+        let len = c.int(if long { 8 } else { 4 }).ok()?;
+        let data = c.take(len).ok()?;
+        if matches!(key, b"Lr16" | b"Lr32") {
+            return count(data);
+        }
+        c.take(len.next_multiple_of(4) - len).ok()?;
+    }
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Decoded, Skip> {
     let unsupported = |s: &str| Err(Skip::Unsupported(s.into()));
     let mut c = Cursor(bytes);
@@ -83,10 +112,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Skip> {
     let len = c.int(wide)?;
     let layers = c.take(len)?;
     // A negative layer count: the first extra channel is the picture's transparency.
-    let count = layers
-        .get(wide..wide + 2)
-        .map(|b| i16::from_be_bytes([b[0], b[1]]));
-    let has_alpha = count.is_some_and(|n| n < 0) && channels > colours;
+    let has_alpha = layer_count(layers, big).is_some_and(|n| n < 0) && channels > colours;
     // VersionInfo says in its fifth byte whether the flat picture is real.
     let flat = resource(resources, 1057).and_then(|v| v.get(4)) != Some(&0);
     if !flat || c.0.is_empty() {

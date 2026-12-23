@@ -217,7 +217,7 @@ pub(crate) fn gif(frames: usize) -> Vec<u8> {
     let mut out = vec![];
     let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
     for i in 0..frames {
-        let img = RgbaImage::from_pixel(6, 4, Rgba([i as u8 * 90, 40, 40, 255]));
+        let img = RgbaImage::from_pixel(6, 4, Rgba([(i as u8).wrapping_mul(90), 40, 40, 255]));
         enc.encode_frame(image::Frame::new(img)).unwrap();
     }
     drop(enc);
@@ -437,6 +437,50 @@ fn hdr_and_exr_keep_the_exposure() {
 }
 
 #[test]
+fn exr_shows_the_finished_layer_not_the_first() {
+    use ::exr::prelude::*;
+    let named = |names: &[(&str, f32)]| {
+        let channel = |&(n, v): &(&str, f32)| AnyChannel::new(n, FlatSamples::F32(vec![v; 6]));
+        let layer = Layer::new(
+            (3, 2),
+            LayerAttributes::named("render"),
+            Encoding::SMALL_LOSSLESS,
+            AnyChannels::sort(names.iter().map(channel).collect()),
+        );
+        let mut out = Cursor::new(vec![]);
+        let image = Image::from_layer(layer);
+        image.write().to_buffered(&mut out).unwrap();
+        ok(out.into_inner(), "exr")
+    };
+    for last in ["Combined", "beauty", "RGBA"] {
+        let names = ["R", "G", "B", "A"].map(|c| format!("V.{last}.{c}"));
+        let d = named(&[
+            ("V.AO.R", 1.0),
+            ("V.AO.G", 1.0),
+            ("V.AO.B", 1.0),
+            ("V.AO.A", 0.25),
+            (&names[0], 0.214),
+            (&names[1], 0.0),
+            (&names[2], 0.0),
+            (&names[3], 1.0),
+        ]);
+        near(&d, 1, 1, [128, 0, 0], 1);
+        assert!(!d.alpha, "{last}: the alpha is the same layer's");
+    }
+    // No such name: the first whole set, never a mix of two.
+    let d = named(&[("a.R", 1.0), ("b.R", 0.214), ("b.G", 0.214), ("b.B", 0.0)]);
+    near(&d, 1, 1, [128, 128, 0], 1);
+}
+
+#[test]
+fn hdr_with_the_other_signature_opens() {
+    let half = image::Rgb32FImage::from_pixel(4, 4, Rgb([0.214, 0.214, 0.0]));
+    let b = encode(half, ImageFormat::Hdr);
+    let b = [b"#?RGBE", &b[b"#?RADIANCE".len()..]].concat();
+    near(&ok(b, "hdr"), 1, 1, [128, 128, 0], 2);
+}
+
+#[test]
 fn exr_with_one_channel_is_grey() {
     use ::exr::prelude::*;
     let channel = AnyChannel::new("Y", FlatSamples::F32(vec![0.214; 6]));
@@ -596,6 +640,39 @@ fn psd_grey_cmyk_and_transparent() {
 }
 
 #[test]
+fn psd_with_16_bit_layers_keeps_its_transparency() {
+    for (big, key) in [(false, b"Lr16"), (true, b"Lr16")] {
+        let p = Psd {
+            depth: 16,
+            big,
+            alpha: true,
+            ..PSD
+        };
+        let mut b = psd(
+            &p,
+            &[[200; 6], [10; 6], [5; 6], [0, 255, 255, 255, 255, 255]],
+        );
+        // Photoshop leaves the layer info empty at this depth; the layers are in a block of
+        // their own, after the global mask (here with 3 bytes) and any other block.
+        let len = |n: usize| match big {
+            true => (n as u64).to_be_bytes().to_vec(),
+            false => (n as u32).to_be_bytes().to_vec(),
+        };
+        let old = [len(if big { 10 } else { 6 }), len(2), vec![0xff, 0xff]].concat();
+        let at = b.windows(old.len()).position(|w| w == old).unwrap();
+        let mask = [&3u32.to_be_bytes()[..], &[1, 2, 3]].concat();
+        let other = [&b"8BIMPatt"[..], &1u32.to_be_bytes(), &[9, 0, 0, 0]].concat();
+        let layers = [&b"8BIM"[..], key, &len(2), &[0xff, 0xff, 0, 0]].concat();
+        let section = [len(0), mask, other, layers].concat();
+        b.splice(at..at + old.len(), [len(section.len()), section].concat());
+        let d = ok(b, "psd");
+        assert!(d.alpha, "big: {big}");
+        assert_eq!(d.rgba.get_pixel(0, 0).0[3], 0);
+        near(&d, 1, 0, [200, 10, 5], 0);
+    }
+}
+
+#[test]
 fn psd_without_a_flat_picture_says_what_to_do() {
     let Skip::Unsupported(why) = err(psd(&Psd { flat: false, ..PSD }, &[[1; 6]; 3]), "psd") else {
         panic!("not the right reason");
@@ -724,6 +801,34 @@ fn pdf_first_page_on_white() {
     let d = ok(pdf("200 100", "BT /F 60 Tf 10 30 Td (Horus) Tj ET"), "pdf");
     let ink = d.rgba.pixels().filter(|p| p.0[0] < 100).count();
     assert!(ink > 20_000, "only {ink} pixels of text");
+}
+
+#[test]
+fn no_new_drawing_starts_while_two_late_ones_run() {
+    let late: Late = Mutex::new(vec![]);
+    let release = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let picture = || Ok(Decoded::new(RgbaImage::new(1, 1), "svg"));
+    let why = |r: Result<Decoded, Skip>| match r {
+        Err(Skip::Unreadable(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    for _ in 0..2 {
+        let r = release.clone();
+        let slow = move || {
+            r.wait();
+            picture()
+        };
+        let got = draw(&late, Duration::from_millis(20), slow);
+        assert_eq!(why(got), "the drawing takes too long");
+    }
+    let limit = Duration::from_secs(20);
+    assert_eq!(why(draw(&late, limit, picture)), BUSY);
+    release.wait();
+    let until = std::time::Instant::now() + limit;
+    while draw(&late, limit, picture).is_err() {
+        assert!(std::time::Instant::now() < until, "still refused");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

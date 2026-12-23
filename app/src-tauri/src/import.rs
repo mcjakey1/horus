@@ -199,7 +199,7 @@ struct Batch {
 }
 
 /// Lower case, without the dot.
-fn ext_of(path: &Path) -> String {
+pub(crate) fn ext_of(path: &Path) -> String {
     let ext = path.extension().unwrap_or_default();
     ext.to_string_lossy().to_ascii_lowercase()
 }
@@ -345,7 +345,9 @@ fn import_one(
             if let Some(id) = ids.next() {
                 report.similar.push((r.id.clone(), id.clone()));
             }
-            same.push(hash.clone());
+            if !r.animated {
+                same.push(hash.clone());
+            }
             batch.ids.insert(hash, r.id.clone());
             report.added.push(r.id.clone());
             out.sources.insert(r.id.clone(), src.to_path_buf());
@@ -442,9 +444,9 @@ fn store(
     f.seek(SeekFrom::Start(0)).map_err(unreadable)?;
     f.read_to_end(&mut bytes).map_err(unreadable)?;
     let decoded = decode::decode(bytes, &ext_of(src))?;
+    let pixels = previews::pixel_hash(&decoded);
     let warned = decoded.warnings.into_iter();
     warnings.extend(warned.map(|why| (src.to_path_buf(), why)));
-    let pixels = previews::pixel_hash(&decoded.rgba);
     let rgb = on_card(&decoded.rgba);
     drop(decoded.rgba);
 
@@ -466,11 +468,7 @@ fn store(
         folder: from.folder.or_else(|| intake.folder.clone()),
         animated: decoded.animated,
     };
-    let mut thumbs = Thumbs {
-        root,
-        hash,
-        keep: false,
-    };
+    let mut thumbs = Thumbs::new(root, hash);
     let written = write_thumbs(root, hash, &rgb)
         .and_then(|()| tmp.as_file().sync_all())
         .and_then(|()| {
@@ -531,13 +529,9 @@ pub fn decode_srgb(path: &Path) -> Result<Decoded, Skip> {
     decode::decode(fs::read(path).map_err(unreadable)?, &ext_of(path))
 }
 
-/// Writes every `THUMB_SIZES` thumbnail of `rgb`. On failure it removes both (`Thumbs`).
+/// Writes every `THUMB_SIZES` thumbnail of `rgb`. On failure none is new (`Thumbs`).
 pub fn write_thumbs(root: &Path, hash: &str, rgb: &RgbImage) -> io::Result<()> {
-    let mut thumbs = Thumbs {
-        root,
-        hash,
-        keep: false,
-    };
+    let mut thumbs = Thumbs::new(root, hash);
     let (width, height) = rgb.dimensions();
     THUMB_SIZES.iter().try_for_each(|&size| {
         let (tw, th) = fit(width, height, size);
@@ -563,11 +557,25 @@ pub fn write_thumbs(root: &Path, hash: &str, rgb: &RgbImage) -> io::Result<()> {
 }
 
 /// Removes a hash's thumbnails and their `.tmp` files when dropped, unless `keep` is set:
-/// a failed write or a panic never leaves a partial thumbnail set behind.
+/// a failed write or a panic never leaves a partial thumbnail set behind. A size that was there
+/// before stays: old or new, it is a whole picture, and the rebuild comes back to it.
 struct Thumbs<'a> {
     root: &'a Path,
     hash: &'a str,
+    before: [bool; 2],
     keep: bool,
+}
+
+impl<'a> Thumbs<'a> {
+    fn new(root: &'a Path, hash: &'a str) -> Self {
+        let there = |size| thumb_path_in(root, hash, size).is_ok_and(|p| p.is_file());
+        Thumbs {
+            root,
+            hash,
+            before: THUMB_SIZES.map(there),
+            keep: false,
+        }
+    }
 }
 
 impl Drop for Thumbs<'_> {
@@ -575,10 +583,12 @@ impl Drop for Thumbs<'_> {
         if self.keep {
             return;
         }
-        for size in THUMB_SIZES {
+        for (size, before) in THUMB_SIZES.into_iter().zip(self.before) {
             if let Ok(thumb) = thumb_path_in(self.root, self.hash, size) {
                 let _ = fs::remove_file(thumb.with_extension("jpg.tmp"));
-                let _ = fs::remove_file(thumb);
+                if !before {
+                    let _ = fs::remove_file(thumb);
+                }
             }
         }
     }

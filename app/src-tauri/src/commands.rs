@@ -23,7 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -36,6 +36,8 @@ pub mod taxonomy_edit;
 
 /// The open library and everything that lives and dies with it.
 struct Open {
+    /// Which open this is, so a rebuild knows a library that was closed and opened again.
+    number: u64,
     lib: Library,
     tax: Taxonomy,
     index: Index,
@@ -59,6 +61,10 @@ pub struct AppState {
     import_cancel: AtomicBool,
     /// Imports queue here for their whole run: thumbnail temp names are fixed per hash.
     import_gate: Mutex<()>,
+    /// How many wait for the gate: the rebuild lets them go first (a Mutex is not fair).
+    gate_waiting: AtomicUsize,
+    /// How many libraries were opened (`Open.number`).
+    opens: AtomicU64,
     /// Serialises the settings read-merge-write.
     settings: Mutex<()>,
     config_dir: PathBuf,
@@ -94,6 +100,8 @@ impl AppState {
             intake_busy: AtomicBool::new(false),
             import_cancel: AtomicBool::new(false),
             import_gate: Mutex::new(()),
+            gate_waiting: AtomicUsize::new(0),
+            opens: AtomicU64::new(0),
             settings: Mutex::new(()),
             config_dir,
             cache_dir,
@@ -384,7 +392,10 @@ struct Gate<'a, R: Runtime> {
 }
 
 fn hold_gate<R: Runtime>(app: &AppHandle<R>) -> Gate<'_, R> {
-    let guard = Some(lock(&app.state::<AppState>().inner().import_gate));
+    let st = app.state::<AppState>().inner();
+    st.gate_waiting.fetch_add(1, Ordering::SeqCst);
+    let guard = Some(lock(&st.import_gate));
+    st.gate_waiting.fetch_sub(1, Ordering::SeqCst);
     Gate { app, guard }
 }
 
@@ -555,6 +566,7 @@ fn install<R: Runtime>(
     // Again here: an edit can land after the caller's first flush (edits skip the gate).
     flush_for_switch(open)?;
     *open = Some(Open {
+        number: st.opens.fetch_add(1, Ordering::SeqCst),
         index: Index::build(&visible(&lib)),
         lib,
         tax,
@@ -739,10 +751,14 @@ fn scan(lib: &Library) -> IntegrityReport {
     let swept = integrity::sweep_tmp(&lib.root);
     trace_step("check");
     pending::settle(&lib.root, &lib.data);
-    IntegrityReport {
+    let report = IntegrityReport {
         swept_tmp: swept,
         ..integrity::check(lib)
-    }
+    };
+    // What is offered now is found by its date, or because the backup was opened. The next save
+    // ends both, so it goes on the list and stays on offer until it is in the library.
+    pending::offer(&lib.root, &report.orphans);
+    report
 }
 
 /// One picture file for the rebuild: every reference with this hash, the Trash's too, shows it.
@@ -754,16 +770,20 @@ struct Stale {
 /// After an `Ok` switch: makes missing thumbnails again, and all of them in a library whose
 /// thumbnails an older version made (`previews`), on a thread of its own. Per image it takes
 /// the import gate (so a reopen's sweep never meets its `.tmp`, and a close waits one image at
-/// most), checks under the state lock that the library is still open, and decodes under the
-/// gate only. Nothing joins it; a stopped one goes on at the next open.
+/// most) after whoever waits for it, checks under the state lock that the library is still
+/// open, and decodes under the gate only. Nothing joins it; a stopped one goes on at the next
+/// open.
 fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>) {
     let st = app.state::<AppState>();
-    let (root, items) = {
+    let (root, number, items, missing) = {
         let open = lock(&st.open);
         let Some(o) = open.as_ref() else {
             return;
         };
         let root = o.lib.root.clone();
+        // An original that is gone may be found again, so its preview is not given up: the
+        // library stays behind, and only what is not done yet is made at the next open.
+        let mut missing = false;
         let old = !previews::current(&root);
         let done = if old {
             previews::done(&root)
@@ -775,7 +795,13 @@ fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>) {
         let all = o.lib.data.references.iter().chain(trash);
         let items: Vec<Stale> = all
             // A name Horus did not write, or no original: nothing to make it from.
-            .filter(|r| o.lib.image_path(r).is_ok_and(|p| p.is_file()))
+            .filter(|r| {
+                o.lib.image_path(r).is_ok_and(|p| {
+                    let there = p.is_file();
+                    missing |= !there;
+                    there
+                })
+            })
             .filter(|r| (old && !done.contains(&r.hash)) || !integrity::has_thumbs(&root, &r.hash))
             .filter(|r| seen.insert(&r.hash))
             .map(|r| Stale {
@@ -783,24 +809,28 @@ fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>) {
                 file: r.file.clone(),
             })
             .collect();
-        if items.is_empty() && !old {
+        if items.is_empty() && (!old || missing) {
             return;
         }
-        (root, items)
+        (root, o.number, items, missing)
     };
     let app = app.clone();
     trace_step("rebuild");
     let spawned = std::thread::Builder::new()
         .name("horus-thumbs".into())
-        .spawn(move || rebuild(&app, &root, items));
+        .spawn(move || rebuild(&app, &root, number, items, missing));
     if let Err(e) = spawned {
         eprintln!("Couldn't start rebuilding the thumbnails: {e}");
     }
 }
 
-/// How many new thumbnails the window and Find similar hear about at once, and are then noted
-/// as done.
+/// How many new thumbnails the window and Find similar hear about at once.
 const REBUILD_BATCH: usize = 64;
+
+/// Where Find similar has a file, it is written (whole: 3 KB a picture) once in this many
+/// batches, and only then are their pictures noted as done.
+// ponytail: a stop in between makes up to 512 thumbnails again; note less at once if that hurts.
+const NOTE_BATCHES: usize = 8;
 
 /// What the window has wrong about a picture: id, width, height, animated.
 type Size = (String, u32, u32, bool);
@@ -812,14 +842,26 @@ struct Rebuilt {
     sizes: Vec<Size>,
 }
 
-fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
+/// `missing`: some originals were not there to make thumbnails from.
+fn rebuild<R: Runtime>(
+    app: &AppHandle<R>,
+    root: &Path,
+    number: u64,
+    items: Vec<Stale>,
+    missing: bool,
+) {
     let st = app.state::<AppState>();
-    let is_open = || lock(&st.open).as_ref().is_some_and(|o| o.lib.root == root);
+    let is_open = || lock(&st.open).as_ref().is_some_and(|o| o.number == number);
     let all = !previews::current(root);
-    let mut complete = true;
+    let mut complete = !missing;
+    let batches = items.len().div_ceil(REBUILD_BATCH);
+    let (mut unnoted, mut unread) = (vec![], similar::Unread::default()); // since the last note
     for (n, batch) in items.chunks(REBUILD_BATCH).enumerate() {
         let (mut ids, mut sizes, mut hashes, mut made) = (vec![], vec![], vec![], vec![]);
         for item in batch {
+            while st.gate_waiting.load(Ordering::SeqCst) > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             let _gate = hold_gate(app);
             if !is_open() {
                 // Switched meanwhile: that library's open checks its own thumbnails, and these
@@ -833,47 +875,56 @@ fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
             let before = thumb();
             match integrity::rebuild_thumbs(root, &item.hash, &item.file) {
                 Ok(d) => {
-                    ids.extend(correct(&st, root, &item.hash, &d, &mut sizes));
-                    // The first batch may be the one a stop cut short: its files are new
+                    ids.extend(correct(&st, number, &item.hash, &d, &mut sizes));
+                    // The first ones may be those a stop cut short: their files are new
                     // already, but Find similar never heard of them.
-                    if (all && n == 0) || before != thumb() {
+                    if (all && n < NOTE_BATCHES) || before != thumb() {
                         hashes.push(item.hash.clone());
                     }
-                    made.push((&item.hash, previews::pixel_hash(&d.rgba)));
+                    made.push((&item.hash, previews::pixel_hash(&d)));
                 }
                 Err(integrity::RebuildError::Decode(e)) => {
+                    made.push((&item.hash, previews::NO_PIXELS.into()));
                     eprintln!("Couldn't make the thumbnails of {} again: {e}", item.file);
                 }
-                Err(integrity::RebuildError::Write(e)) => {
+                Err(integrity::RebuildError::Io(e)) => {
                     complete = false;
-                    eprintln!("Couldn't write the thumbnails of {}: {e}", item.file);
+                    eprintln!("Couldn't read {} or write its thumbnails: {e}", item.file);
                 }
             }
         }
         // The new sizes are saved before the batch counts as done: a stop in between only
         // means it is made again.
-        let saved = match lock(&st.open).as_mut().filter(|o| o.lib.root == root) {
+        let saved = match lock(&st.open).as_mut().filter(|o| o.number == number) {
             Some(o) => flush_open(o),
             None => return,
         };
-        if !ids.is_empty() {
-            let _ = app.emit("library://thumbs-rebuilt", Rebuilt { ids, sizes });
-        }
-        if !hashes.is_empty() {
-            similar::forget(app, root, &hashes);
-            similar::retry(app, &hashes);
-            similar::start_hook(app);
-        }
         match saved {
-            Ok(()) => made
-                .iter()
-                .for_each(|(hash, pixels)| previews::record(root, hash, pixels)),
+            Ok(()) => unnoted.append(&mut made),
             Err(e) => {
                 complete = false;
                 eprintln!("Couldn't save the new sizes: {e}");
             }
         }
+        if !ids.is_empty() {
+            let _ = app.emit("library://thumbs-rebuilt", Rebuilt { ids, sizes });
+        }
+        let note =
+            n + 1 == batches || (n + 1).is_multiple_of(NOTE_BATCHES) || !similar::has_file(root);
+        unread.hashes.extend_from_slice(&hashes);
+        let mut clean = true;
+        if !hashes.is_empty() || (note && !unread.hashes.is_empty()) {
+            clean = similar::forget(app, root, &mut unread, note);
+            similar::retry(app, &hashes);
+            similar::start_hook(app);
+        }
+        if note && clean {
+            for (hash, pixels) in unnoted.drain(..) {
+                previews::record(root, hash, &pixels);
+            }
+        }
     }
+    complete &= unnoted.is_empty();
     if all
         && complete
         && is_open()
@@ -888,13 +939,13 @@ fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
 /// of its own, and nothing else on them changes. Returns the library's ids.
 fn correct(
     st: &AppState,
-    root: &Path,
+    number: u64,
     hash: &str,
     d: &crate::decode::Decoded,
     sizes: &mut Vec<Size>,
 ) -> Vec<String> {
     let mut open = lock(&st.open);
-    let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
+    let Some(o) = open.as_mut().filter(|o| o.number == number) else {
         return vec![];
     };
     let before = sizes.len();
@@ -1008,11 +1059,19 @@ pub fn recover_orphans<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> 
         eprintln!("The list of unfinished imports: {e}");
         "The names of these pictures can't be read now. Try again in a moment."
     })?;
-    let refs: Vec<Reference> = integrity::check(&snapshot)
-        .orphans
-        .iter()
-        .filter_map(|p| integrity::recovered_reference(&root, p, &names))
-        .collect();
+    let (mut refs, mut never) = (vec![], vec![]);
+    for p in integrity::check(&snapshot).orphans {
+        match integrity::recovered_reference(&root, &p, &names) {
+            Ok(r) => refs.push(r),
+            Err(e) => {
+                eprintln!("Couldn't recover {}: {e:?}", p.display());
+                if matches!(e, integrity::RebuildError::Decode(_)) {
+                    never.push(p);
+                }
+            }
+        }
+    }
+    pending::withdraw(&root, &never);
     let change = {
         let mut open = lock(&st.open);
         let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
@@ -4051,9 +4110,16 @@ mod tests {
         let root = root_of(&e);
         let junk = root.join("images").join(format!("{}.png", "c3".repeat(32)));
         fs::write(junk, b"not an image").unwrap();
+        let offered = || {
+            let view = open_library(e.handle(), e.lib.clone()).unwrap();
+            view.integrity.map_or(0, |i| i.orphans.len())
+        };
+        assert_eq!(offered(), 1);
         let c = recover_orphans(e.handle()).unwrap();
         assert!(c.references.is_empty());
         assert!(!c.can_undo, "no undo step");
+        e.import("small.jpg").unwrap();
+        assert_eq!(offered(), 0, "it was tried: not at every open again");
     }
 
     #[test]

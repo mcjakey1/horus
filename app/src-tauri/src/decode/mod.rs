@@ -23,7 +23,8 @@ use image::{
 };
 pub use meta::Meta;
 use std::io::Cursor;
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// About 16,000 x 16,000 pixels, and what they may take unpacked in the file's own depth.
@@ -123,6 +124,10 @@ pub fn detect(b: &[u8], ext: &str) -> Result<Kind, Skip> {
         }
     }
     let raster = |format, ext| Ok(Kind::Raster(format, ext));
+    // The other first line a Radiance file can have.
+    if starts(b"#?RGBE") {
+        return raster(Hdr, "hdr");
+    }
     match image::guess_format(b) {
         Ok(Png) => return raster(Png, "png"),
         Ok(Gif) => return raster(Gif, "gif"),
@@ -150,27 +155,66 @@ pub fn detect(b: &[u8], ext: &str) -> Result<Kind, Skip> {
     Err(Skip::Unsupported("unrecognised file type".into()))
 }
 
+/// `Skip::Unreadable` of a drawing that was not even tried: it may work later.
+pub const BUSY: &str =
+    "two drawings that take too long are still being worked on; try again in a few minutes";
+
+/// Drawings past the time limit that still run.
+type Late = Mutex<Vec<JoinHandle<()>>>;
+
 /// Decodes a whole file. `ext` is its extension, lower case, without the dot.
 pub fn decode(bytes: Vec<u8>, ext: &str) -> Result<Decoded, Skip> {
+    static LATE: Late = Mutex::new(vec![]);
     let kind = detect(&bytes, ext)?;
-    let failed = || Skip::Unreadable("the image decoder failed on this file".into());
+    let work = move || run(bytes, kind);
+    if matches!(kind, Kind::Svg | Kind::Pdf) {
+        return draw(&LATE, DRAW_LIMIT, work);
+    }
+    let (_, done) = start(work)?;
+    done.recv().unwrap_or_else(|_| Err(failed()))
+}
+
+fn failed() -> Skip {
+    Skip::Unreadable("the image decoder failed on this file".into())
+}
+
+type Done = mpsc::Receiver<Result<Decoded, Skip>>;
+
+fn start(
+    work: impl FnOnce() -> Result<Decoded, Skip> + Send + 'static,
+) -> Result<(JoinHandle<()>, Done), Skip> {
     let (send, done) = mpsc::sync_channel(1);
-    // Nobody listens any more after the time limit, which is no error here.
-    let work = move || send.send(run(bytes, kind)).unwrap_or_default();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("decode".into())
         .stack_size(STACK)
-        .spawn(work)
+        // Nobody listens any more after the time limit, which is no error here.
+        .spawn(move || send.send(work()).unwrap_or_default())
         .map_err(|e| Skip::Unreadable(e.to_string()))?;
-    if !matches!(kind, Kind::Svg | Kind::Pdf) {
-        return done.recv().unwrap_or_else(|_| Err(failed()));
+    Ok((thread, done))
+}
+
+// ponytail: past the limit the thread is left to finish by itself (neither crate can be
+// stopped), two at most; a child process would be needed to end one.
+fn draw(
+    late: &Late,
+    limit: Duration,
+    work: impl FnOnce() -> Result<Decoded, Skip> + Send + 'static,
+) -> Result<Decoded, Skip> {
+    let late = || late.lock().unwrap_or_else(PoisonError::into_inner);
+    let running = {
+        let mut l = late();
+        l.retain(|t| !t.is_finished());
+        l.len()
+    };
+    if running >= 2 {
+        return Err(Skip::Unreadable(BUSY.into()));
     }
-    // ponytail: past the limit the thread is left to finish by itself (neither crate can be
-    // stopped); a child process would be needed to end it.
-    match done.recv_timeout(DRAW_LIMIT) {
+    let (thread, done) = start(work)?;
+    match done.recv_timeout(limit) {
         Ok(got) => got,
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(failed()),
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            late().push(thread);
             Err(Skip::Unreadable("the drawing takes too long".into()))
         }
     }
@@ -306,7 +350,12 @@ impl Default for Found {
 impl Found {
     fn read(&mut self, bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, Skip> {
         let reader = ImageReader::with_format(Cursor::new(bytes), format);
-        let mut d = reader.into_decoder().map_err(decode_skip)?;
+        let mut d: Box<dyn ImageDecoder + '_> = if format == ImageFormat::Hdr {
+            let hdr = image::codecs::hdr::HdrDecoder::new_nonstrict(Cursor::new(bytes));
+            Box::new(hdr.map_err(decode_skip)?)
+        } else {
+            Box::new(reader.into_decoder().map_err(decode_skip)?)
+        };
         let (w, h) = d.dimensions();
         check_size(w.into(), h.into(), d.color_type().bytes_per_pixel().into())?;
         let mut limits = image::Limits::no_limits();

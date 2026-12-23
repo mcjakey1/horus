@@ -4,7 +4,7 @@
 //! current way: its hash and the hash of its pixels. That is where a stopped rebuild goes on,
 //! and how an import knows a picture that is there already in a different file.
 
-use image::RgbaImage;
+use crate::decode::Decoded;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
@@ -33,13 +33,21 @@ pub fn set_current(root: &Path) -> io::Result<()> {
     crate::library::write_atomic(&version_path(root), VERSION.to_string().as_bytes())
 }
 
-pub fn pixel_hash(rgba: &RgbaImage) -> String {
+pub fn pixel_hash(d: &Decoded) -> String {
+    if d.animated {
+        return NO_PIXELS.into(); // only its first frame is decoded
+    }
+    let rgba = &d.rgba;
     let mut h = blake3::Hasher::new();
     h.update(&rgba.width().to_le_bytes());
     h.update(&rgba.height().to_le_bytes());
     h.update(rgba);
     h.finalize().to_hex().to_string()
 }
+
+/// In place of a pixel hash, for a file that does not decode and for an animation: it is done,
+/// and equals nothing.
+pub const NO_PIXELS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// One more line. A failure only means the picture is made again, or not named as a copy.
 pub fn record(root: &Path, hash: &str, pixels: &str) {
@@ -75,6 +83,9 @@ pub fn done(root: &Path) -> HashSet<String> {
 pub fn by_pixels(root: &Path) -> HashMap<String, Vec<String>> {
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
     for (hash, pixels) in lines(root) {
+        if pixels == NO_PIXELS {
+            continue;
+        }
         let files = map.entry(pixels).or_default();
         if !files.contains(&hash) {
             files.push(hash);
