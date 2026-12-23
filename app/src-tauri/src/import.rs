@@ -79,11 +79,11 @@ pub struct Intake {
 }
 
 const THUMB_SIZES: [u32; 2] = [256, 1024];
-/// How many files are made ready together, on how many threads: a decode can take several
-/// hundred MB, so few of them, and a big file waits for its own turn.
-const AHEAD: usize = 16;
+/// How many files are made ready together, on how many threads. Cancel waits for a round, so
+/// it is short. A decode takes 7 bytes a pixel, so a bigger picture waits for its own turn.
+const AHEAD: usize = 8;
 const THREADS: usize = 4;
-const AHEAD_BYTES: u64 = 64 * 1024 * 1024;
+const AHEAD_PIXELS: u64 = 50_000_000;
 
 /// Imports files and folders (recursively) into `root`. Never touches `LibraryData`: the
 /// caller appends `references` under its lock afterwards, so intake never blocks the UI.
@@ -175,6 +175,13 @@ pub fn import_files(
             out.report.cancelled = true;
             return out;
         }
+        if done % AHEAD == 0 && total > 2 {
+            let next = &files[done..total.min(done + AHEAD)];
+            let next: Vec<&PathBuf> = next.iter().filter(|f| !jpegs.contains_key(*f)).collect();
+            let known =
+                |hash: &str| known_hashes.contains_key(hash) || batch.ids.contains_key(hash);
+            ready = make_ready(root, &next, &known);
+        }
         // The JPEG came first; only when it was no use is the RAW worth its place.
         if let Some(jpeg) = jpegs.get(file)
             && !out.report.skipped.iter().any(|(p, _)| p == jpeg)
@@ -183,13 +190,6 @@ pub fn import_files(
             let why = Skip::RawPaired(name.into_owned());
             out.report.skipped.push((file.clone(), why));
             continue;
-        }
-        if done % AHEAD == 0 && total > 2 {
-            let next = &files[done..total.min(done + AHEAD)];
-            let next: Vec<&PathBuf> = next.iter().filter(|f| !jpegs.contains_key(*f)).collect();
-            let known =
-                |hash: &str| known_hashes.contains_key(hash) || batch.ids.contains_key(hash);
-            ready = make_ready(root, &next, &known);
         }
         let folder = folder_of(file, picked);
         guarded_import_one(
@@ -222,8 +222,12 @@ fn make_ready(
     known: &dyn Fn(&str) -> bool,
 ) -> HashMap<PathBuf, Ready> {
     let copies = duplicates::each(files, THREADS, |src| {
-        let len = fs::metadata(src).ok()?.len();
-        if len == 0 || len > AHEAD_BYTES || sniff(src).is_err() {
+        let size = image::ImageReader::open(src).ok()?.with_guessed_format();
+        let (w, h) = size.ok()?.into_dimensions().ok()?;
+        if u64::from(w) * u64::from(h) > AHEAD_PIXELS
+            || fs::metadata(src).ok()?.len() > MAX_BYTES
+            || sniff(src).is_err()
+        {
             return None;
         }
         copy_and_hash(src, &images_dir(root)).ok()

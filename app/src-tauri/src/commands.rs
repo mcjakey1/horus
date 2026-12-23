@@ -492,7 +492,7 @@ fn finish_save(st: &AppState, number: u64, write: saver::Write) -> Result<(), St
     match saved {
         Ok(()) => o.lib.recovered_from_backup = false,
         Err(e) if saver::failed(&mut o.debounce) => return Err(e),
-        Err(_) => {} // a close or an import has saved them, or said why not
+        Err(_) => {} // a close or an import has saved them meanwhile
     }
     Ok(())
 }

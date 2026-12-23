@@ -176,14 +176,15 @@ impl Write {
     }
 }
 
-/// After a failed `Write::run`, under the state lock again. `false` when someone else has dealt
-/// with those edits meanwhile.
+/// After a failed `Write::run`, under the state lock again. `false` when a later flush has saved
+/// those edits. An edit made during the write still saves in its time, and these with it.
 pub fn failed(d: &mut Debounce) -> bool {
-    let ours = d.writing.swap(false, Ordering::SeqCst);
-    if ours {
+    if d.writing.swap(false, Ordering::SeqCst) {
+        let newer = d.deadline().is_some();
         d.restore(true, false);
+        d.failed = !newer;
     }
-    ours
+    d.dirty_library
 }
 
 #[cfg(test)]
@@ -332,9 +333,11 @@ mod tests {
         let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
         assert!(write.run().is_err());
         assert!(d.library_dirty(), "still to be saved");
-        assert!(!failed(&mut d), "and already seen to");
+        assert!(flush(&mut lib, &tax, true, &mut d).is_err());
+        assert!(failed(&mut d), "an import that failed too saved nothing");
         fs::remove_dir(&blocked).unwrap();
         flush(&mut lib, &tax, true, &mut d).unwrap();
+        assert!(!failed(&mut d), "saved meanwhile");
         assert_eq!(note(&lib), 1);
         // Seen to by the saver itself: held until the next edit, not lost.
         fs::create_dir(&blocked).unwrap();
@@ -343,6 +346,13 @@ mod tests {
         assert!(write.run().is_err());
         assert!(failed(&mut d));
         assert_eq!(d.deadline(), None);
+        // An edit during the write that fails is a new edit: it tries again.
+        d.touch(Instant::now(), true, false);
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        d.touch(Instant::now(), true, false);
+        assert!(write.run().is_err());
+        assert!(failed(&mut d));
+        assert!(d.deadline().is_some());
         assert_eq!(d.take(), (true, false));
     }
 
