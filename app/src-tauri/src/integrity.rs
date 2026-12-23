@@ -7,7 +7,7 @@
 
 use crate::decode::{self, Decoded};
 use crate::edit::Field;
-use crate::import::{MAX_BYTES, Skip, capped, decode_srgb, now_iso, on_card, write_thumbs};
+use crate::import::{MAX_BYTES, Skip, capped, now_iso, on_card, write_thumbs};
 use crate::library::{Library, image_path_in, images_dir, thumb_path_in};
 use crate::model::Reference;
 use crate::pending;
@@ -188,31 +188,20 @@ pub enum RebuildError {
 
 /// An orphan as a new Inbox reference: its hash from the file name, its size from a decode,
 /// and its thumbnails written again: a crashed older version may have made the ones there are.
-/// Its name and the rest come from the import
-/// that stored it (`pending`), if it left a list. `None` if it doesn't decode.
+/// Its name and the rest come from the import that stored it (`pending`), if it left a list.
 pub fn recovered_reference(
     root: &Path,
     orphan: &Path,
     pending: &[pending::Entry],
-) -> Option<Reference> {
-    let file = orphan.file_name()?.to_string_lossy().into_owned();
-    image_path_in(root, &file).ok()?;
-    let hash = file.split('.').next()?.to_string();
-    let decoded = match decode_srgb(orphan) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("Couldn't recover {}: {e:?}", orphan.display());
-            return None;
-        }
-    };
-    if let Err(e) = write_thumbs(root, &hash, &on_card(&decoded.rgba)) {
-        eprintln!("Couldn't write the thumbnails of {}: {e}", orphan.display());
-        return None;
-    }
+) -> Result<Reference, RebuildError> {
+    let file = orphan.file_name().unwrap_or_default();
+    let file = file.to_string_lossy().into_owned();
+    let hash = file.split('.').next().unwrap_or_default().to_string();
+    let decoded = rebuild_thumbs(root, &hash, &file)?;
     previews::record(root, &hash, &previews::pixel_hash(&decoded.rgba));
     let from = pending.iter().find(|e| e.hash == hash).cloned();
     let from = from.unwrap_or_else(|| pending::Entry::nameless(&hash));
-    Some(Reference {
+    Ok(Reference {
         id: hash.clone(),
         title: from.title,
         creator: capped(Field::Creator, decoded.meta.creator),
@@ -609,7 +598,7 @@ pub(crate) mod tests {
         assert!(has_thumbs(&lib.root, &hash), "its thumbnails are written");
         let junk = images_dir(&lib.root).join(format!("{}.png", "ef".repeat(32)));
         fs::write(&junk, b"not an image").unwrap();
-        assert!(recovered_reference(&lib.root, &junk, &[]).is_none());
+        assert!(recovered_reference(&lib.root, &junk, &[]).is_err());
     }
 
     #[test]

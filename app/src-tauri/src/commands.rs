@@ -854,8 +854,7 @@ fn rebuild<R: Runtime>(
     let all = !previews::current(root);
     let mut complete = !missing;
     let batches = items.len().div_ceil(REBUILD_BATCH);
-    // Not noted as done yet; old readings still in Find similar's memory; and in its file.
-    let (mut unnoted, mut unread, mut old_file) = (vec![], vec![], false);
+    let (mut unnoted, mut unread) = (vec![], similar::Unread::default()); // since the last note
     for (n, batch) in items.chunks(REBUILD_BATCH).enumerate() {
         let (mut ids, mut sizes, mut hashes, mut made) = (vec![], vec![], vec![], vec![]);
         for item in batch {
@@ -911,16 +910,14 @@ fn rebuild<R: Runtime>(
         }
         let note =
             n + 1 == batches || (n + 1).is_multiple_of(NOTE_BATCHES) || !similar::has_file(root);
-        old_file |= !hashes.is_empty();
-        unread.extend_from_slice(&hashes);
+        unread.hashes.extend_from_slice(&hashes);
         let mut clean = true;
-        if !hashes.is_empty() || (note && old_file) {
+        if !hashes.is_empty() || (note && !unread.hashes.is_empty()) {
             clean = similar::forget(app, root, &mut unread, note);
             similar::retry(app, &hashes);
             similar::start_hook(app);
         }
         if note && clean {
-            old_file = false;
             for (hash, pixels) in unnoted.drain(..) {
                 previews::record(root, hash, &pixels);
             }
@@ -1061,11 +1058,19 @@ pub fn recover_orphans<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> 
         eprintln!("The list of unfinished imports: {e}");
         "The names of these pictures can't be read now. Try again in a moment."
     })?;
-    let refs: Vec<Reference> = integrity::check(&snapshot)
-        .orphans
-        .iter()
-        .filter_map(|p| integrity::recovered_reference(&root, p, &names))
-        .collect();
+    let (mut refs, mut never) = (vec![], vec![]);
+    for p in integrity::check(&snapshot).orphans {
+        match integrity::recovered_reference(&root, &p, &names) {
+            Ok(r) => refs.push(r),
+            Err(e) => {
+                eprintln!("Couldn't recover {}: {e:?}", p.display());
+                if matches!(e, integrity::RebuildError::Decode(_)) {
+                    never.push(p);
+                }
+            }
+        }
+    }
+    pending::withdraw(&root, &never);
     let change = {
         let mut open = lock(&st.open);
         let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
@@ -4104,9 +4109,16 @@ mod tests {
         let root = root_of(&e);
         let junk = root.join("images").join(format!("{}.png", "c3".repeat(32)));
         fs::write(junk, b"not an image").unwrap();
+        let offered = || {
+            let view = open_library(e.handle(), e.lib.clone()).unwrap();
+            view.integrity.map_or(0, |i| i.orphans.len())
+        };
+        assert_eq!(offered(), 1);
         let c = recover_orphans(e.handle()).unwrap();
         assert!(c.references.is_empty());
         assert!(!c.can_undo, "no undo step");
+        e.import("small.jpg").unwrap();
+        assert_eq!(offered(), 0, "it was tried: not at every open again");
     }
 
     #[test]

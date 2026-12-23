@@ -201,6 +201,22 @@ pub fn settle(root: &Path, data: &LibraryData) {
     }
 }
 
+/// Takes files that will never open off the list, or every open would offer them again.
+pub fn withdraw(root: &Path, files: &[PathBuf]) {
+    if files.is_empty() {
+        return;
+    }
+    let off = unfinished(root).and_then(|mut left| {
+        let never = files.iter().filter_map(|p| p.file_stem()?.to_str());
+        let never: HashSet<&str> = never.collect();
+        left.retain(|e| !never.contains(e.hash.as_str()));
+        write(root, &left)
+    });
+    if let Err(e) = off {
+        eprintln!("Couldn't update {FILE}: {e}");
+    }
+}
+
 /// Of every reference, the Trash included.
 fn hashes(data: &LibraryData) -> HashSet<&str> {
     let trashed = data.trash.iter().map(|t| &t.reference);
