@@ -106,11 +106,16 @@ export async function createScene(host: HTMLElement, api: Pick<Api, "assetUrl">)
   const PIXI: Pixi = await import("pixi.js");
   await import("pixi.js/unsafe-eval"); // B4: the CSP has no unsafe-eval, so Pixi needs its own shader sync
   if (!PIXI.isWebGLSupported()) throw new WebGLUnavailable();
+  // Nothing runs while nothing changes: Pixi's own two loops drew every frame of every open view,
+  // seen or not (60% of a core). `redraw` in buildScene asks for the frames instead.
+  PIXI.Ticker.system.autoStart = false;
+  PIXI.Ticker.system.stop();
   const app = new PIXI.Application();
   try {
     // An array preference tries only WebGL: never a WebGPU or canvas fallback (C14).
     await app.init({
       preference: ["webgl"],
+      autoStart: false,
       resizeTo: host,
       antialias: true,
       backgroundAlpha: 0,
@@ -153,7 +158,17 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
   let hovered: string | null = null;
   let ghost: { id: string; x: number; y: number } | null = null;
   let draggable: (id: string) => boolean = () => false;
-  let dirty = true;
+  let dirty = false;
+  let frame = 0; // the animation frame asked for, 0 for none
+  let lost = false; // the WebGL context is gone: no frames until it is back
+  const ask = () => {
+    if (!frame && !lost) frame = requestAnimationFrame(onFrame);
+  };
+  /** Something changed: draw it on the next frame. */
+  const redraw = () => {
+    dirty = true;
+    ask();
+  };
   let nodesVersion = 0; // bumped by setNodes: edge endpoints may have moved
   let themeVersion = 0; // bumped on a theme change or a restored context
   const edgeGate = new EdgeGate();
@@ -167,7 +182,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
   const setHint = (h: typeof hint) => {
     hint = h;
     canvas.style.cursor = h === "blocked" ? "not-allowed" : "";
-    dirty = true;
+    redraw();
   };
   const dragOver = (dragged: string, target: string | null) => {
     if (target === over) return;
@@ -213,10 +228,16 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       o.root.destroy({ children: true });
     }
     objs.clear();
+    dotShape?.destroy();
+    dotShape = null;
     shown = new Set();
   }
 
-  /** Builds a node's display objects once; colours are read from the current theme. */
+  let dotShape: PixiNS.GraphicsContext | null = null; // one for every dot, in the theme's ink
+  const dotContext = () => (dotShape ??= new PIXI.GraphicsContext().circle(0, 0, 1.5).fill(resolveColor("var(--ink-2)"))); // C3: neutral dots
+
+  /** Builds a node's display objects once; colours are read from the current theme. A reference
+   * gets its tile only when it is first drawn as one: most of a big library stays dots. */
   function make(n: SceneNode): Obj {
     const root = new PIXI.Container();
     root.position.set(n.x, n.y);
@@ -229,46 +250,51 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       o.label.anchor.set(0.5, 0);
       root.addChild(o.label);
     } else {
-      const dot = new PIXI.Graphics().circle(0, 0, 1.5).fill(resolveColor("var(--ink-2)")); // C3: neutral dots
-      o.dot = dot;
-      const body = new PIXI.Container();
-      const half = n.size / 2;
+      o.dot = new PIXI.Graphics(dotContext());
+      root.addChild(o.dot);
       if (n.kind === "ref") {
         if (n.faint) root.alpha = 0.5;
-        body.addChild(new PIXI.Graphics().rect(-half, -half, n.size, n.size).fill(resolveColor("var(--card)")));
-        const { plate, outline } = tileBox(n.aspect || 3 / 4, n.size, n.outline?.region);
-        const sprite = new PIXI.Sprite(PIXI.Texture.EMPTY);
-        sprite.position.set(plate.left - half, plate.top - half);
-        sprite.width = plate.width;
-        sprite.height = plate.height;
-        o.sprite = sprite;
-        body.addChild(sprite);
-        if (n.outline) {
-          const box = outline ?? plate;
-          o.outline = new PIXI.Graphics();
-          strokeRect(o.outline, { left: box.left - half, top: box.top - half, width: box.width, height: box.height },
-            n.outline.state, Math.max(1, n.size / 32), resolveColor(n.outline.color));
-          body.addChild(o.outline);
-        }
-      } else {
-        const ink = resolveColor(n.color);
-        // Taxonomy nodes are markers, so circles; squares stay for data, the references (DESIGN.md Shapes; design judgement #13).
-        const g = new PIXI.Graphics().circle(0, 0, half);
-        if (n.kind === "op") g.fill(ink);
-        else g.fill(resolveColor("var(--panel)")).stroke({ width: 1, color: ink });
-        body.addChild(g);
-        const t = new PIXI.Text({ text: n.label, style: { fontFamily: "Source Serif 4, Georgia, serif", fontSize: LABEL_FONT, fill: resolveColor("var(--ink)"),
-          // A shell-coloured halo: hierarchy lines pass behind a name, never through it (F3).
-          stroke: { color: resolveColor("var(--shell)"), width: 4, join: "round" }, padding: 4 } }); // padding: the halo never crops a last glyph
-        t.anchor.set(0.5, 0);
-        // Placed per frame in update(): the offset is screen px (design review F5).
-        body.addChild(t);
-        o.label = t;
-      }
-      o.body = body;
-      root.addChild(dot, body);
+      } else makeBody(o, n);
     }
     return o;
+  }
+
+  function makeBody(o: Obj, n: Exclude<SceneNode, { kind: "label" }>) {
+    const body = new PIXI.Container();
+    const half = n.size / 2;
+    if (n.kind === "ref") {
+      body.addChild(new PIXI.Graphics().rect(-half, -half, n.size, n.size).fill(resolveColor("var(--card)")));
+      const { plate, outline } = tileBox(n.aspect || 3 / 4, n.size, n.outline?.region);
+      const sprite = new PIXI.Sprite(PIXI.Texture.EMPTY);
+      sprite.position.set(plate.left - half, plate.top - half);
+      sprite.width = plate.width;
+      sprite.height = plate.height;
+      o.sprite = sprite;
+      body.addChild(sprite);
+      if (n.outline) {
+        const box = outline ?? plate;
+        o.outline = new PIXI.Graphics();
+        strokeRect(o.outline, { left: box.left - half, top: box.top - half, width: box.width, height: box.height },
+          n.outline.state, Math.max(1, n.size / 32), resolveColor(n.outline.color));
+        body.addChild(o.outline);
+      }
+    } else {
+      const ink = resolveColor(n.color);
+      // Taxonomy nodes are markers, so circles; squares stay for data, the references (DESIGN.md Shapes; design judgement #13).
+      const g = new PIXI.Graphics().circle(0, 0, half);
+      if (n.kind === "op") g.fill(ink);
+      else g.fill(resolveColor("var(--panel)")).stroke({ width: 1, color: ink });
+      body.addChild(g);
+      const t = new PIXI.Text({ text: n.label, style: { fontFamily: "Source Serif 4, Georgia, serif", fontSize: LABEL_FONT, fill: resolveColor("var(--ink)"),
+        // A shell-coloured halo: hierarchy lines pass behind a name, never through it (F3).
+        stroke: { color: resolveColor("var(--shell)"), width: 4, join: "round" }, padding: 4 } }); // padding: the halo never crops a last glyph
+      t.anchor.set(0.5, 0);
+      // Placed per frame in update(): the offset is screen px (design review F5).
+      body.addChild(t);
+      o.label = t;
+    }
+    o.body = body;
+    o.root.addChild(body);
   }
 
   function drawEdges() {
@@ -337,12 +363,13 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
         nodeLayer.addChild(o.root);
       }
       o.root.visible = true;
-      if (!o.body || !o.dot) continue; // a label
+      if (!o.dot || n.kind === "label") continue;
       const thumb = plan.lod.get(id) === "thumb";
+      if (thumb && !o.body) makeBody(o, n);
       o.dot.visible = !thumb;
       o.dot.scale.set(1 / cam.scale); // a 3 px dot at every zoom
-      o.body.visible = thumb;
-      if (o.label && thumb && n.kind !== "ref" && n.kind !== "label") {
+      if (o.body) o.body.visible = thumb;
+      if (o.label && thumb && n.kind !== "ref") {
         // A taxonomy name, LABEL_PX tall on screen at every zoom; which ones show is decided by
         // overlap once every name on screen is known (design review F5).
         // The gap and the Tree's row stagger are screen px too, so rows never collapse at fit.
@@ -364,7 +391,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
         if (t === "loading") loading = true;
         else if (t !== "failed" && o.sprite.texture !== t) o.sprite.texture = t;
         else if (t === "failed") {
-          o.body.visible = false; // Review Focus 5: a missing thumbnail falls back to a dot
+          o.body!.visible = false; // Review Focus 5: a missing thumbnail falls back to a dot
           o.dot.visible = true;
         }
       }
@@ -395,7 +422,14 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     }
     if (dirty) dirty = update();
   };
-  app.ticker.add(tick);
+  app.ticker.add(tick); // before Pixi's own render, which is added with a low priority
+  function onFrame() {
+    frame = 0;
+    app.ticker.update();
+    PIXI.Ticker.system.update(); // Pixi's clean-up of what it no longer draws
+    if (dirty || tween) ask(); // thumbnails still loading, or the camera on its way
+  }
+  redraw();
   const perf = import.meta.env.DEV || import.meta.env.VITE_PERF ? perfOverlay(app, host, () => tex.size()) : null;
 
   // The pad of the last fitAll while the camera still sits at it; any other move clears it. A resize
@@ -409,7 +443,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       tween = null;
       cam = c;
     }
-    dirty = true;
+    redraw();
   }
 
   function fitAll(padPx = 0, animate = true) {
@@ -464,7 +498,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       if (press.mode === "pan") setCamera(pan(press.cam, sx - press.sx, sy - press.sy));
       else {
         ghost = { id: press.hit!, ...toWorld(sx, sy) };
-        dirty = true;
+        redraw();
         dragOver(press.hit!, pickAt(ghost.x, ghost.y, press.hit!));
       }
       return;
@@ -473,7 +507,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     const h = pickAt(w.x, w.y);
     if (h !== hovered) {
       hovered = h;
-      dirty = true;
+      redraw();
       emit("hover", h, { shift: e.shiftKey });
     }
   };
@@ -483,13 +517,13 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     if (!p) return;
     if (!p.moved) {
       selected = p.hit;
-      dirty = true;
+      redraw();
       emit("select", p.hit, { shift: e.shiftKey });
     } else if (p.mode === "drag" && p.hit) {
       const { sx, sy } = local(e);
       const w = toWorld(sx, sy);
       ghost = null;
-      dirty = true;
+      redraw();
       const target = pickAt(w.x, w.y, p.hit);
       endDrag(p.hit);
       drops.forEach((f) => f(p.hit!, target));
@@ -498,7 +532,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
   const onLeave = () => {
     if (hovered !== null && !press) {
       hovered = null;
-      dirty = true;
+      redraw();
       emit("hover", null, { shift: false });
     }
   };
@@ -536,7 +570,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
   canvas.addEventListener("pointerup", onUp, { signal });
   canvas.addEventListener("pointercancel", () => {
     if (press?.mode === "drag" && press.hit) endDrag(press.hit);
-    press = null; ghost = null; dirty = true;
+    press = null; ghost = null; redraw();
   }, { signal });
   canvas.addEventListener("pointerleave", onLeave, { signal });
   canvas.addEventListener("dblclick", onDbl, { signal });
@@ -549,7 +583,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     clearColorCache();
     clearObjs(); // rebuilt with the new theme's colours on the next frame
     themeVersion++;
-    dirty = true;
+    redraw();
   });
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   // Value view: only the pictures change, so they load again in values; inks and names stay.
@@ -559,7 +593,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     inValue = !inValue;
     clearObjs();
     tex.clear();
-    dirty = true;
+    redraw();
   });
   valueObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
   // Names built before the serif web font loads keep the fallback's measure and face (a cut last
@@ -569,7 +603,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     .then(() => {
       if (life.signal.aborted) return;
       clearObjs();
-      dirty = true;
+      redraw();
     })
     .catch(() => {}); // no such font (a test, a stripped build): the fallback stays, as before
   // A host shown or resized by CSS (no window resize): resizeTo alone would miss it.
@@ -577,20 +611,24 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     ? new ResizeObserver(() => {
       app.resize();
       if (fitPad !== null && host.clientWidth && host.clientHeight) fitAll(fitPad, false); // hidden (0 × 0) keeps the pad for its show
-      dirty = true;
+      redraw();
     })
     : null;
   resize?.observe(host);
   // I1: a lost context shows the fallback sentence over this view only; a restore rebuilds.
   const unwireContext = wireContextLoss(canvas, host, {
-    lost: () => app.ticker.stop(),
+    lost: () => {
+      lost = true;
+      cancelAnimationFrame(frame);
+      frame = 0;
+    },
     restored: () => {
       // The GPU lost every texture: drop them and the sprites holding them; visible ones reload.
       clearObjs();
       tex.clear();
       themeVersion++; // the edge layer is GPU state too: redraw it
-      dirty = true;
-      app.ticker.start();
+      lost = false;
+      redraw();
     },
   });
 
@@ -612,12 +650,12 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       nodesVersion++;
       if (selected && !ids.has(selected)) selected = null;
       if (hovered && !ids.has(hovered)) hovered = null;
-      dirty = true;
+      redraw();
     },
     setEdges(list) {
       edges = list;
       bars = barsOf(edges, nodes);
-      dirty = true;
+      redraw();
     },
     camera: () => cam,
     setCamera,
@@ -645,10 +683,12 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
         if (c !== base) setCamera(c, true);
       }
       selected = next;
-      dirty = true;
+      redraw();
     },
     destroy() {
       life.abort();
+      lost = true; // no more frames
+      cancelAnimationFrame(frame);
       unwireContext();
       themeObserver.disconnect();
       valueObserver.disconnect();

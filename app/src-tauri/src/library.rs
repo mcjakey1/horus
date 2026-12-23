@@ -2,6 +2,7 @@ use crate::model::{LibraryData, Reference};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const DATA: &str = "library.json";
 const BACKUP: &str = "library.bak.json";
@@ -113,35 +114,14 @@ impl Library {
         })
     }
 
-    /// Write library.json.tmp, roll the current library.json into library.bak.json (through
-    /// library.bak.json.tmp), then atomically rename the tmp over library.json.
+    /// What `save` writes.
+    pub fn json(&self) -> Result<Vec<u8>, LibraryError> {
+        Ok(serde_json::to_vec_pretty(&self.data).map_err(std::io::Error::other)?)
+    }
+
     pub fn save(&self) -> Result<(), LibraryError> {
-        let json = serde_json::to_vec_pretty(&self.data).map_err(std::io::Error::other)?;
-        let tmp_path = self.root.join(TMP);
-        // A crash mid-save can leave a stale tmp file; clear it so the fixed name is free.
-        let _ = fs::remove_file(&tmp_path);
-        // Fixed name (no random suffix) so a leftover or blocked tmp is visible and testable.
-        let mut tmp = tempfile::Builder::new()
-            .prefix(TMP)
-            .rand_bytes(0)
-            .tempfile_in(&self.root)?;
-        tmp.write_all(&json)?;
-        tmp.as_file().sync_all()?;
-        let data = self.root.join(DATA);
-        // Rotate only a library.json that parses, so a corrupt file never replaces a good backup.
-        match fs::read(&data) {
-            Ok(current) if serde_json::from_slice::<LibraryData>(&current).is_ok() => {
-                write_atomic(&self.root.join(BACKUP), &current)?;
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            // Locked (a sync client) rather than damaged: keep the old backup, still save.
-            Err(e) => eprintln!(
-                "Horus: library.json could not be read, so library.bak.json was not updated: {e}"
-            ),
-        }
-        tmp.persist(&data).map_err(|e| e.error)?;
-        Ok(())
+        let writer = writer();
+        write(&writer, &self.root, &self.json()?)
     }
 
     pub fn image_path(&self, r: &Reference) -> Result<PathBuf, LibraryError> {
@@ -152,6 +132,46 @@ impl Library {
     pub fn thumb_path(&self, hash: &str, size: u32) -> Result<PathBuf, LibraryError> {
         thumb_path_in(&self.root, hash, size)
     }
+}
+
+pub type Writer = MutexGuard<'static, ()>;
+
+/// One writer of library.json at a time: its tmp names are fixed. Taken under the state lock,
+/// before the JSON is made, so an older one never lands on a newer one. Whoever holds it must
+/// not wait for the state lock.
+pub fn writer() -> Writer {
+    static WRITER: Mutex<()> = Mutex::new(());
+    WRITER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Write library.json.tmp, roll the current library.json into library.bak.json (through
+/// library.bak.json.tmp), then atomically rename the tmp over library.json.
+pub fn write(_: &Writer, root: &Path, json: &[u8]) -> Result<(), LibraryError> {
+    let tmp_path = root.join(TMP);
+    // A crash mid-save can leave a stale tmp file; clear it so the fixed name is free.
+    let _ = fs::remove_file(&tmp_path);
+    // Fixed name (no random suffix) so a leftover or blocked tmp is visible and testable.
+    let mut tmp = tempfile::Builder::new()
+        .prefix(TMP)
+        .rand_bytes(0)
+        .tempfile_in(root)?;
+    tmp.write_all(json)?;
+    tmp.as_file().sync_all()?;
+    let data = root.join(DATA);
+    // Rotate only a library.json that parses, so a corrupt file never replaces a good backup.
+    match fs::read(&data) {
+        Ok(current) if serde_json::from_slice::<LibraryData>(&current).is_ok() => {
+            write_atomic(&root.join(BACKUP), &current)?;
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        // Locked (a sync client) rather than damaged: keep the old backup, still save.
+        Err(e) => eprintln!(
+            "Horus: library.json could not be read, so library.bak.json was not updated: {e}"
+        ),
+    }
+    tmp.persist(&data).map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// Writes `<path>.tmp`, syncs it, then renames it over `path`. The tmp name is fixed, so a

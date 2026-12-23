@@ -4,8 +4,11 @@
 //! Imports save at once and call `clear_library`.
 
 use crate::commands::library_error;
-use crate::library::{Library, LibraryError};
+use crate::library::{self, Library, LibraryError, Writer};
 use crate::taxonomy::Taxonomy;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const SAVE_DEBOUNCE_MS: u64 = 500;
@@ -18,6 +21,8 @@ pub struct Debounce {
     dirty_taxonomy: bool,
     /// The last flush failed: wait for the next edit instead of retrying in a loop.
     failed: bool,
+    /// A background save took the library's edits and has not got them on disk (yet).
+    writing: Arc<AtomicBool>,
 }
 
 impl Debounce {
@@ -28,6 +33,7 @@ impl Debounce {
             dirty_library: false,
             dirty_taxonomy: false,
             failed: false,
+            writing: Arc::default(),
         }
     }
 
@@ -64,8 +70,15 @@ impl Debounce {
         self.failed = true;
     }
 
+    /// Waits for a background save that is under way, and takes back what it could not save.
+    fn settle(&mut self) {
+        drop(library::writer());
+        self.dirty_library |= self.writing.swap(false, Ordering::SeqCst);
+    }
+
     /// Whether a library edit is waiting, so an import can put the flag back after a rollback.
-    pub fn library_dirty(&self) -> bool {
+    pub fn library_dirty(&mut self) -> bool {
+        self.settle();
         self.dirty_library
     }
 
@@ -89,15 +102,8 @@ pub fn flush(
     tax_writable: bool,
     d: &mut Debounce,
 ) -> Result<(), String> {
-    let (library, taxonomy) = d.take();
-    if taxonomy
-        && tax_writable
-        && let Err(e) = tax.save(&lib.root.join("taxonomy.json"))
-    {
-        d.restore(library, true);
-        return Err(library_error(LibraryError::Io(e)));
-    }
-    if library {
+    d.settle();
+    if flush_taxonomy(lib, tax, tax_writable, d)? {
         if let Err(e) = lib.save() {
             d.restore(true, false);
             return Err(library_error(e));
@@ -106,6 +112,78 @@ pub fn flush(
         lib.recovered_from_backup = false;
     }
     Ok(())
+}
+
+/// The first half of a save; `true` when library.json is to be written next.
+fn flush_taxonomy(
+    lib: &Library,
+    tax: &Taxonomy,
+    tax_writable: bool,
+    d: &mut Debounce,
+) -> Result<bool, String> {
+    let (library, taxonomy) = d.take();
+    if taxonomy
+        && tax_writable
+        && let Err(e) = tax.save(&lib.root.join("taxonomy.json"))
+    {
+        d.restore(library, true);
+        return Err(library_error(LibraryError::Io(e)));
+    }
+    Ok(library)
+}
+
+/// library.json as it was when the save began, to be written with the state lock free: at
+/// 10,000 pictures that takes half a second, and every click would wait for it.
+pub struct Write {
+    writer: Writer,
+    root: PathBuf,
+    json: Vec<u8>,
+    writing: Arc<AtomicBool>,
+}
+
+/// `flush`, up to the writing of library.json. Until `Write::run` has succeeded, `flush` and
+/// `library_dirty` wait for it and count the edits as unsaved, so a close, an import or another
+/// library never misses them.
+pub fn begin(
+    lib: &Library,
+    tax: &Taxonomy,
+    tax_writable: bool,
+    d: &mut Debounce,
+) -> Result<Option<Write>, String> {
+    d.settle();
+    if !flush_taxonomy(lib, tax, tax_writable, d)? {
+        return Ok(None);
+    }
+    let writer = library::writer();
+    let json = lib.json().map_err(|e| {
+        d.restore(true, false);
+        library_error(e)
+    })?;
+    d.writing.store(true, Ordering::SeqCst);
+    Ok(Some(Write {
+        writer,
+        root: lib.root.clone(),
+        json,
+        writing: d.writing.clone(),
+    }))
+}
+
+impl Write {
+    pub fn run(self) -> Result<(), String> {
+        library::write(&self.writer, &self.root, &self.json).map_err(library_error)?;
+        self.writing.store(false, Ordering::SeqCst); // before the writer is let go
+        Ok(())
+    }
+}
+
+/// After a failed `Write::run`, under the state lock again. `false` when someone else has dealt
+/// with those edits meanwhile.
+pub fn failed(d: &mut Debounce) -> bool {
+    let ours = d.writing.swap(false, Ordering::SeqCst);
+    if ours {
+        d.restore(true, false);
+    }
+    ours
 }
 
 #[cfg(test)]
@@ -210,6 +288,62 @@ mod tests {
         flush(&mut lib, &changed(&tax), false, &mut d).unwrap();
         assert_eq!(fs::read(&tax_path).unwrap(), before);
         assert!(!dir.path().join("taxonomy.bak.json").exists());
+    }
+
+    fn note(lib: &Library) -> usize {
+        Library::open(&lib.root).unwrap().data.boards.len()
+    }
+
+    fn board(lib: &mut Library, name: &str) {
+        lib.data.boards.push(crate::model::Board {
+            id: name.into(),
+            name: name.into(),
+            reference_ids: vec![],
+        });
+    }
+
+    #[test]
+    fn a_close_waits_for_the_background_write_and_a_newer_save_wins() {
+        let (_dir, mut lib, tax) = open();
+        let mut d = Debounce::new(500 * MS);
+        board(&mut lib, "a");
+        d.touch(Instant::now(), true, false);
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        assert_eq!(d.deadline(), None);
+        board(&mut lib, "b"); // an edit while the first is being written
+        d.touch(Instant::now(), true, false);
+        std::thread::scope(|s| {
+            let close = s.spawn(|| flush(&mut lib, &tax, true, &mut d).map(|()| note(&lib)));
+            std::thread::sleep(50 * MS);
+            assert!(!close.is_finished(), "it must wait for the write");
+            write.run().unwrap();
+            assert_eq!(close.join().unwrap(), Ok(2));
+        });
+    }
+
+    #[test]
+    fn what_a_background_write_could_not_save_is_saved_by_the_next_flush() {
+        let (dir, mut lib, tax) = open();
+        let blocked = dir.path().join("library.json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        let mut d = Debounce::new(500 * MS);
+        board(&mut lib, "a");
+        d.touch(Instant::now(), true, false);
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        assert!(write.run().is_err());
+        assert!(d.library_dirty(), "still to be saved");
+        assert!(!failed(&mut d), "and already seen to");
+        fs::remove_dir(&blocked).unwrap();
+        flush(&mut lib, &tax, true, &mut d).unwrap();
+        assert_eq!(note(&lib), 1);
+        // Seen to by the saver itself: held until the next edit, not lost.
+        fs::create_dir(&blocked).unwrap();
+        d.touch(Instant::now(), true, false);
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        assert!(write.run().is_err());
+        assert!(failed(&mut d));
+        assert_eq!(d.deadline(), None);
+        assert_eq!(d.take(), (true, false));
     }
 
     #[test]

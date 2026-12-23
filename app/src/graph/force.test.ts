@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Edge } from "../api";
 import { COLLIDE_R, NODE } from "./constants";
-import { createForce, initialPosition, runForce, type XY } from "./force";
+import { createForce, initialPosition, runForce, type XY, gridCollide, lcg } from "./force";
 
 const dist = (a: XY, b: XY) => Math.hypot(a.x - b.x, a.y - b.y);
 const mean = (xs: number[]) => xs.reduce((s, v) => s + v, 0) / xs.length;
@@ -111,5 +111,25 @@ describe("force layout", () => {
     expect(f.ticks()).toBeLessThanOrEqual(600);
     expect(f.ticks() >= 600 || f.alpha() < 0.01).toBe(true);
     expect(steps).toBeGreaterThan(0);
+  });
+});
+
+describe("gridCollide", () => {
+  it("takes a pile apart until no two are closer than a diameter, the same way each time", () => {
+    const settle = () => {
+      const nodes = Array.from({ length: 200 }, (_, i) => ({ x: i % 5, y: i % 7, vx: 0, vy: 0 }));
+      const f = gridCollide<(typeof nodes)[number]>(10, 2);
+      f.initialize!(nodes, lcg(3));
+      for (let t = 0; t < 400; t++) {
+        f(1);
+        for (const n of nodes) (n.x += n.vx), (n.y += n.vy), (n.vx = 0), (n.vy = 0);
+      }
+      return nodes;
+    };
+    const nodes = settle();
+    let least = Infinity;
+    nodes.forEach((a, i) => nodes.slice(0, i).forEach((b) => (least = Math.min(least, Math.hypot(a.x - b.x, a.y - b.y)))));
+    expect(least).toBeGreaterThan(19);
+    expect(settle()).toEqual(nodes);
   });
 });

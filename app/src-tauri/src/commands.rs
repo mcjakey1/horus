@@ -476,6 +476,27 @@ fn flush_open(o: &mut Open) -> Result<(), String> {
     saver::flush(&mut o.lib, &o.tax, writable, &mut o.debounce)
 }
 
+/// The saver thread's `flush_open`: the write itself runs with the state lock free.
+fn begin_save(o: &mut Open) -> Result<Option<saver::Write>, String> {
+    let writable = o.tax_source != TaxSource::SeedReadOnly;
+    saver::begin(&o.lib, &o.tax, writable, &mut o.debounce)
+}
+
+/// `number`: the open the write belongs to.
+fn finish_save(st: &AppState, number: u64, write: saver::Write) -> Result<(), String> {
+    let saved = write.run();
+    let mut open = lock(&st.open);
+    let Some(o) = open.as_mut().filter(|o| o.number == number) else {
+        return Ok(()); // the switch waited for the write, and saved what it could not
+    };
+    match saved {
+        Ok(()) => o.lib.recovered_from_backup = false,
+        Err(e) if saver::failed(&mut o.debounce) => return Err(e),
+        Err(_) => {} // a close or an import has saved them, or said why not
+    }
+    Ok(())
+}
+
 /// Before another library replaces the open one. On `Err` the open one stays.
 fn flush_for_switch(open: &mut Option<Open>) -> Result<(), String> {
     match open.as_mut() {
@@ -1130,7 +1151,8 @@ pub fn get_taxonomy<R: Runtime>(app: AppHandle<R>) -> Result<Taxonomy, String> {
     Ok(open.as_ref().ok_or(NO_LIBRARY)?.tax.clone())
 }
 
-#[tauri::command]
+/// `async`: off the main thread, which draws the window.
+#[tauri::command(async)]
 pub fn related<R: Runtime>(app: AppHandle<R>, id: String) -> Result<Vec<Scored>, String> {
     let st = app.state::<AppState>();
     let open = lock(&st.open);
@@ -2105,8 +2127,8 @@ fn percent_decode(s: &str) -> Result<String, String> {
 }
 
 /// With `board_id`, only that board's pictures are searched and counted. IPC args:
-/// `{ q, boardId }`.
-#[tauri::command]
+/// `{ q, boardId }`. `async`: off the main thread, which draws the window.
+#[tauri::command(async)]
 pub fn search<R: Runtime>(
     app: AppHandle<R>,
     q: String,
@@ -2160,8 +2182,13 @@ pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
                     woke.unwrap_or_else(PoisonError::into_inner).0
                 }
                 Some(_) => {
-                    let saved = open.as_mut().map_or(Ok(()), flush_open);
-                    drop(open); // never emit under the state lock
+                    let begun = open.as_mut().map(|o| (o.number, begin_save(o)));
+                    drop(open); // never write library.json or emit under the state lock
+                    let saved = match begun {
+                        Some((number, Ok(Some(write)))) => finish_save(&st, number, write),
+                        Some((_, Err(e))) => Err(e),
+                        _ => Ok(()),
+                    };
                     let status = match saved {
                         Ok(()) => serde_json::json!({ "ok": true }),
                         Err(message) => serde_json::json!({ "ok": false, "message": message }),
@@ -2879,12 +2906,9 @@ mod tests {
     pub(super) fn wait_saved(e: &Env) {
         let state = st(e);
         poll("the debounced save never ran", || {
-            lock(&state.open)
-                .as_ref()
-                .unwrap()
-                .debounce
-                .deadline()
-                .is_none()
+            let mut open = lock(&state.open);
+            let d = &mut open.as_mut().unwrap().debounce;
+            d.deadline().is_none() && !d.library_dirty() // which waits for the write itself
         });
     }
 
@@ -3482,8 +3506,8 @@ mod tests {
     fn link_edit_marks_library_dirty() {
         let (e, _) = with_link();
         let state = st(&e);
-        let open = lock(&state.open);
-        let o = open.as_ref().unwrap();
+        let mut open = lock(&state.open);
+        let o = open.as_mut().unwrap();
         assert!(o.debounce.library_dirty());
         assert!(o.debounce.deadline().is_some());
     }

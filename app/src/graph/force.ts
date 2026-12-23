@@ -1,6 +1,6 @@
 // The Galaxy's force layout, pure and synchronous so it runs in Node tests and, in batches, in
 // force.worker.ts (never on the UI thread, SPEC §10). Scores pull references together (SPEC §4).
-import { forceCenter, forceCollide, forceLink, forceManyBody, forceRadial, forceSimulation, type SimulationNodeDatum } from "d3-force";
+import { forceCenter, forceLink, forceManyBody, forceRadial, forceSimulation, type Force, type SimulationNodeDatum } from "d3-force";
 import type { Edge } from "../api";
 import { COLLIDE_R, NODE } from "./constants";
 
@@ -15,6 +15,7 @@ export type FromWorker =
 const WARMUP = 60; // ticks before the outer ring's radius is measured (cold starts only)
 const MAX_TICKS = 600;
 const ALPHA_END = 0.01;
+const MANY = 2000; // from here on the layout is coarser, or 10,000 references take minutes
 
 /** A small seeded generator in [0, 1), so the same input lays out the same way. */
 export function lcg(seed: number): () => number {
@@ -28,12 +29,69 @@ function hash(id: string): number {
   return h >>> 0;
 }
 
-/** Deterministic from a hash of the id: a point in a disc of radius 300. */
-export function initialPosition(id: string, seed: number): XY {
+/** Deterministic from a hash of the id: a point in a disc of radius `disc`. */
+export function initialPosition(id: string, seed: number, disc = 300): XY {
   const r = lcg(hash(id) ^ Math.imul(seed, 2654435761));
-  const rad = 300 * Math.sqrt(r());
+  const rad = disc * Math.sqrt(r());
   const ang = 2 * Math.PI * r();
   return { x: rad * Math.cos(ang), y: rad * Math.sin(ang) };
+}
+
+/**
+ * d3's forceCollide for one radius, on a grid of cells one diameter wide instead of a quadtree:
+ * a pile of pictures costs it a tenth. Every pair in reach is pushed apart, half each.
+ */
+export function gridCollide<T extends SimulationNodeDatum>(radius: number, iterations: number): Force<T, undefined> {
+  let nodes: T[] = [];
+  let random = () => 0.5;
+  const reach = 2 * radius;
+  const f = () => {
+    const n = nodes.length;
+    const px = new Float64Array(n), py = new Float64Array(n); // where each will be after this tick
+    for (let k = 0; k < iterations; k++) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const a = nodes[i];
+        px[i] = a.x! + a.vx!;
+        py[i] = a.y! + a.vy!;
+        x0 = Math.min(x0, px[i]);
+        x1 = Math.max(x1, px[i]);
+        y0 = Math.min(y0, py[i]);
+      }
+      const w = Math.floor((x1 - x0) / reach) + 3; // an empty column each side, so rows never touch
+      const around = [0, 1, -1, w, -w, w + 1, w - 1, 1 - w, -1 - w];
+      const head = new Map<number, number>(); // cell → the last node put in it
+      const next = new Int32Array(n); // node → the one before it in its cell, or -1
+      for (let i = 0; i < n; i++) {
+        const cell = (Math.floor((py[i] - y0) / reach) + 1) * w + Math.floor((px[i] - x0) / reach) + 1;
+        for (const d of around)
+          for (let j = head.get(cell + d) ?? -1; j >= 0; j = next[j]) {
+            const dx = px[i] - px[j] || (random() - 0.5) * 1e-6;
+            const dy = py[i] - py[j] || (random() - 0.5) * 1e-6;
+            const far = dx * dx + dy * dy;
+            if (far >= reach * reach) continue;
+            const push = (reach / Math.sqrt(far) - 1) / 2;
+            const x = dx * push, y = dy * push;
+            nodes[i].vx! += x;
+            nodes[i].vy! += y;
+            nodes[j].vx! -= x;
+            nodes[j].vy! -= y;
+            px[i] += x; // the next pair starts from here
+            py[i] += y;
+            px[j] -= x;
+            py[j] -= y;
+          }
+        next[i] = head.get(cell) ?? -1;
+        head.set(cell, i);
+      }
+    }
+  };
+  return Object.assign(f, {
+    initialize(ns: T[], r: () => number) {
+      nodes = ns;
+      random = r;
+    },
+  });
 }
 
 type N = SimulationNodeDatum & { id: string; deg: number };
@@ -53,6 +111,8 @@ export function createForce(input: ForceIn): {
     nbrs.get(e.a)!.push(e.b);
     nbrs.get(e.b)!.push(e.a);
   }
+  const many = input.ids.length > MANY;
+  const disc = Math.max(300, COLLIDE_R * Math.sqrt(input.ids.length)); // room for all of them
   const prev = input.prev;
   const warm = !!prev && input.ids.some((id) => prev[id]);
   // Warm start: a placed node keeps its place; a new one starts among its placed neighbours.
@@ -66,7 +126,7 @@ export function createForce(input: ForceIn): {
         y: placed.reduce((s, p) => s + p.y, 0) / placed.length + j.y / 30,
       };
     }
-    return initialPosition(id, input.seed);
+    return initialPosition(id, input.seed, disc);
   };
   const nodes: N[] = input.ids.map((id) => ({ id, deg: nbrs.get(id)!.length, ...start(id) }));
   const links: L[] = edges.map((e) => ({ source: e.a, target: e.b, score: e.score }));
@@ -79,12 +139,13 @@ export function createForce(input: ForceIn): {
         .strength((l) => l.score)
         .distance((l) => 40 + 160 * (1 - l.score)),
     )
-    .force("charge", forceManyBody<N>().strength(-30))
+    .force("charge", forceManyBody<N>().strength(-30).theta(many ? 1.5 : 0.9))
     .force("center", forceCenter<N>(0, 0))
     // I3 (controller ruling): tiles inside a cluster stay legible instead of stacking. The radius
     // covers a square card's corners (final review M2).
-    .force("collide", forceCollide<N>(COLLIDE_R).iterations(2))
+    .force("collide", gridCollide<N>(COLLIDE_R, 2))
     .stop(); // d3-force otherwise starts its own timer
+  if (many) sim.alphaDecay(0.045); // about 100 ticks instead of 200
   if (warm) sim.alpha(0.1); // already settled: nudge, don't rebuild
   let ticks = 0;
   let ringed = false;
