@@ -612,7 +612,7 @@ describe("openLightbox", () => {
     press("ArrowLeft");
     expect(name()).toBe("Lightbox: Plate s");
     stubStage();
-    api.demoExamples = vi.fn(async () => ({}));
+    api.demoExamples = vi.fn(async () => []);
     press("Enter");
     press("Enter"); // drawn, and waiting for its tag
     press("ArrowRight");
