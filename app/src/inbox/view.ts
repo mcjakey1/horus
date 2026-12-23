@@ -334,20 +334,21 @@ export function mountInbox(
   const chosen = () => S.list.filter((id) => S.sel.ids.has(id));
   const live = () => chosen().flatMap((id) => (S.mode === "trash" ? [] : (store.refs.get(id) ?? [])));
 
-  /** Applies a Change, then says what happened and puts the focus back on the grid. */
+  /** Applies a Change, then says what happened and puts the focus back on the grid. False: refused. */
   const run = (p: Promise<Change>, done: () => string) =>
     p.then(
       (c) => {
         store.apply(c);
         const text = done();
         renderBar(text);
+        return true;
       },
-      () => renderBar(FAILED),
+      () => (renderBar(FAILED), false),
     );
 
-  function giveTags(ids: string[], tags: NewTag[], after: () => void) {
-    if (!ids.length || !tags.length) return;
-    void run(api.addTagsTo(ids, tags), () => {
+  async function giveTags(ids: string[], tags: NewTag[], after: () => void) {
+    if (!ids.length || !tags.length) return false;
+    return run(api.addTagsTo(ids, tags), () => {
       S.last = tagsOf(tags);
       after();
       return `Tagged ${pics(ids.length)}: ${tagNames(S.last)}`;
@@ -388,7 +389,8 @@ export function mountInbox(
     if (S.mode === "trash" || !store.refs.has(id) || doc.querySelector(".lightbox")) return;
     menu?.close();
     deps.closePicker(); // it would sit behind the modal
-    modal = openLightboxWithPicker(api, store, id, { list: S.list, onClose: () => dock() });
+    // Next may have moved on: the picture last shown is then the selected one, so Delete is about it.
+    modal = openLightboxWithPicker(api, store, id, { list: S.list, onClose: (last) => (last !== id && store.refs.has(last) ? choose(only(last)) : dock()) });
   }
 
   /** After pictures left the list: the one that took the first one's place is next. */
@@ -465,7 +467,7 @@ export function mountInbox(
 
   const ACTS: Record<string, () => void> = {
     tag: openTag,
-    same: () => giveTags(live().map((r) => r.id), lastTags(), () => {}),
+    same: () => void giveTags(live().map((r) => r.id), lastTags(), () => {}),
     board: openBoards,
     details: openDetailsOf,
     trash: () => void trash(),
@@ -534,7 +536,9 @@ export function mountInbox(
     if (onGrid && mod && e.key === " " && S.sel.cur) return take(() => choose(toggle(S.sel, S.sel.cur!)));
     if (mod) return;
     if (e.key === "Escape" && S.sel.ids.size) return take(ACTS.clear);
-    if (e.key === "Delete" || (onGrid && e.key === "Backspace")) return take(S.mode === "trash" ? purgeChosen : () => void trash()); // a Mac's Delete key sends Backspace
+    // Only from the pictures or their bar, never from the tagging panel or a lost focus; a held key takes one.
+    if (e.key === "Delete" ? t.closest(".inbox-grid, .lib-bar") : e.key === "Backspace" && t.closest(".inbox-grid")) // a Mac's Delete key sends Backspace
+      return take(e.repeat ? () => {} : S.mode === "trash" ? purgeChosen : () => void trash());
     if (!onGrid || S.mode === "trash") return;
     if (letter === "l") return take(() => S.sel.cur && openLb(S.sel.cur));
     if (letter === "b") return take(openBoards);

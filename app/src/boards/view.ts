@@ -12,7 +12,7 @@ import { openLightboxWithPicker } from "../lightbox/dock";
 import { openPresent } from "../present/view";
 import type { Store } from "../store";
 import type { ViewHandle } from "../views";
-import { boardErrorCopy } from "./menu";
+import { boardErrorCopy, editMembers } from "./menu";
 
 const SIZES = { small: 112, medium: 160, large: 280 };
 type Size = keyof typeof SIZES;
@@ -144,39 +144,37 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     $(`.bd-tile[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   }
 
-  /** One `setBoardMembers` call; `focus` is the picture to focus once the Change lands. */
-  function setMembers(ids: string[], focus?: string) {
+  /** At most one `setBoardMembers` call, in its turn; `focus` is the picture to focus once the Change lands. */
+  function setMembers(edit: (b: Board) => string[] | null, focus?: string) {
     const b = board();
     if (!b) return;
     msg("");
-    api.setBoardMembers(b.id, ids).then(
-      (c) => {
-        if (focus != null) S.focusAfter = focus;
-        store.apply(c);
-      },
-      (err) => msg(boardErrorCopy(err, store, b.name)),
-    );
+    editMembers(api, store, b.id, edit, (c) => {
+      if (focus != null) S.focusAfter = focus;
+      store.apply(c);
+    }).catch((err) => msg(boardErrorCopy(err, store, b.name)));
   }
   /** A new order for the shown members only; an id the library doesn't show (a hidden, bad-hash
    * reference) keeps its slot instead of being dropped (final review M0a). */
-  const place = (b: Board, vis: string[], focus?: string) => {
+  const place = (b: Board, vis: string[]) => {
     let k = 0;
-    setMembers(b.referenceIds.map((id) => (store.refs.has(id) ? vis[k++] : id)), focus);
+    return b.referenceIds.map((id) => (store.refs.has(id) ? vis[k++] : id));
   };
-  const move = (from: number, to: number) => {
-    const b = board();
-    const ids = members(b).map((r) => r.id);
-    const vis = moveItem(ids, from, to);
-    if (b && vis !== ids && from !== to) place(b, vis, ids[from]);
-  };
-  function sortByName() {
-    const b = board();
-    const refs = members(b), sorted = [...refs].sort(byName);
-    if (!b) return;
-    if (sorted.every((r, i) => r === refs[i])) return msg("Already in order by name.");
-    place(b, sorted.map((r) => r.id));
-  }
-  const remove = (id: string) => setMembers(board()!.referenceIds.filter((x) => x !== id)); // hidden ids stay (M0a)
+  /** `to` gives the new place from the board's order when the move's turn comes. */
+  const move = (id: string, to: (ids: string[], from: number) => number) =>
+    setMembers((b) => {
+      const ids = members(b).map((r) => r.id), from = ids.indexOf(id), at = to(ids, from);
+      const vis = moveItem(ids, from, at);
+      return vis === ids || from === at ? null : place(b, vis);
+    }, id);
+  const sortByName = () =>
+    setMembers((b) => {
+      const refs = members(b), sorted = [...refs].sort(byName);
+      if (sorted.some((r, i) => r !== refs[i])) return place(b, sorted.map((r) => r.id));
+      msg("Already in order by name.");
+      return null;
+    });
+  const remove = (id: string) => setMembers((b) => b.referenceIds.filter((x) => x !== id)); // hidden ids stay (M0a)
 
   let modal: { close(): void } | null = null;
   /** From `id` (the first picture without one); closing goes back to the tile last shown, or to the
@@ -308,15 +306,14 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     if (t === el && !e.altKey && !e.ctrlKey && !e.metaKey) {
       const id = el.dataset.id!;
       const act = e.key === "Enter" ? () => present(id)
-        : e.key === "Delete" || e.key === "Backspace" ? () => remove(id) // off this board only; it stays in the library
-        : letterOf(e) === "l" ? () => (modal = openLightboxWithPicker(api, store, id, { list: members(board()).map((r) => r.id), open: deps.openReference, onClose: () => focusTile(id) }))
+        : e.key === "Delete" || e.key === "Backspace" ? () => e.repeat || remove(id) // off this board only; it stays in the library. A held key takes one
+        : letterOf(e) === "l" ? () => (modal = openLightboxWithPicker(api, store, id, { list: members(board()).map((r) => r.id), open: deps.openReference, onClose: focusTile }))
         : null;
       if (act) return (e.preventDefault(), void act());
     }
     if (!el || !e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
     e.preventDefault();
-    const i = +el.dataset.i!;
-    move(i, i + (e.key === "ArrowRight" ? 1 : -1));
+    move(el.dataset.id!, (_, i) => i + (e.key === "ArrowRight" ? 1 : -1));
   }, { signal });
 
   root.addEventListener("dblclick", (e) => {
@@ -371,7 +368,12 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     endDrag();
     if (!moved) return;
     const at = slot(e)?.index;
-    if (at != null) move(from, at > from ? at - 1 : at); // the gap's number counts the picture itself
+    if (at == null) return;
+    const shown = members(board()).map((r) => r.id), next = shown[at]; // the gap before this picture; none is the end
+    move(shown[from], (ids, i) => {
+      const k = next === undefined ? ids.length : ids.indexOf(next);
+      return k > i ? k - 1 : k; // the gap's number counts the picture itself
+    });
   }, { signal });
   root.addEventListener("pointercancel", endDrag, { signal });
 

@@ -378,6 +378,107 @@ describe("tiles and the panel", () => {
     expect($(".picker").contains(document.activeElement)).toBe(true);
   });
 
+  it("Delete in the tagging panel, or with the focus nowhere, never moves the picture to the Trash", async () => {
+    const { api, store } = setup([ref("a", { tags: [full("t1")] }), ref("b")]);
+    api.removeTag = vi.fn(async () => change({ references: [ref("a")] }));
+    mode("all");
+    click("a");
+    key("t");
+    $(".pk-chip").focus();
+    key("Delete");
+    await flush();
+    expect(store.refs.get("a")!.tags).toEqual([]); // the last chip went, and the focus is on the operations
+    expect($(".pk-ops").contains(document.activeElement)).toBe(true);
+    key("Delete");
+    key("Delete", {}, $(".pk-apply"));
+    key("Delete", {}, document.body);
+    key("Backspace", {}, document.body);
+    await flush();
+    expect(api.trashReferences).not.toHaveBeenCalled();
+    act("trash").focus();
+    key("Delete"); // the selection bar still does
+    await flush();
+    expect(api.trashReferences).toHaveBeenCalledWith(["a"]);
+  });
+
+  it("a held Delete takes one picture, not one after another", async () => {
+    const { api } = setup(abc());
+    click("a");
+    key("Delete");
+    await flush();
+    key("Delete", { repeat: true });
+    key("Backspace", { repeat: true });
+    await flush();
+    expect(api.trashReferences).toHaveBeenCalledTimes(1);
+  });
+
+  it("after Next in the lightbox, the picture last shown is selected and has the focus", async () => {
+    const { api } = setup(abc());
+    click("a");
+    key("l");
+    $<HTMLButtonElement>(".lb-next").click();
+    $<HTMLButtonElement>(".lb-next").click();
+    key("Escape", {}, $(".lb-stage"));
+    expect([focus(), sel()]).toEqual(["c", ["c"]]);
+    key("Delete");
+    await flush();
+    expect(api.trashReferences).toHaveBeenCalledWith(["c"]);
+  });
+
+  it("closing the lightbox where it opened keeps a selection of several", () => {
+    setup(abc());
+    click("a");
+    click("c", { shiftKey: true });
+    key("l");
+    key("Escape", {}, $(".lb-stage"));
+    expect(sel()).toEqual(["a", "b", "c"]);
+  });
+
+  it("a refused bulk tag keeps the panel open with its ticks; the next try saves", async () => {
+    const { api } = setup(abc());
+    const works = api.addTagsTo;
+    api.addTagsTo = vi.fn(async () => Promise.reject("os error 5"));
+    click("a");
+    click("c", { shiftKey: true });
+    act("tag").click();
+    key("1", {}, $(".pk-ops"));
+    $('.pk-card[data-tech="chiaroscuro"] .pk-tick').click();
+    $<HTMLButtonElement>(".pk-apply").click();
+    await flush();
+    expect($(".lib-said").textContent).toBe("That change didn't save. Try again.");
+    expect(document.querySelectorAll(".pk-card.is-ticked")).toHaveLength(1);
+    api.addTagsTo = works;
+    $<HTMLButtonElement>(".pk-apply").click();
+    await flush();
+    expect(works).toHaveBeenCalledWith(["a", "b", "c"], [NEW]);
+    expect($(".inbox-dock .picker")).toBeNull();
+  });
+
+  it("bulk Details refuses a source that is no web address, and can clear a field with several values", async () => {
+    const { api } = setup([ref("a", { creator: "Ada", note: "x" }), ref("b", { creator: "Bo", note: "y" })]);
+    click("a");
+    click("b", { shiftKey: true });
+    act("details").click();
+    const f = (k: string) => $<HTMLInputElement>(`.details [name="${k}"]`);
+    const save = () => $<HTMLButtonElement>(".details [data-save]").click();
+    f("sourceUrl").value = "javascript:alert(1)";
+    save();
+    expect($(".dt-err").textContent).toBe("A source is a web address, starting with https or http.");
+    expect(document.activeElement).toBe(f("sourceUrl"));
+    expect(api.setField).not.toHaveBeenCalled();
+    f("sourceUrl").value = "";
+    expect(document.querySelector('[data-clear="credit"]')).toBeNull(); // the same on both: emptying it is enough
+    const clear = (k: string) => $<HTMLButtonElement>(`[data-clear="${k}"]`);
+    clear("note").click();
+    clear("creator").click();
+    expect([clear("creator").getAttribute("aria-pressed"), f("creator").placeholder]).toEqual(["true", "Will be empty on all 2"]);
+    clear("creator").click(); // taken back
+    expect([clear("creator").getAttribute("aria-pressed"), f("creator").placeholder]).toEqual(["false", "Several values"]);
+    save();
+    await flush();
+    expect(vi.mocked(api.setField).mock.calls).toEqual([[["a", "b"], { note: null }]]);
+  });
+
   it("Open goes to the Reference view", () => {
     const { openReference } = setup(abc());
     click("a");

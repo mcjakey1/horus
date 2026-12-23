@@ -10,8 +10,9 @@ export function openLightboxWithPicker(
   api: Api,
   store: Store,
   refId: string,
-  /** `list`: the pictures Previous and Next step through (a board's); without one there are no buttons. */
-  deps: { beforePicker?(): void; onClose?(): void; open?(id: string): void; list?: string[] },
+  /** `list`: the pictures Previous and Next step through (a board's); without one there are no buttons.
+   * `onClose` gets the picture that was showing. */
+  deps: { beforePicker?(): void; onClose?(last: string): void; open?(id: string): void; list?: string[] },
 ): { close(): void } {
   let stepping = false; // the caller's onClose waits for the last picture
   let cur = openOne(refId);
@@ -30,7 +31,7 @@ export function openLightboxWithPicker(
     return dockOne(api, store, id, {
       ...deps,
       steps: list && at >= 0 ? { prev: go(list[at - 1]), next: go(list[at + 1]) } : undefined,
-      onClose: () => void (stepping || deps.onClose?.()),
+      onClose: () => void (stepping || deps.onClose?.(id)),
     });
   }
 }

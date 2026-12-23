@@ -1,7 +1,7 @@
 // Plan 4 Task 5: the board menu for one reference (`b` in the Reference view, or its "Boards…"
 // button), or for the Library's selection (s5): a box is ticked when every picture is on the board
 // and half-ticked when some are. A checkbox per board, then "New board…". Each change is one undo step.
-import type { Api } from "../api";
+import type { Api, Board, Change } from "../api";
 import { esc } from "../esc";
 import type { Store } from "../store";
 
@@ -16,6 +16,19 @@ export function boardErrorCopy(err: unknown, store: Store, typed: string): strin
   if (code === "EmptyName") return "Give the board a name.";
   if (code.startsWith("UnknownBoard:")) return "That board is gone. It may have been undone.";
   return "That change didn't save. Try again.";
+}
+
+const queues = new WeakMap<Store, Promise<void>>();
+/** One edit of a board's pictures. Edits run one at a time, and `edit` gets the board as the one
+ * before left it, so a quick second edit never puts an old list back; null changes nothing. */
+export function editMembers(api: Api, store: Store, boardId: string, edit: (b: Board) => string[] | null, land: (c: Change) => void = store.apply): Promise<void> {
+  const job = (queues.get(store) ?? Promise.resolve()).then(async () => {
+    const b = store.boards.find((x) => x.id === boardId);
+    const ids = b && edit(b);
+    if (ids) land(await api.setBoardMembers(boardId, ids));
+  });
+  queues.set(store, job.catch(() => {})); // a refused edit never blocks the next
+  return job;
 }
 
 export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refId: string | string[], onClose?: () => void): { close(): void; el: HTMLElement } {
@@ -62,10 +75,10 @@ export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refI
     const b = box && store.boards.find((x) => x.id === box.dataset.board);
     if (!box || !b) return;
     // Added at the end; pictures already on the board keep their place.
-    const ids = box.checked ? [...new Set([...b.referenceIds, ...refIds])] : b.referenceIds.filter((id) => !refIds.includes(id));
+    const on = box.checked;
     say("");
-    api.setBoardMembers(b.id, ids).then(
-      (c) => (store.apply(c), render()),
+    editMembers(api, store, b.id, ({ referenceIds: ids }) => (on ? [...new Set([...ids, ...refIds])] : ids.filter((id) => !refIds.includes(id)))).then(
+      () => render(),
       (err) => (say(boardErrorCopy(err, store, b.name)), render()),
     );
   });

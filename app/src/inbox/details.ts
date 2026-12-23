@@ -4,6 +4,7 @@
 import type { Api, FieldPatch, Reference } from "../api";
 import { esc } from "../esc";
 import { holdModal } from "../modal";
+import { isWebUrl } from "../reference/details";
 import type { Store } from "../store";
 
 type Key = "creator" | "year" | "credit" | "sourceUrl" | "note";
@@ -38,7 +39,8 @@ export function openBulkDetails(refs: Reference[], api: Api, store: Pick<Store, 
       ${FIELDS.map(([k, label, max]) => {
         const attrs = `id="bd-${k}" name="${k}"${max ? ` maxlength="${max}"` : ""}${was[k] === null ? ` placeholder="Several values"` : ""}`;
         const input = k === "note" || k === "credit" ? `<textarea ${attrs} rows="3">${esc(was[k] ?? "")}</textarea>` : `<input ${attrs} type="text" value="${esc(was[k] ?? "")}">`;
-        return `<div class="dt-row"><label for="bd-${k}">${label}</label>${input}</div>`;
+        const clear = was[k] === null ? `<button type="button" class="text-btn dt-clear" data-clear="${k}" aria-pressed="false" aria-label="Clear ${label} on all ${refs.length}">Clear on all ${refs.length}</button>` : "";
+        return `<div class="dt-row"><label for="bd-${k}">${label}</label>${input}${clear}</div>`;
       }).join("")}
       <p class="dt-err" role="status" hidden></p>
       <div class="dt-actions"><button type="button" class="fr-btn" data-save>Save</button><button type="button" class="text-btn" data-cancel>Cancel</button></div>
@@ -49,6 +51,13 @@ export function openBulkDetails(refs: Reference[], api: Api, store: Pick<Store, 
   // As the field shows it: a control rewrites line breaks, and that is not the artist's change.
   const start = Object.fromEntries(FIELDS.map(([k]) => [k, field(k).value])) as Record<Key, string>;
   const err = el.querySelector<HTMLElement>(".dt-err")!;
+  /** The button of a field with several values: pressed, Save empties the field on every picture. */
+  const clearBtn = (k: string) => el.querySelector<HTMLElement>(`[data-clear="${k}"]`);
+  const cleared = (k: string) => clearBtn(k)?.getAttribute("aria-pressed") === "true";
+  function setCleared(k: Key, on: boolean) {
+    clearBtn(k)!.setAttribute("aria-pressed", String(on));
+    field(k).placeholder = on ? `Will be empty on all ${refs.length}` : "Several values";
+  }
   let open = true;
   let saving = false;
   const close = () => {
@@ -65,7 +74,12 @@ export function openBulkDetails(refs: Reference[], api: Api, store: Pick<Store, 
     const patch: FieldPatch = {};
     for (const [k] of FIELDS) {
       const v = field(k).value;
-      if (v !== start[k]) patch[k] = v.trim() ? v : null; // a mixed field left empty is not a change
+      if (v !== start[k] || cleared(k)) patch[k] = v.trim() ? v : null; // a mixed field left empty is not a change
+    }
+    if (patch.sourceUrl && !isWebUrl(patch.sourceUrl)) {
+      err.textContent = "A source is a web address, starting with https or http.";
+      err.hidden = false;
+      return field("sourceUrl").focus();
     }
     if (!Object.keys(patch).length) return close();
     saving = true;
@@ -87,8 +101,14 @@ export function openBulkDetails(refs: Reference[], api: Api, store: Pick<Store, 
     if (e.key === "Escape") return (e.preventDefault(), close());
     if (e.key === "Enter" && (e.target as Element).tagName === "INPUT") return (e.preventDefault(), void save());
   });
+  el.addEventListener("input", (e) => {
+    const k = (e.target as HTMLInputElement).name as Key;
+    if (cleared(k)) setCleared(k, false); // typed over
+  });
   el.addEventListener("click", (e) => {
     const t = e.target as Element;
+    const k = t.closest<HTMLElement>("[data-clear]")?.dataset.clear as Key | undefined;
+    if (k) return (field(k).value = ""), setCleared(k, !cleared(k));
     if (t.closest("[data-save]")) return void save();
     if (t.closest("[data-cancel]")) close();
   });

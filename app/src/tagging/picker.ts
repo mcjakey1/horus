@@ -17,6 +17,10 @@ const glyphSpan = (icon: string) =>
     ? `<span class="pk-icon" role="img" aria-label="${esc(icon)}">${glyphFor(icon)}</span>`
     : `<span class="pk-icon" aria-hidden="true">${glyphFor(icon)}</span>`;
 
+/** A technique under one operation: what a card stands for. */
+type Row = { op: string; t: Technique };
+const READ_ONLY = "The technique list is read-only because taxonomy.json is damaged.";
+
 export type PickerOpts = {
   refId: string;
   region?: Region;
@@ -25,8 +29,9 @@ export type PickerOpts = {
   inbox?: boolean;
   /** The panel's name, shown at its top ("Tag 12 pictures"). */
   title?: string;
-  /** Takes the chosen tags instead of `api.addTags` (several pictures, or a tag being changed). */
-  onApply?(tags: NewTag[]): void;
+  /** Takes the chosen tags instead of `api.addTags` (several pictures, or a tag being changed), and
+   * says whether they were saved: a refusal keeps the panel as it is. */
+  onApply?(tags: NewTag[]): Promise<boolean>;
   onDone?: () => void;
   /** Every close (Esc, `close()`, its reference removed), once. */
   onClose?: () => void;
@@ -40,6 +45,7 @@ const demoFor = (api: Api) => {
   return p;
 };
 let uid = 0;
+let lastOp: string | null = null; // the operation used last, in any picker: where a new technique starts
 
 export function mountPicker(
   root: HTMLElement,
@@ -73,7 +79,7 @@ export function mountPicker(
     hi: -1,
     nav: false, // arrows or a click chose the highlight; otherwise it follows the search
     ticks: (opts.preset ?? []).filter((t) => t.techniqueId),
-    branch: new Map<string, string>(), // technique id → the domain branch picked when asked
+    branch: new Map<string, string>(), // operation and technique (`keyOf`) → the domain branch picked when asked
     form: false,
     busy: false, // an addTags or addTechnique is in flight
     demo: [] as DemoExample[],
@@ -86,20 +92,30 @@ export function mountPicker(
     return b ? (tax().domains.find((d) => d.id === b.domainId)?.name ?? b.domainId) : branchId;
   };
   const withRegion = <T extends object>(t: T): T => (opts.region ? { ...t, region: opts.region } : t);
-  const visible = (): Technique[] => (S.op ? rankByQuery(techniquesFor(tax(), S.op), S.q) : []); // best match first (QA F1)
+  /** The cards, best match first (QA F1): the chosen operation's techniques or, with none chosen,
+   * what the search finds in all of them, a card for each operation a technique is under. */
+  const visible = (): Row[] => {
+    const ops = S.op ? [S.op] : S.q.trim() ? tax().operations.map((o) => o.id) : [];
+    const under = ops.map((op) => ({ op, ts: techniquesFor(tax(), op) }));
+    const all = tax().techniques.filter((t) => under.some((u) => u.ts.includes(t)));
+    return rankByQuery(all, S.q).flatMap((t) => under.filter((u) => u.ts.includes(t)).map(({ op }) => ({ op, t })));
+  };
   // The backend's name key (taxonomy.rs name_key): case and spacing only. An exact name in this
   // operation is its card, not a new technique; one only under another operation keeps New, whose
   // NameTaken answer offers "use it" (tags it under its own operation).
   const nameKey = (s: string) => s.trim().split(/\s+/).join(" ").toLowerCase();
-  const showNew = () => !!S.op && S.q.trim() !== "" && !visible().some((t) => nameKey(t.name) === nameKey(S.q));
+  const showNew = () => S.q.trim() !== "" && !visible().some(({ t }) => nameKey(t.name) === nameKey(S.q));
   const count = () => visible().length + (showNew() ? 1 : 0);
   const hiIndex = () => (S.nav ? Math.min(S.hi, count() - 1) : S.q.trim() ? 0 : -1);
-  const tickOf = (techId: string) => S.ticks.findIndex((t) => t.operationId === S.op && t.techniqueId === techId);
+  const tickOf = ({ op, t }: Row) => S.ticks.findIndex((x) => x.operationId === op && x.techniqueId === t.id);
+  const keyOf = ({ op, t }: Row) => `${op}|${t.id}`;
+  /** The row of a card, or of the domain row above Apply. */
+  const rowOf = (card: HTMLElement | null) => visible().find((r) => r.op === card?.dataset.op && r.t.id === card.dataset.tech);
   /** The tag a card stands for, or null while its domain still has to be picked. */
-  const tagFor = (techId: string): NewTag | null => {
-    const d = domainChoice(tax(), S.op!, techId);
-    const branchId = "branchId" in d ? d.branchId : S.branch.get(techId);
-    return branchId ? { operationId: S.op!, techniqueId: techId, branchId } : null;
+  const tagFor = (r: Row): NewTag | null => {
+    const d = domainChoice(tax(), r.op, r.t.id);
+    const branchId = "branchId" in d ? d.branchId : S.branch.get(keyOf(r));
+    return branchId ? { operationId: r.op, techniqueId: r.t.id, branchId } : null;
   };
   const say = (text: string) => void (msg.textContent = text);
 
@@ -138,24 +154,25 @@ export function mountPicker(
   }
 
   /** A technique with one domain names it on its card (plain text). */
-  function domainHTML(t: Technique) {
-    const d = domainChoice(tax(), S.op!, t.id);
+  function domainHTML({ op, t }: Row) {
+    const d = domainChoice(tax(), op, t.id);
     return "branchId" in d ? `<span class="pk-domain">${esc(domainName(d.branchId))}</span>` : "";
   }
 
   /** QA F4: a technique that asks for a domain gets its radios in a row above Apply, never inside
    * its option (axe nested-interactive). The legend names the highlighted technique. */
-  function renderDomainRow(t: Technique | undefined) {
-    const d = t && S.op ? domainChoice(tax(), S.op, t.id) : null;
-    if (!t || !d || "branchId" in d) {
+  function renderDomainRow(r: Row | undefined) {
+    const d = r ? domainChoice(tax(), r.op, r.t.id) : null;
+    if (!r || !d || "branchId" in d) {
       domainRow.hidden = true;
       domainRow.innerHTML = "";
       return;
     }
-    const picked = S.branch.get(t.id);
+    const { op, t } = r;
+    const picked = S.branch.get(keyOf(r));
     const focused = domainRow.contains(document.activeElement) ? (document.activeElement as HTMLInputElement).value : null;
     domainRow.hidden = false;
-    domainRow.innerHTML = `<fieldset class="pk-domains" data-tech="${esc(t.id)}"><legend title="Domain for ${esc(t.name)}">Domain for ${esc(t.name)}</legend>${d.ask
+    domainRow.innerHTML = `<fieldset class="pk-domains" data-op="${esc(op)}" data-tech="${esc(t.id)}"><legend title="Domain for ${esc(t.name)}">Domain for ${esc(t.name)}</legend>${d.ask
       .map(
         (b) =>
           `<label><input type="radio" name="${name}-domain" value="${esc(b.id)}"${b.id === picked ? " checked" : ""}> ${esc(domainName(b.id))}</label>`,
@@ -181,23 +198,24 @@ export function mountPicker(
   function renderCards() {
     syncApply();
     keep(grid, () => {
-      if (!S.op) {
+      if (!S.op && !S.q.trim()) {
         listbox(false);
         renderDomainRow(undefined);
         const n = tax().operations.length;
-        grid.innerHTML = `<p class="none">Choose an operation${n ? `, or press ${n > 1 ? `1–${n}` : "1"}` : ""}.</p>`;
+        grid.innerHTML = `<p class="none">Choose an operation${n ? `, or press ${n > 1 ? `1–${n}` : "1"}` : ""}, or type a technique's name.</p>`;
         return;
       }
       const vis = visible();
       const h = hiIndex();
       const stop = h < 0 ? 0 : h;
-      const cards = vis.map((t, i) => {
+      const cards = vis.map((r, i) => {
+        const { op, t } = r;
         const on = i === h;
-        const ticked = tickOf(t.id) >= 0;
+        const ticked = tickOf(r) >= 0;
         const ex = exampleHTML(t);
-        return `<div class="pk-card${on ? " is-hi" : ""}${ticked ? " is-ticked" : ""}" role="option" aria-selected="${ticked}" data-tech="${esc(t.id)}" tabindex="${i === stop ? 0 : -1}">
+        return `<div class="pk-card${on ? " is-hi" : ""}${ticked ? " is-ticked" : ""}" role="option" aria-selected="${ticked}" data-op="${esc(op)}" data-tech="${esc(t.id)}" tabindex="${i === stop ? 0 : -1}">
           <span class="pk-tick" aria-hidden="true"></span>
-          <span class="pk-body"><span class="pk-head"><b class="pk-name">${esc(t.name)}</b>${on ? domainHTML(t) : ""}</span>
+          <span class="pk-body"><span class="pk-head"><b class="pk-name">${esc(t.name)}</b>${S.op ? "" : `<span class="pk-cardop">${esc(opLabel(tax(), op).plain)}</span>`}${on ? domainHTML(r) : ""}</span>
           ${glyphSpan(t.icon)}
           <span class="pk-desc">${esc(t.description)}</span>
           ${ex ? `<span class="pk-exs">${ex}</span>` : ""}</span></div>`;
@@ -205,10 +223,11 @@ export function mountPicker(
       if (showNew()) {
         const on = h === vis.length;
         cards.push(
-          `<div class="pk-card pk-new${on ? " is-hi" : ""}" role="option" aria-selected="false" aria-disabled="${store.taxonomyReadOnly}" tabindex="${vis.length === stop ? 0 : -1}"${store.taxonomyReadOnly ? ` title="The technique list is read-only because taxonomy.json is damaged."` : ""}>+ New technique <span class="muted">“${esc(S.q.trim())}”</span></div>`,
+          `<div class="pk-card pk-new${on ? " is-hi" : ""}" role="option" aria-selected="false" aria-disabled="${store.taxonomyReadOnly}" tabindex="${vis.length === stop ? 0 : -1}"${store.taxonomyReadOnly ? ` title="${READ_ONLY}"` : ""}>+ New technique <span class="muted">“${esc(S.q.trim())}”</span></div>`,
         );
       }
       grid.innerHTML = cards.join("") || `<p class="none">No technique matches.</p>`;
+      if (!S.op) grid.querySelectorAll<HTMLElement>("[data-op]").forEach((c) => c.style.setProperty("--c", opInk(tax(), c.dataset.op!).base));
       listbox(cards.length > 0);
       renderDomainRow(vis[h]);
     });
@@ -219,6 +238,7 @@ export function mountPicker(
     return t.techniqueId ? `${plain} › ${techName(t.techniqueId)}` : plain;
   };
   function renderChips() {
+    const had = chips.contains(document.activeElement);
     keep(chips, () => {
       // The number is the tag's callout and region number; the view that shows the regions lights them.
       chips.innerHTML = (opts.onApply ? [] : (store.refs.get(opts.refId)?.tags ?? []))
@@ -230,7 +250,9 @@ export function mountPicker(
         })
         .join("");
     });
+    if (had && !chips.firstChild) focusOps(); // never <body>, where the next Delete is the page's
   }
+  const focusOps = () => opsEl.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
 
   // ---------- actions ----------
   /** The tagging is finished: reset and tell the caller. */
@@ -241,7 +263,7 @@ export function mountPicker(
     slot.innerHTML = "";
     setQuery("");
     // In the Inbox the next key is usually →: take focus off the search so it reaches the Inbox.
-    if (had) opsEl.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+    if (had) focusOps();
     opts.onDone?.();
   }
 
@@ -265,13 +287,20 @@ export function mountPicker(
     if (err.startsWith("NameTaken:")) {
       const id = err.slice("NameTaken:".length);
       msg.innerHTML = `Already exists: ${esc(techName(id))} — <button type="button" class="text-btn" data-use="${esc(id)}">use it</button>`;
-    } else if (err === "TaxonomyReadOnly") say("The technique list is read-only because taxonomy.json is damaged.");
+    } else if (err === "TaxonomyReadOnly") say(READ_ONLY);
     else say(`Couldn't save: ${err}`);
   }
 
   function send(tags: NewTag[]) {
     if (S.busy || !tags.length) return;
-    if (opts.onApply) return (opts.onApply(tags.map(withRegion)), finish());
+    lastOp = tags[tags.length - 1].operationId;
+    if (opts.onApply) {
+      S.busy = true;
+      return void opts.onApply(tags.map(withRegion)).then((saved) => {
+        S.busy = false;
+        if (saved && !S.closed) finish();
+      });
+    }
     // The same whole-picture tag twice says nothing new; the same one on another region does.
     const have = opts.region ? [] : (store.refs.get(opts.refId)?.tags ?? []).filter((t) => !t.region);
     const fresh = tags.filter(
@@ -286,22 +315,21 @@ export function mountPicker(
   function apply() {
     if (S.form) return;
     if (S.ticks.length) return send(S.ticks);
-    if (!S.op) return;
     const vis = visible();
     const h = hiIndex();
     if (h >= 0 && h < vis.length) {
-      const t = tagFor(vis[h].id);
+      const t = tagFor(vis[h]);
       return t ? send([t]) : say("Choose a domain first.");
     }
     if (h >= 0 && showNew()) return openForm();
-    send([{ operationId: S.op }]);
+    if (S.op) send([{ operationId: S.op }]);
   }
 
   /** A double click: this card, with anything ticked. */
-  function applyCard(id: string) {
-    const t = tagFor(id);
+  function applyCard(r: Row) {
+    const t = tagFor(r);
     if (!t) return say("Choose a domain first.");
-    send(tickOf(id) >= 0 ? S.ticks : [...S.ticks, t]);
+    send(tickOf(r) >= 0 ? S.ticks : [...S.ticks, t]);
   }
 
   function setQuery(q: string) {
@@ -312,13 +340,16 @@ export function mountPicker(
     renderCards();
   }
 
-  function chooseOp(id: string) {
+  function pickOp(id: string) {
     S.op = id;
     S.nav = false;
     S.hi = -1;
-    closeForm();
     renderOps();
     renderCards();
+  }
+  function chooseOp(id: string) {
+    closeForm();
+    pickOp(id);
   }
 
   function move(d: number) {
@@ -332,12 +363,13 @@ export function mountPicker(
   }
 
   /** Space ticks the highlighted card; a tick-box click names its own card. */
-  function toggleTick(id = grid.querySelector<HTMLElement>(".pk-card.is-hi[data-tech]")?.dataset.tech) {
-    if (!id) return;
-    const i = tickOf(id);
+  function toggleTick(card = grid.querySelector<HTMLElement>(".pk-card.is-hi[data-tech]")) {
+    const r = rowOf(card);
+    if (!r) return;
+    const i = tickOf(r);
     if (i >= 0) S.ticks.splice(i, 1);
     else {
-      const t = tagFor(id);
+      const t = tagFor(r);
       if (!t) {
         renderCards(); // shows the card's domain radios and resets its tick box
         return say("Choose a domain first.");
@@ -349,32 +381,43 @@ export function mountPicker(
 
   /** Apply is live only when apply() would send something (design judgement #11), and says what. */
   function syncApply() {
-    applyBtn.disabled = S.form || (!S.op && !S.ticks.length);
     const h = hiIndex(), vis = visible();
+    applyBtn.disabled = S.form || (!S.op && !S.ticks.length && h < 0);
     const what = S.ticks.length > 1
       ? `${S.ticks.length} techniques`
       : S.ticks.length
         ? techName(S.ticks[0].techniqueId)
-        : (vis[h]?.name ?? (S.op && h < 0 ? `“${opLabel(tax(), S.op).plain}” only` : ""));
+        : (vis[h]?.t.name ?? (S.op && h < 0 ? `“${opLabel(tax(), S.op).plain}” only` : ""));
     applyBtn.textContent = !applyBtn.disabled && what ? `Apply ${what}` : "Apply";
   }
 
-  function openForm() {
-    if (store.taxonomyReadOnly || !S.op) return;
+  /** The form's domains: those of the chosen operation, on the one most of its techniques are in. */
+  function whereHTML() {
     const branches = tax().branches.filter((b) => b.operationId === S.op);
     const size = (b: { id: string }) => tax().branchTechniques.filter((l) => l.branchId === b.id).length;
-    const first = branches.reduce((best, b) => (size(b) > size(best) ? b : best), branches[0]); // where most of its techniques are
+    const first = branches.reduce((best, b) => (size(b) > size(best) ? b : best), branches[0]);
+    return `<legend>What is it about?</legend>${branches
+      .map((b) => {
+        const d = tax().domains.find((x) => x.id === b.domainId);
+        return `<label><input type="radio" name="domain" value="${esc(b.domainId)}"${b === first ? " checked" : ""}><span>${esc(d?.name ?? b.domainId)}<small>${esc(d?.description ?? "")}</small></span></label>`;
+      })
+      .join("")}`;
+  }
+
+  function openForm() {
+    const ops = tax().operations;
+    if (store.taxonomyReadOnly || !ops.length) return;
     S.form = true;
+    if (!S.op) pickOp(lastOp && hasOp(lastOp) ? lastOp : ops[0].id);
     syncApply();
     slot.innerHTML = `<form class="pk-form">
       <label>Name <input name="name" type="text" required maxlength="80" autocomplete="off" value="${esc(S.q.trim())}"></label>
       <label>One-line description <input name="description" type="text" maxlength="200" autocomplete="off"></label>
-      <fieldset class="pk-where"><legend>What is it about? You can move it later in the Tree.</legend>${branches
-        .map((b) => {
-          const d = tax().domains.find((x) => x.id === b.domainId);
-          return `<label><input type="radio" name="domain" value="${esc(b.domainId)}"${b === first ? " checked" : ""}><span>${esc(d?.name ?? b.domainId)}<small>${esc(d?.description ?? "")}</small></span></label>`;
-        })
+      <p class="pk-later">Only a name is needed. You can move it later in the Tree.</p>
+      <fieldset class="pk-where"><legend>What does it do?</legend>${ops
+        .map((o) => `<label><input type="radio" name="operation" value="${esc(o.id)}"${o.id === S.op ? " checked" : ""}><span>${esc(opLabel(tax(), o.id).plain)}<small>${esc(o.description)}</small></span></label>`)
         .join("")}</fieldset>
+      <fieldset class="pk-where" data-where>${whereHTML()}</fieldset>
       <div class="pk-form-actions"><button type="submit" class="text-btn">Add technique</button><button type="button" class="text-btn pk-cancel">Cancel</button></div>
     </form>`;
     slot.querySelector<HTMLInputElement>('[name="name"]')!.focus();
@@ -445,7 +488,7 @@ export function mountPicker(
     }
     if (t.closest(".pk-form")) return; // the form owns its keys; Enter submits it
     const chip = t.closest<HTMLElement>(".pk-chip");
-    if (chip && e.key === "Delete") return void (e.preventDefault(), removeTag(chip.dataset.tag!));
+    if (chip && e.key === "Delete") return void (e.preventDefault(), e.repeat || removeTag(chip.dataset.tag!));
     if (t.closest(".pk-chips, .pk-msg") && (e.key === "Enter" || e.key === " ")) return; // their own buttons
     const digit = text ? null : digitOf(e);
     if (digit) {
@@ -499,10 +542,15 @@ export function mountPicker(
   el.addEventListener("change", (e) => {
     const r = e.target as HTMLInputElement;
     if (r.type !== "radio") return;
-    const id = r.closest<HTMLElement>(".pk-domains")?.dataset.tech;
-    if (!id) return;
-    S.branch.set(id, r.value);
-    const i = tickOf(id);
+    if (r.name === "operation") {
+      pickOp(r.value);
+      slot.querySelector("[data-where]")!.innerHTML = whereHTML();
+      return;
+    }
+    const asked = rowOf(r.closest<HTMLElement>(".pk-domains"));
+    if (!asked) return;
+    S.branch.set(keyOf(asked), r.value);
+    const i = tickOf(asked);
     if (i >= 0) S.ticks[i] = { ...S.ticks[i], branchId: r.value };
   });
 
@@ -529,10 +577,11 @@ export function mountPicker(
     if (card.classList.contains("pk-new")) return openForm();
     S.nav = true;
     S.hi = [...grid.querySelectorAll(".pk-card")].indexOf(card);
-    if (t.classList.contains("pk-tick")) return toggleTick(card.dataset.tech);
+    if (t.classList.contains("pk-tick")) return toggleTick(card);
+    const r = rowOf(card);
     renderCards();
     // Not a dblclick event: the repaint above removes its target, so the browser never sends one.
-    if (e.detail === 2) applyCard(card.dataset.tech!);
+    if (e.detail === 2 && r) applyCard(r);
   });
 
 
@@ -568,7 +617,7 @@ export function mountPicker(
   renderCards();
   renderChips();
   root.append(el);
-  opsEl.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  focusOps();
   void demoFor(api).then((d) => {
     if (S.closed) return;
     S.demo = d;

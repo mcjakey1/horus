@@ -582,6 +582,38 @@ describe("openLightbox", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("s11: with a list, Left and Right step through it, unless a region or a zoomed picture takes them", async () => {
+    lb.close();
+    const tags = [{ id: "t", operationId: "group", region: { x: 0, y: 0, w: 0.5, h: 0.5 }, suggested: false }];
+    const refs = [ref("r", []), ref("s", tags), ref("u", [])];
+    store = createStore({ root: "C:\\lib", references: refs, links: [], boards: [], warning: null, taxonomyReadOnly: false }, taxonomy);
+    lb = openLightboxWithPicker(api, store, "s", { list: ["r", "s", "u"] });
+    stubStage();
+    const name = () => $(".lightbox").getAttribute("aria-label");
+    const press = (k: string) => key(k, {}, $(".lb-stage"));
+    press("Enter"); // a region is being drawn
+    press("ArrowRight");
+    expect([name(), $(".lb-draft").style.left]).toEqual(["Lightbox: Plate s", expect.stringMatching(/^3[0-9]/)]);
+    press("Escape");
+    key("Enter", {}, $(".lb-box")); // a region is selected
+    press("ArrowRight");
+    expect(name()).toBe("Lightbox: Plate s");
+    press("Escape");
+    press("Escape");
+    for (let i = 0; i < 4; i++) press("+"); // wider than the stage: they pan
+    press("ArrowRight");
+    expect(name()).toBe("Lightbox: Plate s");
+    press("0");
+    press("ArrowRight");
+    expect(name()).toBe("Lightbox: Plate u");
+    stubStage();
+    press("ArrowRight"); // the last one: nothing, and no region begins
+    expect([name(), $(".lb-draft").hidden]).toEqual(["Lightbox: Plate u", true]);
+    press("ArrowLeft");
+    expect(name()).toBe("Lightbox: Plate s");
+    expect($(".lb-keys").textContent).toContain("← and → show the previous and next picture");
+  });
+
   it("p and f work with Caps Lock and on other layouts", () => {
     key("F", { code: "KeyF" });
     expect($(".lb-fit").textContent).toBe("Fit whole");

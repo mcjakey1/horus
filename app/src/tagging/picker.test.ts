@@ -271,7 +271,7 @@ describe("technique picker", () => {
   });
 
   it("onApply: the tags go to the caller, never to addTags; title names the panel, and no one picture's chips show", async () => {
-    const onApply = vi.fn(), onDone = vi.fn();
+    const onApply = vi.fn(async () => true), onDone = vi.fn();
     const { el, api } = mount({ onApply, onDone, title: "Tag 3 pictures" }, { refs: [ref("r", [T1()])] });
     expect(el.getAttribute("aria-label")).toBe("Tag 3 pictures");
     expect(el.querySelector(".pk-title")!.textContent).toBe("Tag 3 pictures");
@@ -280,12 +280,13 @@ describe("technique picker", () => {
     cardOf(el, "chiaroscuro").click();
     applyBtn(el).click(); // already on "r": the caller decides, not this picture
     expect(onApply).toHaveBeenCalledWith([CHIARO]);
+    await flush();
     expect(onDone).toHaveBeenCalledTimes(1);
     expect(sent(api)).toHaveLength(0);
   });
 
   it("onApply: a new technique is added without a tag, then handed to the caller", async () => {
-    const onApply = vi.fn();
+    const onApply = vi.fn(async () => true);
     const { el, api } = mount({ onApply });
     key(row(el), "1");
     type(el, "Halo glow");
@@ -312,6 +313,68 @@ describe("technique picker", () => {
     for (const r of form.querySelectorAll<HTMLInputElement>('[name="domain"]'))
       expect(r.closest("label")!.textContent).toContain(seed.domains.find((d) => d.id === r.value)!.description);
     expect(form.textContent).toContain("You can move it later in the Tree.");
+  });
+
+  it("t12: a new technique needs only a name: the form opens with no operation chosen and starts on the last used one", async () => {
+    const first = mount();
+    key(row(first.el), "3");
+    key(row(first.el), "Enter"); // the last used operation is now Sequence
+    await flush();
+    const { el, api } = mount();
+    expect(chosen(el)).toBeUndefined();
+    type(el, "Halo glow");
+    newCard(el)!.click();
+    const form = el.querySelector<HTMLFormElement>(".pk-form")!;
+    const picks = [...form.querySelectorAll<HTMLInputElement>('[name="operation"]')];
+    expect(picks.map((r) => r.value)).toEqual(seed.operations.map((o) => o.id));
+    for (const r of picks) expect(r.closest("label")!.textContent).toContain(seed.operations.find((o) => o.id === r.value)!.description);
+    expect(picks.find((r) => r.checked)!.value).toBe("sequence");
+    expect(form.textContent).toContain("Only a name is needed. You can move it later in the Tree.");
+    picks[3].click(); // Infer: what it is about follows
+    expect(form.querySelector<HTMLInputElement>('[name="domain"]:checked')!.value).toBe("semantic");
+    expect(form.querySelector<HTMLInputElement>('[name="name"]')!.value).toBe("Halo glow");
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(vi.mocked(api.addTechnique).mock.calls[0]).toEqual([
+      { name: "Halo glow", description: "", operationId: "infer", domainId: "semantic" },
+      { refId: "r" },
+    ]);
+  });
+
+  /** Silhouette under a second operation, Group, too. */
+  const twoOps = (): Taxonomy => {
+    const b = seed.branches.find((x) => x.operationId === "group")!;
+    return { ...seed, branchTechniques: [...seed.branchTechniques, { branchId: b.id, techniqueId: "silhouette" }] };
+  };
+  const own = () => seed.branchTechniques.find((l) => l.techniqueId === "silhouette")!.branchId;
+  const ownOp = () => seed.branches.find((b) => b.id === own())!.operationId;
+
+  it("typing with no operation chosen finds techniques of every operation; Enter uses the technique's own", async () => {
+    const region = { x: 0, y: 0, w: 0.5, h: 0.5 };
+    const { el, api } = mount({ region });
+    type(el, "silhou");
+    expect(chosen(el)).toBeUndefined();
+    expect(cards(el)[0]).toBe("silhouette");
+    expect(hi(el)!.querySelector(".pk-cardop")!.textContent).toBe(seed.operations.find((o) => o.id === ownOp())!.plainLabel);
+    expect(applyBtn(el).disabled).toBe(false);
+    expect(applyBtn(el).textContent).toBe("Apply Silhouette");
+    key(search(el), "Enter");
+    expect(sent(api)).toEqual([["r", [{ operationId: ownOp(), techniqueId: "silhouette", branchId: own(), region }]]]);
+    await flush();
+    key(row(el), "1");
+    expect(el.querySelector(".pk-cardop")).toBeNull(); // one operation: nothing to mark
+  });
+
+  it("a technique under two operations has a card for each, and ticks and Apply keep them apart (bulk too)", () => {
+    const onApply = vi.fn(async () => true);
+    const { el } = mount({ onApply }, { tax: twoOps() });
+    type(el, "silhouette");
+    const mine = () => [...el.querySelectorAll<HTMLElement>('.pk-card[data-tech="silhouette"]')];
+    expect(mine().map((c) => c.dataset.op).sort()).toEqual([ownOp(), "group"].sort());
+    const card = (op: string) => mine().find((c) => c.dataset.op === op)!;
+    card("group").querySelector<HTMLElement>(".pk-tick")!.click();
+    expect([card("group"), card(ownOp())].map((c) => c.classList.contains("is-ticked"))).toEqual([true, false]);
+    applyBtn(el).click();
+    expect(onApply).toHaveBeenCalledWith([expect.objectContaining({ operationId: "group", techniqueId: "silhouette" })]);
   });
 
   it("custom_domain_listed: a branch to a new domain appears in the form's choices", () => {

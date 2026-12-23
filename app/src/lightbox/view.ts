@@ -73,7 +73,7 @@ export function openLightbox(
     </div>
     <div class="lb-over"><div class="lb-acts" role="group" hidden><b></b><button type="button" class="text-btn" data-act="change">Change…</button><button type="button" class="text-btn" data-act="own">Use on its own</button><button type="button" class="text-btn" data-act="delete" aria-keyshortcuts="Delete">Delete</button></div><div class="lb-saidrow"><p class="lb-said" role="status"></p><button type="button" class="text-btn lb-go" hidden>Open it</button></div></div>
     <aside class="lb-side" aria-label="Tag the region"></aside>
-    <div class="lb-bar"><p class="lb-hint" id="lb-hint">Drag to tag a region · v value · Esc closes</p><details class="lb-keys"><summary>Keys</summary><p>Enter, then the arrows (Shift resizes), then Enter tags a region · a click on a region, or Tab and Enter, selects it; Delete deletes it · wheel or + − zooms; on a tall picture at full width the wheel scrolls and Ctrl+wheel zooms · 1 is 100%, 0 the whole picture, f its full width or height · Space+drag pans, and so do the arrows, Page Up and Page Down · o shows or hides the regions · v value view · p plays or pauses an animation · Esc closes</p></details><span class="lb-back" role="group" aria-label="Backdrop" hidden>${BACKDROPS.map(([k, l]) => `<button type="button" data-back="${k}" aria-label="${l}" title="${l} backdrop" aria-pressed="${k === "grey"}"></button>`).join("")}</span>${ANIM_HTML}${deps.steps ? `<button type="button" class="text-btn lb-prev"${deps.steps.prev ? "" : " disabled"}>Previous</button><button type="button" class="text-btn lb-next"${deps.steps.next ? "" : " disabled"}>Next</button>` : ""}<button type="button" class="text-btn lb-fit" aria-keyshortcuts="f">Fit width</button><button type="button" class="lb-zoom" title="Switch between 100% (1 picture pixel = 1 screen pixel) and the whole picture">100%</button><span class="lb-size">${ref.width} × ${ref.height}</span><button type="button" class="text-btn lb-close">Close</button></div>`;
+    <div class="lb-bar"><p class="lb-hint" id="lb-hint">Drag to tag a region · v value · Esc closes</p><details class="lb-keys"><summary>Keys</summary><p>Enter, then the arrows (Shift resizes), then Enter tags a region · a click on a region, or Tab and Enter, selects it; Delete deletes it${deps.steps ? " · ← and → show the previous and next picture, unless a region is being drawn or is selected" : ""} · wheel or + − zooms; on a tall picture at full width the wheel scrolls and Ctrl+wheel zooms · 1 is 100%, 0 the whole picture, f its full width or height · Space+drag pans, and so do the arrows, Page Up and Page Down when the picture is larger than the screen · o shows or hides the regions · v value view · p plays or pauses an animation · Esc closes</p></details><span class="lb-back" role="group" aria-label="Backdrop" hidden>${BACKDROPS.map(([k, l]) => `<button type="button" data-back="${k}" aria-label="${l}" title="${l} backdrop" aria-pressed="${k === "grey"}"></button>`).join("")}</span>${ANIM_HTML}${deps.steps ? `<button type="button" class="text-btn lb-prev"${deps.steps.prev ? "" : " disabled"}>Previous</button><button type="button" class="text-btn lb-next"${deps.steps.next ? "" : " disabled"}>Next</button>` : ""}<button type="button" class="text-btn lb-fit" aria-keyshortcuts="f">Fit width</button><button type="button" class="lb-zoom" title="Switch between 100% (1 picture pixel = 1 screen pixel) and the whole picture">100%</button><span class="lb-size">${ref.width} × ${ref.height}</span><button type="button" class="text-btn lb-close">Close</button></div>`;
   const q = <T extends HTMLElement = HTMLElement>(s: string) => el.querySelector<T>(s)!;
   const stage = q(".lb-stage"), plateEl = q(".lb-plate"), img = q<HTMLImageElement>("img");
   const boxes = q(".lb-boxes"), draftEl = q(".lb-draft"), pendingEl = q(".lb-pending");
@@ -252,7 +252,7 @@ export function openLightbox(
         region: t.region,
         title: "Change this region",
         preset: [{ operationId: t.operationId }],
-        onApply: (tags) => void change(t.id, tags),
+        onApply: (tags) => change(t.id, tags),
       });
     }
     try {
@@ -276,14 +276,16 @@ export function openLightbox(
     }
   }
   /** The first choice replaces the tag; any others are added beside it on the same region. */
-  async function change(id: string, [first, ...more]: NewTag[]) {
-    if (!first) return;
+  async function change(id: string, [first, ...more]: NewTag[]): Promise<boolean> {
+    if (!first) return false;
     try {
       store.apply(await api.updateTag(refId, id, first));
       if (more.length) store.apply(await api.addTags(refId, more));
       say("Region changed.");
+      return true;
     } catch (e) {
       say(`Couldn't change it: ${e}`);
+      return false;
     }
   }
   /** The smallest region under the pointer. */
@@ -408,7 +410,7 @@ export function openLightbox(
         boxes.hidden = !boxes.hidden;
         return boxes.hidden ? select(null) : undefined;
       }
-      if (e.key === "Delete" || e.key === "Backspace") return void act("delete", t.dataset.tag ?? sel);
+      if (e.key === "Delete" || e.key === "Backspace") return void (e.repeat || act("delete", t.dataset.tag ?? sel));
       const zoom = ZOOM_KEYS[e.key];
       if (zoom) return void zoomBy(zoom);
       // A docked picker's digits pick operations: they never zoom (Task 8 F2: tagging at 416% went to 100%).
@@ -444,6 +446,9 @@ export function openLightbox(
     if (!d) return;
     e.preventDefault();
     const [dx, dy] = d;
+    // s11: with a list, ← and → step through it, unless a region or a picture wider than the stage takes them.
+    if (deps.steps && dx && !e.shiftKey && !draft && !from && !sel && t === stage && imgSize.w * cur().scale <= rect().width + 0.5)
+      return step(dx < 0 ? "prev" : "next");
     // R19: a draft takes the arrows; with none, they pan a picture larger than the stage, else they draft.
     if (!draft && overflows()) {
       const s = rect();
@@ -479,7 +484,7 @@ export function openLightbox(
     if (t.closest(".lb-fit")) return refit(fit === "fill" ? "whole" : "fill");
     if (t.closest(".lb-zoom")) return at100() ? refit("whole") : to100();
     if (t.closest(".anim-btn")) return motion?.toggle();
-    if (t.closest(".lb-go")) return void (made && deps.open?.(made));
+    if (t.closest(".lb-go")) return close(), deps.open?.(made!); // closed first: the new picture never opens behind it
     const what = t.closest<HTMLElement>("[data-act]")?.dataset.act;
     if (what) return void act(what);
     const back = t.closest<HTMLElement>("[data-back]");

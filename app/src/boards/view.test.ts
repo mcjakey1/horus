@@ -447,6 +447,53 @@ describe("mountBoards", () => {
     expect(document.activeElement).toBe($('[data-act="present"]'));
   });
 
+  it("after Next in the lightbox, closing it focuses the picture last shown", () => {
+    mount();
+    tileAt("r1").focus();
+    key(tileAt("r1"), "l");
+    $<HTMLButtonElement>(".lb-next").click();
+    key($(".lb-stage"), "Escape");
+    expect(document.activeElement).toBe(tileAt("r2"));
+  });
+
+  it("Open it in a board's lightbox closes the lightbox, then opens the new picture", async () => {
+    const region = { x: 0, y: 0, w: 0.5, h: 0.5 };
+    mount(undefined, [{ ...ref("r1"), tags: [{ id: "t", operationId: "x", region, suggested: false }] }, ref("r2"), ref("r3")], {
+      cropReference: vi.fn(async () => change({ references: [ref("n")], created: "n" })),
+    });
+    let behind = true;
+    openReference.mockImplementation(() => void (behind = !!document.querySelector(".lightbox")));
+    key(tileAt("r1"), "l");
+    key($(".lb-box"), "Enter");
+    $<HTMLButtonElement>('[data-act="own"]').click();
+    await flush();
+    $<HTMLButtonElement>(".lb-go").click();
+    expect(openReference).toHaveBeenCalledWith("n");
+    expect(behind).toBe(false);
+  });
+
+  it("a held Delete takes one picture off the board", () => {
+    mount();
+    const e = new KeyboardEvent("keydown", { key: "Delete", repeat: true, bubbles: true, cancelable: true });
+    tileAt("r1").dispatchEvent(e);
+    expect(api.setBoardMembers).not.toHaveBeenCalled();
+  });
+
+  it("quick edits wait their turn: each starts from the list the one before it left", async () => {
+    mount();
+    vi.mocked(api.setBoardMembers).mockImplementation(async (id, referenceIds) => {
+      await flush();
+      return change({ boards: [{ id, name: "Harbour", referenceIds }] });
+    });
+    const r1 = tileAt("r1");
+    key(r1, "ArrowRight", { altKey: true });
+    key(r1, "ArrowRight", { altKey: true }); // the same picture, one more place
+    key(tileAt("r2"), "Delete");
+    for (let i = 0; i < 8; i++) await flush();
+    expect(vi.mocked(api.setBoardMembers).mock.calls.map((c) => c[1])).toEqual([["r2", "r1", "r3"], ["r2", "r3", "r1"], ["r3", "r1"]]);
+    expect(tiles()).toEqual(["r3", "r1"]);
+  });
+
   it("L opens the lightbox on the tile", () => {
     mount();
     tileAt("r2").focus();
