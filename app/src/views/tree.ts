@@ -109,6 +109,7 @@ export function mountTree(
   let zoomed: string | null = null; // the one branch drawn, chosen in the side panel; null is the whole tree
   let fitted: string | null = null; // the `zoomed` the camera last fitted
   let g: TaxGraph = buildTaxGraph(data.get());
+  let drawn = g; // what the canvas shows: `g`, or the zoomed branch with its first few pictures
   let shown = false;
   let stale = false;
   let fitOnShow = false;
@@ -152,7 +153,7 @@ export function mountTree(
       focusCanvas: () => stage.querySelector("canvas")?.focus(),
     });
     if (!scene) return;
-    const view = zoomed && g.nodes.has(zoomed) ? oneBranch(g, zoomed, s.inScope) : g;
+    const view = (drawn = zoomed && g.nodes.has(zoomed) ? oneBranch(g, zoomed, s.inScope) : g);
     const placed = view === g ? layoutTree(g) : layoutBranch(view);
     const rows = labelRows(view, placed); // labels on 3 staggered rows in each band (I1)
     const path = pathOf(g, sel);
@@ -275,9 +276,11 @@ export function mountTree(
       move: (dir) => {
         // Out-of-scope references are stepped over in the same direction (Plan 4 T6 M3); a refused
         // first child walks on to its next sibling. Parents are never references, so never refused.
+        // So are the pictures a zoomed technique has but doesn't draw.
         const step = dir === "child" ? "next" : dir;
+        const skip = (id: string) => refused(id) || (id.startsWith("ref:") && !drawn.nodes.has(id));
         let next = move(g, sel, dir);
-        for (let n = g.nodes.size; next && refused(next) && n > 0; n--) next = move(g, next, step);
+        for (let n = g.nodes.size; next && skip(next) && n > 0; n--) next = move(g, next, step);
         if (next) select(next);
       },
       // With a selection, Enter is the scene's: it emits `activate` (carry-in 1). With none, Enter

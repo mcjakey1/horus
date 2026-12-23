@@ -155,6 +155,21 @@ describe("Tree view", () => {
     expect(drawn()).toContain("op:group");
   });
 
+  it("in a zoomed branch the arrow keys stay on the pictures that are drawn", () => {
+    const many = Array.from({ length: 7 }, (_, i) => refOf(`m${i}`, [tagOf(seed, { tech: "chiaroscuro" })]));
+    src.set({ ...snap(seed, many), version: 1 });
+    fake.emit("select", "op:differentiate");
+    host.querySelector<HTMLElement>('.insp [data-sel="br:differentiate.feature"]')!.click();
+    fake.emit("select", "tech:chiaroscuro");
+    key("ArrowDown");
+    const drawn = refIds(fake.last());
+    expect(drawn).toHaveLength(4);
+    for (let i = 0; i < 6; i++) {
+      key("ArrowRight");
+      expect(drawn).toContain(fake.lastSel());
+    }
+  });
+
   it("t12: operations carry their plain label on the canvas", () => {
     expect(fake.last().find((n) => n.id === "op:differentiate")).toMatchObject({ label: "Stand out" });
   });

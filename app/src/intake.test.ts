@@ -339,6 +339,22 @@ describe("intake", () => {
       expect(body().querySelector("[data-dup-again]")).toBeNull();
     });
 
+    it("a double-click on Add anyway adds once; after a refusal it can be tried again", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(two());
+      api.addRepeats = vi.fn(async () => Promise.reject("os error 5"));
+      dropAt(1, 1, ["C:/in/Seq"]);
+      await flush();
+      again("0").click();
+      again("0").click();
+      expect(api.addRepeats).toHaveBeenCalledTimes(1);
+      await flush();
+      vi.mocked(api.importPaths).mockResolvedValueOnce(two());
+      dropAt(1, 1, ["C:/in/Seq"]);
+      await flush();
+      again("0").click();
+      expect(api.addRepeats).toHaveBeenCalledTimes(2);
+    });
+
     it("folderOf: the picked folder's name leads; a file picked by itself has none", () => {
       expect(folderOf("C:\\in\\Harbour\\night\\a.jpg", ["C:\\in\\Harbour\\"])).toBe("Harbour/night");
       expect(folderOf("C:/in/a.jpg", ["C:/in/a.jpg"])).toBeUndefined();

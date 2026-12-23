@@ -72,6 +72,50 @@ describe("search", () => {
     expect(list().querySelector("[data-all]")).toBeNull();
   });
 
+  it("Enter before the answer lands waits for it; a row or Show all of the last words is never opened", async () => {
+    const opened = vi.fn(), all = vi.fn();
+    document.addEventListener("horus:show-matches", all, { signal: life.signal });
+    mountSearch(document.body, api, { ...base(), onReference: opened }, life.signal);
+    answer({ hits: refHits("old"), references: ["old", "x", "y"] });
+    await type("harbour");
+    let land!: (r: SearchResult) => void;
+    vi.mocked(api.search).mockReturnValue(new Promise((r) => (land = r)));
+    await type("gulls"); // the rows for "harbour" are still up
+    list().querySelector<HTMLElement>('[data-r="old"]')!.click();
+    list().querySelector<HTMLElement>("[data-all]")!.click();
+    press("Enter");
+    expect([opened.mock.calls, all.mock.calls]).toEqual([[], []]);
+    land({ hits: refHits("new"), techniques: 0, references: ["new"] });
+    await settle(0);
+    expect(opened.mock.calls).toEqual([["new"]]);
+    expect(list().hidden).toBe(true);
+  });
+
+  it("an Enter that waits is forgotten when more is typed", async () => {
+    const opened = vi.fn();
+    mountSearch(document.body, api, { ...base(), onReference: opened }, life.signal);
+    answer({ hits: refHits("a"), references: ["a"] });
+    box().value = "gul";
+    box().dispatchEvent(new Event("input"));
+    press("Enter");
+    await type("gulls");
+    expect(opened).not.toHaveBeenCalled();
+    press("Enter");
+    expect(opened).toHaveBeenCalledWith("a");
+  });
+
+  it("a dropped picture's results open with Enter and with a click", async () => {
+    const opened = vi.fn();
+    const h = mountSearch(document.body, api, { ...base(), onReference: opened }, life.signal);
+    answer({ hits: refHits("old"), references: ["old"] });
+    await type("harbour");
+    h.beginDrop()({ ids: ["d1", "d2"] });
+    press("Enter");
+    h.beginDrop()({ ids: ["d1", "d2"] });
+    list().querySelector<HTMLElement>('[data-r="d2"]')!.click();
+    expect(opened.mock.calls).toEqual([["d1"], ["d2"]]);
+  });
+
   it("s10: says when more techniques match than are listed", async () => {
     mountSearch(document.body, api, base(), life.signal);
     const hits: Hit[] = [{ kind: "technique", id: "t1", operationId: "op", count: 1 }, { kind: "technique", id: "t2", operationId: "op", count: 1 }];

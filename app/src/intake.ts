@@ -216,16 +216,18 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
   };
 
   /** "Add anyway" (s1): the same picture as a reference of its own, under the file's own name. One undo step. */
+  let adding = false; // a double-click adds once
   function addAgain(index: number | null) {
     const cur = last;
-    if (!cur) return;
+    if (!cur || adding) return;
     const rows = dupRows(cur.report, store, cur.meta, cur.again).filter((d) => !d.added && (index === null || d.index === index));
     if (!rows.length) return;
     const items = rows.map((d) => {
       const folder = folderOf(cur.report.duplicates[d.index][0], cur.roots);
       return { refId: d.existingId, title: d.file, ...(folder ? { folder } : {}) };
     });
-    api.addRepeats(items).then((c) => {
+    adding = true;
+    api.addRepeats(items).finally(() => (adding = false)).then((c) => {
       const fresh = c.references.filter((r) => !store.refs.has(r.id));
       rows.forEach((d, k) => fresh[k] && cur.again.set(d.index, fresh[k].id));
       store.apply(c);

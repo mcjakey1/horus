@@ -48,6 +48,8 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   let board: string | null = null; // the scope `found` was searched under
   let similar: "pending" | SimilarResults | null = null; // option B's group, null when absent
   let dropped = false; // the group answers an image, not words: no English hint
+  let stale = false; // the rows still up are for the words before these: never opened
+  let asked = false; // Enter came before these words' answer: its first row opens when it lands
   let timer: ReturnType<typeof setTimeout> | undefined;
   let live: HTMLElement | null = null; // option B's count for screen readers, made on first use
 
@@ -57,6 +59,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     similar = null;
     found = null;
     activeId = null;
+    stale = asked = false;
     announce("");
     ul.hidden = true;
     ul.innerHTML = ""; // nothing stale, option B's group included, waits in the hidden listbox
@@ -138,6 +141,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   }
 
   function paint() {
+    stale = false;
     ul.innerHTML = answer() + group();
     applyCss(ul);
     // Option B can land after an arrow key: keep that option selected, else the first.
@@ -158,7 +162,8 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     const mine = ++seq;
     found = null; // a new query: nothing of the last one's answer shows
     activeId = null;
-    dropped = false;
+    dropped = asked = false;
+    stale = true;
     // R16: option B waits for typing to pause; the group says so meanwhile.
     const findSimilar = hooks.similar;
     similar = findSimilar ? "pending" : null;
@@ -181,6 +186,8 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     if (mine !== seq || under !== board) return;
     found = got;
     paint();
+    if (asked) choose(selected());
+    asked = false;
   }
 
   // The drop target has no keyboard path of its own: the Reference view's "Looks similar" tab
@@ -202,7 +209,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
 
   function move(d: number) {
     const opts = [...ul.querySelectorAll<HTMLLIElement>("li[id]")];
-    if (!opts.length) return;
+    if (!opts.length || stale) return;
     const at = opts.findIndex((li) => li.id === activeId);
     const next = opts[(at + d + opts.length) % opts.length];
     activeId = next.id;
@@ -211,8 +218,9 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     next.scrollIntoView?.({ block: "nearest" });
   }
 
+  const selected = () => ul.querySelector<HTMLElement>('li[aria-selected="true"][id]');
   function choose(li: HTMLElement | null) {
-    if (!li) return;
+    if (!li || stale) return;
     const all = "all" in li.dataset && { ids: found!.references, label: searched() };
     input.value = "";
     close();
@@ -228,13 +236,17 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
       e.preventDefault();
       move(e.key === "ArrowDown" ? 1 : -1);
     }
-    if (e.key === "Enter") choose(ul.querySelector<HTMLElement>('li[aria-selected="true"][id]'));
+    if (e.key === "Enter") {
+      asked = stale;
+      choose(selected());
+    }
     if (e.key === "Escape") {
       input.value = "";
       close();
       input.blur();
     }
   }, { signal });
+  input.addEventListener("blur", () => (asked = false), { signal }); // gone elsewhere meanwhile
   ul.addEventListener("click", (e) => choose((e.target as Element).closest<HTMLElement>("li[id]")), { signal });
   // A pointer down anywhere outside the search closes the list (a dropped image's list too).
   document.addEventListener("pointerdown", (e) => {
