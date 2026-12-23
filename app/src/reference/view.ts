@@ -13,6 +13,7 @@ import { opInk, opLabel } from "../ops";
 import { mountSearch, type SearchHandle } from "../search";
 import type { Store, StoreEvent } from "../store";
 import { mountPicker } from "../tagging/picker";
+import { toggleValue } from "../value";
 import { type Filter, matchesFilter, toggle } from "./filter";
 import { drawLeaders, highlight } from "./leaders";
 import { tileHTML } from "./tile";
@@ -605,11 +606,8 @@ export function mountReference(
     // The picker, the lightbox and text fields own their keys (Plan 2 Global Constraints).
     if ((e.target as Element).closest?.(".picker, .lightbox, .link-editor, .board-menu, input, textarea, [contenteditable]")) return;
     if (e.key === "/") $<HTMLInputElement>("#q")!.focus();
-    else if (e.key === "v") {
-      const c = $<HTMLInputElement>("#value")!;
-      c.checked = !c.checked;
-      c.dispatchEvent(new Event("change"));
-    } else if (e.key === "Escape") {
+    else if (e.key === "v") toggleValue();
+    else if (e.key === "Escape") {
       S.pinned = null;
       hot(null);
       syncPins();

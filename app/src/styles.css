@@ -106,7 +106,7 @@ button:disabled { cursor: default; }
 .specimen.is-leaving { opacity: 0; transform: scale(.985); }
 .plate { position: absolute; inset: 0; box-shadow: 0 1px 2px rgb(0 0 0 / .25), 0 14px 34px rgb(0 0 0 / .22); background: var(--card); }
 .plate img, .plate svg { width: 100%; height: 100%; display: block; object-fit: contain; }
-body.value .plate, body.value .t img, body.value .t svg { filter: url(#value-filter); }
+body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter: url(#value-filter); }
 .boxes { position: absolute; inset: 0; }
 .box { position: absolute; border: 1.5px solid var(--card-ink); outline: 1.5px solid rgb(0 0 0 / .8); transition: border-color .2s, outline-color .2s, box-shadow .2s; }
 .box[data-state="partial"] { border-style: dashed; outline-style: dashed; }
@@ -387,7 +387,6 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 .lb-stage { position: relative; margin: 20px 0 20px 20px; background: var(--card); overflow: hidden; cursor: crosshair; touch-action: none; user-select: none; }
 .lb-plate { position: absolute; box-shadow: 0 1px 2px rgb(0 0 0 / .25), 0 14px 34px rgb(0 0 0 / .22); }
 .lb-plate img { display: block; width: 100%; height: 100%; -webkit-user-drag: none; }
-.lightbox.is-value .lb-plate img { filter: url(#value-filter); }
 .lb-box, .lb-draft, .lb-pending { position: absolute; pointer-events: none; }
 .lb-box { border: 2px dotted var(--c); box-shadow: 0 0 0 1px rgb(0 0 0 / .8), inset 0 0 0 1px var(--card-ink); } /* a region tag: dotted, in its operation ink */
 .lb-draft { border: 1.5px solid var(--card-ink); box-shadow: 0 0 0 1.5px rgb(0 0 0 / .8); }
@@ -657,7 +656,6 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .cmp-tile { position: relative; width: min(420px, 100%); height: auto; aspect-ratio: 1; background: var(--card); } /* the plate is placed in % of it (final review I5) */
 .cmp-plate { position: absolute; box-shadow: 0 1px 2px rgb(0 0 0 / .25), 0 14px 34px rgb(0 0 0 / .22); }
 .cmp-plate img { display: block; width: 100%; height: 100%; }
-.cmp-tile.is-value img { filter: url(#value-filter); }
 .cmp-out { position: absolute; border: 2px dotted var(--c); box-shadow: 0 0 0 1px rgb(0 0 0 / .8), inset 0 0 0 1px var(--card-ink); pointer-events: none; } /* a region: dotted, in its operation ink */
 .cmp-out[hidden] { display: none; }
 .cmp-h { margin: 16px 0 6px; font: 400 12px/1.4 var(--sans); color: var(--ink-2); }

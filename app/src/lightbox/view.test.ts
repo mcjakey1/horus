@@ -65,6 +65,7 @@ beforeEach(() => {
 afterEach(() => {
   lb.close();
   document.body.innerHTML = "";
+  document.body.classList.remove("value");
 });
 
 describe("openLightbox", () => {
@@ -168,7 +169,7 @@ describe("openLightbox", () => {
     (document.activeElement as HTMLElement).blur(); // e.g. a click on empty panel space in a browser without the tabIndex
     expect(document.activeElement).toBe(document.body);
     key("v", {}, document.body);
-    expect($(".lightbox").classList.contains("is-value")).toBe(true); // handled by the lightbox
+    expect(document.body.classList.contains("value")).toBe(true); // handled by the lightbox
     expect(document.activeElement).toBe($(".lb-stage"));
     expect(behind.mock.calls.every(([e]) => (e.target as Element).closest?.(".lightbox"))).toBe(true); // nothing behind saw a body key
     (document.activeElement as HTMLElement).blur();
@@ -257,9 +258,9 @@ describe("openLightbox", () => {
 
   it("v_toggles_the_value_class", () => {
     key("v");
-    expect($(".lightbox").classList.contains("is-value")).toBe(true);
+    expect(document.body.classList.contains("value")).toBe(true);
     key("v");
-    expect($(".lightbox").classList.contains("is-value")).toBe(false);
+    expect(document.body.classList.contains("value")).toBe(false);
   });
 
   it("picker_keys_stay_in_the_picker", () => {
@@ -268,7 +269,7 @@ describe("openLightbox", () => {
     const input = side.querySelector("input")!;
     input.focus();
     key("v", {}, input);
-    expect($(".lightbox").classList.contains("is-value")).toBe(false);
+    expect(document.body.classList.contains("value")).toBe(false);
     // the picker cancels its own Esc (it closes itself), so the lightbox stays
     input.addEventListener("keydown", (e) => e.preventDefault());
     key("Escape", {}, input);

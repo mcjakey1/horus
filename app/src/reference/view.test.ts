@@ -184,7 +184,10 @@ describe("Reference view", () => {
     view.show("a");
     await settle();
   });
-  afterEach(() => view.destroy());
+  afterEach(() => {
+    view.destroy();
+    document.body.classList.remove("value");
+  });
 
   // ---------- Plan 5 Task 7: the onShow seam (R14) ----------
   it("calls onShow with every shown reference", async () => {
@@ -227,11 +230,11 @@ describe("Reference view", () => {
     const before = value.checked;
     const cmp = document.querySelector<HTMLElement>(".compare")!;
     cmp.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true, cancelable: true }));
-    expect(value.checked).toBe(before); // the Reference view's v did not fire
-    expect(cmp.querySelector(".cmp-tile")!.classList.contains("is-value")).toBe(true);
+    expect(value.checked).toBe(!before); // once, by Compare: one Value switch for every view
+    expect(cmp.querySelector(".cmp-value")!.getAttribute("aria-pressed")).toBe(String(!before));
     // a key that lands on <body> under the modal is not the Reference view's either
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true, cancelable: true }));
-    expect(value.checked).toBe(before);
+    expect(value.checked).toBe(before); // re-sent from Compare, so once here too
     cmp.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     expect(document.querySelector(".compare")).toBeNull();
     expect(document.querySelector("#ref-id")?.textContent).toBe("a"); // Esc closes; it never navigates
@@ -627,16 +630,16 @@ describe("Reference view", () => {
   it("l_opens_the_lightbox_and_v_stays_inside", () => {
     keyOn("l", document.body);
     expect($(".lightbox").getAttribute("aria-label")).toContain("Plate A");
-    const lbValue = () => $(".lightbox").classList.contains("is-value");
+    const lbValue = () => document.body.classList.contains("value"); // one switch for every view (p6)
     const before = lbValue(); // it starts from the Reference view's value state (body.value)
     expect(before).toBe(document.body.classList.contains("value"));
     const checked = $<HTMLInputElement>("#value").checked;
     keyOn("v");
     expect(lbValue()).toBe(!before);
-    expect($<HTMLInputElement>("#value").checked).toBe(checked); // the Reference view's checkbox is untouched
+    expect($<HTMLInputElement>("#value").checked).toBe(!checked); // the status bar's tick box says so
     keyOn("Escape");
     expect(document.querySelector(".lightbox")).toBeNull();
-    expect($<HTMLInputElement>("#value").checked).toBe(checked);
+    expect($<HTMLInputElement>("#value").checked).toBe(!checked);
   });
 
   it("lightbox_keys_never_reach_the_view_from_body", () => {
@@ -644,7 +647,7 @@ describe("Reference view", () => {
     const checked = $<HTMLInputElement>("#value").checked;
     (document.activeElement as HTMLElement).blur(); // a click on blank lightbox space
     keyOn("v", document.body);
-    expect($<HTMLInputElement>("#value").checked).toBe(checked);
+    expect($<HTMLInputElement>("#value").checked).toBe(!checked); // once, by the lightbox
     (document.activeElement as HTMLElement).blur();
     keyOn("t", document.body);
     expect(document.querySelector(".margin .picker")).toBeNull();
@@ -702,12 +705,12 @@ describe("Reference view", () => {
     expect(refId).toBe("a");
     expect(tags[0].operationId).toBe("differentiate");
     for (const [k, v] of Object.entries({ x: 0.1, y: 0.1, w: 0.3, h: 0.4 })) expect(tags[0].region![k as "x"]).toBeCloseTo(v, 6);
-    // the picker closed after tagging: focus is back in the lightbox, so v never reaches the Reference view
+    // the picker closed after tagging: focus is back in the lightbox, so v is heard once, there
     expect(document.querySelector(".lightbox .picker")).toBeNull();
     expect($(".lightbox").contains(document.activeElement)).toBe(true);
     const checked = $<HTMLInputElement>("#value").checked;
     keyOn("v");
-    expect($<HTMLInputElement>("#value").checked).toBe(checked);
+    expect($<HTMLInputElement>("#value").checked).toBe(!checked);
   });
 
   /** Opens the lightbox on "a" and drags a box, so a picker docks inside it. */

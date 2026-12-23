@@ -12,6 +12,7 @@ import { opInk, opLabel } from "../ops";
 import type { Box } from "../reference/tile";
 import type { Store } from "../store";
 import type { PickerOpts } from "../tagging/picker";
+import { toggleValue } from "../value";
 import { MIN_REGION, normRect, type Pt } from "./regions";
 import { fitView, hitRegion, panBy, plateOf, type View, zoomAt } from "./zoom";
 
@@ -47,7 +48,6 @@ export function openLightbox(
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", `Lightbox: ${ref.title}`);
   el.tabIndex = -1; // a click on blank lightbox space focuses the dialog root, never <body>; not a Tab stop
-  el.classList.toggle("is-value", document.body.classList.contains("value")); // starts as the artist was looking
   el.innerHTML = `
     <div class="lb-stage" tabindex="0" aria-label="${esc(ref.title)}. Drag a box, or press Enter and the arrow keys, to tag a region." aria-describedby="lb-hint">
       <div class="lb-plate"><img alt="${esc(ref.title)}" draggable="false"><div class="lb-boxes"></div><div class="lb-pending" hidden></div><div class="lb-draft" hidden></div></div>
@@ -236,7 +236,7 @@ export function openLightbox(
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+Z and friends reach the undo keys
     if (!isTextEntry(t)) {
-      if (e.key === "v") return void el.classList.toggle("is-value");
+      if (e.key === "v") return toggleValue();
       if (e.key === "o") return void (boxes.hidden = !boxes.hidden);
       const zoom = ZOOM_KEYS[e.key];
       if (zoom) return void zoomBy(zoom);

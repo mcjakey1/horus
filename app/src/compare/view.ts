@@ -11,6 +11,7 @@ import { mountLinkEditor } from "../links/editor";
 import { opInk, opLabel } from "../ops";
 import { type Box, tileBox } from "../reference/tile";
 import type { Store } from "../store";
+import { toggleValue, valueOn } from "../value";
 import { sides } from "./sides";
 
 const TILE = 420; // the N5 tile each plate letterboxes into (px)
@@ -36,7 +37,6 @@ export function mountCompare(
   let scored: Scored | null = null;
   let pending = true; // a scorePair request is out: the lists use the local intersection meanwhile
   let req = 0; // the latest request wins
-  let value = document.body.classList.contains("value"); // starts as the artist was looking (M7)
   let pointerSide: "a" | "b" = "a";
   let closed = false;
   let lightbox: { close(): void } | null = null;
@@ -90,7 +90,7 @@ export function mountCompare(
       <section class="cmp-side" data-side="${key}">
         <h2 class="cmp-title" title="${esc(r.title)}">${esc(r.title)}</h2>
         <button type="button" class="text-btn cmp-lb" data-lb="${key}" aria-label="Lightbox: ${esc(r.title)}">Lightbox</button>
-        <div class="cmp-tile${value ? " is-value" : ""}"><span class="cmp-plate"><img alt="${esc(r.title)}" src="${esc(api.assetUrl(r.thumb1024))}" draggable="false"></span><span class="cmp-out" hidden></span></div>
+        <div class="cmp-tile"><span class="cmp-plate"><img alt="${esc(r.title)}" src="${esc(api.assetUrl(r.thumb1024))}" draggable="false"></span><span class="cmp-out" hidden></span></div>
         ${only.length ? `<h3 class="cmp-h">Only here</h3><ul class="cmp-only">${only.map(techItem).join("")}</ul>` : ""}
         ${partial.length ? `<h3 class="cmp-h">Operation only</h3><ul class="cmp-partial">${partial.map(opItem).join("")}</ul>` : ""}
       </section>`;
@@ -100,7 +100,7 @@ export function mountCompare(
     body.innerHTML = `
       <header class="cmp-top">
         <p class="cmp-link"${link ? "" : " hidden"}>${link ? `Linked by you: “${esc(link.why)}”` : ""}</p>
-        <button type="button" class="text-btn cmp-value" aria-pressed="${value}" aria-keyshortcuts="v">Value view</button>
+        <button type="button" class="text-btn cmp-value" aria-pressed="${valueOn()}" aria-keyshortcuts="v">Value view</button>
         <button type="button" class="text-btn cmp-swap" aria-keyshortcuts="x">Swap</button>
         <button type="button" class="text-btn cmp-link-btn">${link ? "Edit link" : "Link these two"}</button>
         <button type="button" class="text-btn cmp-close">Close</button>
@@ -168,6 +168,7 @@ export function mountCompare(
     lightbox = openLightboxWithPicker(api, store, side === "a" ? A : B, {
       onClose: () => {
         lightbox = null;
+        syncValue(); // v works in the lightbox too
         if (!closed) el.focus();
       },
     });
@@ -200,11 +201,7 @@ export function mountCompare(
       (e.shiftKey ? last : first).focus();
     }
   }
-  function toggleValue() {
-    value = !value;
-    body.querySelectorAll(".cmp-tile").forEach((t) => t.classList.toggle("is-value", value));
-    body.querySelector(".cmp-value")?.setAttribute("aria-pressed", String(value));
-  }
+  const syncValue = () => body.querySelector(".cmp-value")?.setAttribute("aria-pressed", String(valueOn()));
   el.addEventListener("keydown", (e) => {
     if (e.isComposing || lightbox) return; // the lightbox over it owns the keys
     if (e.key === "Tab") return trap(e);
@@ -217,7 +214,7 @@ export function mountCompare(
       e.stopPropagation();
       return exit();
     }
-    if (e.key === "v") toggleValue();
+    if (e.key === "v") (toggleValue(), syncValue());
     else if (e.key === "x") swap();
     else if (e.key === "l" || e.key === "L") openLb();
   }, { signal });
@@ -226,7 +223,7 @@ export function mountCompare(
     if (t.closest(".cmp-close")) exit();
     else if (t.closest(".cmp-link-btn")) openLinkEditor();
     // Design review F3: the v, x and L keys as buttons too.
-    else if (t.closest(".cmp-value")) toggleValue();
+    else if (t.closest(".cmp-value")) (toggleValue(), syncValue());
     else if (t.closest(".cmp-swap")) swap();
     else if (t.closest(".cmp-lb")) openLb(t.closest<HTMLElement>(".cmp-lb")!.dataset.lb === "b" ? "b" : "a");
   }, { signal });
