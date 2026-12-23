@@ -34,22 +34,38 @@ pub fn without_rgb(bytes: &[u8]) -> std::result::Result<Option<DynamicImage>, Sk
         .from_buffered(Cursor::new(bytes))
         .map_err(bad)?;
     let (size, channels) = (image.layer_data.size, &image.layer_data.channel_data.list);
-    // The part after the last dot; the first match is the first layer's.
-    let named = |name: &str| {
-        channels
-            .iter()
-            .find(|c| c.name.to_string().rsplit('.').next() == Some(name))
+    // "ViewLayer.Combined.R": the layer, then the channel. The colours and the transparency
+    // come from one layer: the finished picture by its usual names, else the first with colour.
+    // ponytail: of a file in parts only the first part is read; ask each part's name if renders
+    // saved that way come up.
+    let names: Vec<String> = channels.iter().map(|c| c.name.to_string()).collect();
+    let split = |n: usize| names[n].rsplit_once('.').unwrap_or(("", &names[n]));
+    let find = |layer: &str, channel: &str| {
+        let at = (0..names.len()).find(|&n| split(n) == (layer, channel));
+        at.map(|n| &channels[n])
     };
-    let grey = named("Y").or(channels.first());
-    let grey = grey.ok_or_else(|| Skip::Unreadable("the EXR has no channels".into()))?;
-    let [r, g, b] = match (named("R"), named("G"), named("B")) {
-        (Some(r), Some(g), Some(b)) => [r, g, b],
-        _ => [grey; 3],
+    let colour = |layer: &str| Some([find(layer, "R")?, find(layer, "G")?, find(layer, "B")?]);
+    let finished = |layer: &str| {
+        let last = layer.rsplit('.').next().unwrap_or(layer).to_lowercase();
+        matches!(last.as_str(), "" | "combined" | "beauty" | "rgba")
     };
-    let alpha = named("A").filter(|a| !std::ptr::eq(*a, grey));
+    let layers = (0..names.len()).map(|n| split(n).0);
+    let layer = layers
+        .filter(|l| colour(l).is_some())
+        .min_by_key(|l| !finished(l));
+    let (layer, rgb) = match layer.and_then(|l| Some((l, colour(l)?))) {
+        Some(found) => found,
+        None => {
+            let grey = (0..names.len()).find(|&n| split(n).1 == "Y").unwrap_or(0);
+            let one = channels.get(grey);
+            let one = one.ok_or_else(|| Skip::Unreadable("the EXR has no channels".into()))?;
+            (split(grey).0, [one; 3])
+        }
+    };
+    let alpha = find(layer, "A").filter(|a| !std::ptr::eq(*a, rgb[0]));
     let mut out = Vec::with_capacity(size.area() * 4);
     for i in 0..size.area() {
-        out.extend([r, g, b].map(|c| c.sample_data.value_by_flat_index(i).to_f32()));
+        out.extend(rgb.map(|c| c.sample_data.value_by_flat_index(i).to_f32()));
         out.push(alpha.map_or(1.0, |a| a.sample_data.value_by_flat_index(i).to_f32()));
     }
     let img = Rgba32FImage::from_raw(size.width() as u32, size.height() as u32, out);
