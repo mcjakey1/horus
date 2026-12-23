@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Api, Change, Reference, Region, Tag, Taxonomy } from "../api";
+import type { Api, Change, LightboxSource, Reference, Region, Tag, Taxonomy } from "../api";
 import { createStore, type Store } from "../store";
 import type { PickerOpts } from "../tagging/picker";
 import { openLightbox } from "./view";
@@ -55,7 +55,7 @@ beforeEach(() => {
   opener.focus();
   store = createStore({ root: "C:\\lib", references: [R], links: [], boards: [], warning: null, taxonomyReadOnly: false }, taxonomy);
   api = {
-    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1200, height: 1600 })),
+    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1200, height: 1600, originalWidth: 1200, originalHeight: 1600, alpha: false })),
     assetUrl: (p: string) => `asset://${encodeURIComponent(p)}`,
   } as unknown as Api;
   openPicker = vi.fn<(o: PickerOpts) => void>();
@@ -330,12 +330,12 @@ describe("openLightbox", () => {
     await tick();
     expect(src()).toBe(api.assetUrl(R.thumb1024));
     expect(note()).toBe(true);
-    let late!: (s: { path: string; full: boolean; width: number; height: number }) => void;
+    let late!: (s: LightboxSource) => void;
     vi.mocked(api.lightboxSource).mockImplementationOnce(() => new Promise((r) => (late = r)));
     reopen();
     await tick();
     lb.close();
-    late({ path: "C:\\late.jpg", full: true, width: 1, height: 1 }); // an answer after close changes nothing and throws nothing
+    late({ path: "C:\\late.jpg", full: true, width: 1, height: 1, originalWidth: 1, originalHeight: 1, alpha: false }); // an answer after close changes nothing and throws nothing
     await tick();
     expect(document.querySelector(".lightbox")).toBeNull();
   });
@@ -368,7 +368,7 @@ describe("openLightbox", () => {
   });
 
   it("preview_note_for_a_preview_source", async () => {
-    vi.mocked(api.lightboxSource).mockResolvedValueOnce({ path: "C:\\cache\\r.png", full: false, width: 300, height: 400 });
+    vi.mocked(api.lightboxSource).mockResolvedValueOnce({ path: "C:\\cache\\r.png", full: false, width: 300, height: 400, originalWidth: 300, originalHeight: 400, alpha: false });
     lb.close();
     lb = openLightbox(api, store, "r", { openPicker });
     expect($(".lb-note").hidden).toBe(true);

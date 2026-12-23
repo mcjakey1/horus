@@ -77,7 +77,7 @@ async function rig(phase: SimilarPhase): Promise<Rig> {
     getSettings: vi.fn(async () => ({ lastLibrary: "C:\\lib", theme: "light" as const, findSimilar: "on" as const, introSeen: true })),
     getTaxonomy: vi.fn(async () => taxonomy),
     related: vi.fn(async () => []),
-    search: vi.fn(async () => [{ kind: "technique" as const, id: "backlight", operationId: "differentiate", count: 2 }]),
+    search: vi.fn(async () => ({ hits: [{ kind: "technique" as const, id: "backlight", operationId: "differentiate", count: 2 }], techniques: 1, references: [] })),
     assetUrl: (p: string) => `asset://${encodeURIComponent(p)}`,
     similarStatus: vi.fn(async () => status(phase)),
     onSimilarStatus: vi.fn(async (cb: (s: SimilarStatus) => void) => ((emit = cb), () => {})),

@@ -7,6 +7,9 @@
 <script type="module" src="/src/main.ts"></script>
 </head>
 <body>
+<!-- Value view: true luminance, so the weights apply to linear light (grayscale(1) weighs the
+     encoded values: pure red came out 54, not 127). -->
+<svg class="svg-defs" aria-hidden="true"><filter id="value-filter" x="0" y="0" width="100%" height="100%" color-interpolation-filters="linearRGB"><feColorMatrix type="matrix" values=".2126 .7152 .0722 0 0  .2126 .7152 .0722 0 0  .2126 .7152 .0722 0 0  0 0 0 1 0"/></filter></svg>
 <header class="top">
   <span class="brand">Horus</span>
   <nav class="tabs" aria-label="Views">

@@ -72,7 +72,7 @@ function fakeApi(): Api {
     getSettings: vi.fn(async () => ({ lastLibrary: "C:\\lib", theme: "light" as const, findSimilar: "on" as const, introSeen: true })),
     getTaxonomy: vi.fn(async () => taxonomy),
     related: vi.fn(async (id: string) => [{ id: id === "x1" ? "x2" : "x1", score: 0.5, sharedTechniques: ["halo"], sharedBranches: [branch.id] }]),
-    search: vi.fn(async () => [{ kind: "technique" as const, id: "halo", operationId: branch.operationId, count: 2 }, { kind: "reference" as const, id: "x1" }]),
+    search: vi.fn(async () => ({ hits: [{ kind: "technique" as const, id: "halo", operationId: branch.operationId, count: 2 }, { kind: "reference" as const, id: "x1" }], techniques: 1, references: ["x1"] })),
     assetUrl: (p: string) => `asset://${encodeURIComponent(p)}`,
     similarStatus: vi.fn(async () => status()),
     onSimilarStatus: vi.fn(async () => () => {}),
@@ -81,7 +81,7 @@ function fakeApi(): Api {
     similarByFile: vi.fn(async () => [{ id: "x1", score: 0.8 }]),
     demoExamples: vi.fn(async () => [{ techniqueId: "halo", title: TITLE, path: "C:\\demo\\a.jpg" }]),
     scorePair: vi.fn(async () => ({ id: "x2", score: 0.5, sharedTechniques: ["halo"], sharedBranches: [branch.id] })),
-    lightboxSource: vi.fn(async () => ({ path: "C:\\lib\\images\\x1.jpg", full: true, width: 300, height: 400 })),
+    lightboxSource: vi.fn(async () => ({ path: "C:\\lib\\images\\x1.jpg", full: true, width: 300, height: 400, originalWidth: 300, originalHeight: 400, alpha: false })),
   };
   return new Proxy(base as Api, {
     get: (t, k: string) => (k in t ? t[k as keyof Api] : ((t as unknown as Record<string, unknown>)[k] = vi.fn(async () => undefined))),

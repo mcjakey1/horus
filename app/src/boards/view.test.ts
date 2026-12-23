@@ -200,7 +200,7 @@ describe("mountBoards", () => {
   });
 
   describe("export", () => {
-    const report = (r: Partial<ExportReport>): ExportReport => ({ written: [], credits: "credits.txt", skipped: [], ...r });
+    const report = (r: Partial<ExportReport>): ExportReport => ({ written: [], credits: "credits.txt", skipped: [], folder: "D:\\out\\Board 2026-12-23", ...r });
     const notice = () => $("#import-notice [data-body]").textContent!.replace(/\s+/g, " ");
 
     it("picks a folder and exports to it; a cancelled pick calls nothing", async () => {

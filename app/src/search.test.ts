@@ -12,7 +12,7 @@ describe("search", () => {
   beforeEach(() => {
     document.body.innerHTML = `<div class="search"><input id="q"><ul id="q-results" role="listbox" hidden></ul></div>`;
     life = new AbortController();
-    api = { search: vi.fn(async () => []) } as unknown as Api;
+    api = { search: vi.fn(async () => ({ hits: [], techniques: 0, references: [] })) } as unknown as Api;
   });
   afterEach(() => life.abort());
 
@@ -48,10 +48,10 @@ describe("search", () => {
   });
 
   it("an arrow-key selection survives option B arriving (review 3)", async () => {
-    api = { search: vi.fn(async () => [
+    api = { search: vi.fn(async () => ({ hits: [
       { kind: "technique", id: "t1", operationId: "op", count: 1 },
       { kind: "technique", id: "t2", operationId: "op", count: 1 },
-    ]) } as unknown as Api;
+    ], techniques: 0, references: [] })) } as unknown as Api;
     const chosen = vi.fn();
     const hooks: SearchHooks = {
       techniqueName: (id) => id,

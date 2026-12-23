@@ -25,6 +25,12 @@ function reason(s: Skip): string {
       return "already inside the library folder";
     case "unsupported":
       return "not a supported image type";
+    case "raw":
+      return `a camera RAW with no preview Horus can show (${s.detail}): export a JPEG or TIFF and add that`;
+    case "heic":
+      return "a HEIC photo: export it as JPEG and add that";
+    case "rawPaired":
+      return `the RAW of ${s.detail}, which was added instead`;
     case "unreadable":
       return `could not be read (${s.detail})`;
     case "writeFailed":

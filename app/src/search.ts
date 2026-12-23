@@ -141,7 +141,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     }
     let found: Hit[] = [];
     try {
-      found = await api.search(q);
+      found = (await api.search(q)).hits;
     } catch {
       found = [];
     }

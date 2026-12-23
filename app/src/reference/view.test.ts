@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../../index.html?raw";
-import type { Api, Hit, ImportReport, ImportResult, LibraryView, Reference, Scored, Tag, Taxonomy } from "../api";
+import type { Api, Hit, ImportReport, ImportResult, LibraryView, Reference, Scored, SearchResult, Tag, Taxonomy } from "../api";
 import { summaryHTML } from "../importer";
 import { createStore, type Store } from "../store";
 import { mountReference } from "./view";
 import { makeOpenCompare } from "../compare/view";
+
+/** A search answer from its hits. */
+const found = (hits: Hit[]): SearchResult => ({
+  hits,
+  techniques: hits.filter((h) => h.kind === "technique").length,
+  references: hits.flatMap((h) => (h.kind === "reference" ? [h.id] : [])),
+});
 
 const tag = (id: string, operationId: string, techniqueId?: string, branchId?: string): Tag => ({
   id,
@@ -75,7 +82,7 @@ function fakeApi(): Api {
     related: vi.fn(async (id: string) => scored[id] ?? []),
     graphEdges: vi.fn(),
     importPaths: vi.fn(async () => imported([])),
-    search: vi.fn(async () => []),
+    search: vi.fn(async () => ({ hits: [], techniques: 0, references: [] })),
     getSettings: vi.fn(async () => ({ lastLibrary: "C:\\lib", theme: "light" as const, findSimilar: "unset" as const, introSeen: true })),
     setSettings: vi.fn(async () => {}),
     systemRamGb: vi.fn(async () => 16),
@@ -113,7 +120,15 @@ function fakeApi(): Api {
     deleteBoard: vi.fn(),
     exportBoard: vi.fn(),
     scorePair: vi.fn(),
-    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1, height: 1 })),
+    addTagsTo: vi.fn(),
+    trashReferences: vi.fn(),
+    restoreReferences: vi.fn(),
+    emptyTrash: vi.fn(),
+    addRepeats: vi.fn(),
+    cropReference: vi.fn(),
+    findDuplicates: vi.fn(),
+    mergeReferences: vi.fn(),
+    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1, height: 1, originalWidth: 1, originalHeight: 1, alpha: false })),
     intakeBusy: vi.fn(async () => {}),
     retrySave: vi.fn(async () => {}),
     exitWithoutSaving: vi.fn(async () => {}),
@@ -286,7 +301,7 @@ describe("Reference view", () => {
 
   it("ignores a search response that arrives after the field was cleared", async () => {
     let resolve!: (h: Hit[]) => void;
-    vi.mocked(api.search).mockImplementationOnce(() => new Promise<Hit[]>((r) => (resolve = r)));
+    vi.mocked(api.search).mockImplementationOnce(() => new Promise<SearchResult>((r) => (resolve = (h: Hit[]) => r(found(h)))));
     const q = document.querySelector<HTMLInputElement>("#q")!;
     q.value = "sil";
     q.dispatchEvent(new Event("input"));
@@ -853,14 +868,14 @@ describe("Reference view", () => {
     await settle();
     vi.mocked(api.related).mockClear();
     const q = $<HTMLInputElement>("#q");
-    vi.mocked(api.search).mockResolvedValue([{ kind: "reference", id: "b" }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "reference", id: "b" }]));
     q.value = "plate b";
     q.dispatchEvent(new Event("input"));
     await settle();
     $('#q-results li[data-r="b"]').click();
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(api.related).toHaveBeenCalledWith("b");
-    vi.mocked(api.search).mockResolvedValue([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]));
     q.value = "rhy";
     q.dispatchEvent(new Event("input"));
     await settle();
@@ -872,7 +887,7 @@ describe("Reference view", () => {
 
   // ---------- Task 9 carry-ins ----------
   it("filtered_ranked_refreshes_for_a_change_outside_the_focus (Task 11 carry-in)", async () => {
-    vi.mocked(api.search).mockResolvedValue([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "rhy";
     q.dispatchEvent(new Event("input"));
@@ -886,7 +901,7 @@ describe("Reference view", () => {
   });
 
   it("filtered_ranked_refreshes_when_a_ranked_reference_loses_its_tag (Task 11 carry-in)", async () => {
-    vi.mocked(api.search).mockResolvedValue([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "rhy";
     q.dispatchEvent(new Event("input"));
@@ -959,7 +974,7 @@ describe("Reference view", () => {
   });
 
   it("filter_from_search_and_empty_copy", async () => {
-    vi.mocked(api.search).mockResolvedValue([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]);
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "technique", id: "rhythm", operationId: "sequence", count: 0 }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "rhy";
     q.dispatchEvent(new Event("input"));
@@ -1295,7 +1310,7 @@ describe("board scope in the Reference view", () => {
 
   it("search reference hits keep only members", async () => {
     await scope(["a"]);
-    vi.mocked(api.search).mockResolvedValueOnce([{ kind: "reference", id: "b" }, { kind: "reference", id: "a" }]);
+    vi.mocked(api.search).mockResolvedValueOnce(found([{ kind: "reference", id: "b" }, { kind: "reference", id: "a" }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "plate";
     q.dispatchEvent(new Event("input"));
