@@ -29,8 +29,18 @@ thiserror = "2"
 tempfile = "3"
 blake3 = "1.8.7"
 walkdir = "2.5.1"
-qcms = "0.3.0"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif", "bmp", "tga", "hdr", "exr"] }
+# Picture decoding (artist update R1), pure Rust. The first four are what `image` itself uses:
+# raw CMYK and strict JPEG, CMYK TIFF, one-channel EXR, and every colour profile.
+zune-jpeg = "0.5.17"
+zune-core = "0.5"
+tiff = "0.11"
+exr = { version = "1.74", default-features = false }
+moxcms = "0.8"
+# No svgz and no writer; text needs system-fonts.
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+# The first page of a PDF. Its default features are the 14 standard fonts and the CJK maps.
+hayro = "0.10"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"

@@ -1,16 +1,16 @@
+use crate::decode::{self, Decoded};
+use crate::edit::Field;
 use crate::library::{image_path_in, images_dir, thumb_path_in};
 use crate::model::Reference;
 use crate::pending::Pending;
+use crate::previews;
 use image::codecs::jpeg::JpegEncoder;
-use image::metadata::Orientation;
-use image::{
-    DynamicImage, GenericImageView, ImageDecoder, ImageError, ImageFormat, ImageReader, Rgb,
-    RgbImage, RgbaImage, imageops,
-};
+use image::{ImageFormat, Rgb, RgbImage, RgbaImage, imageops};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +29,12 @@ pub enum Skip {
     Unreadable(String),
     TooLarge(u64),
     WriteFailed(String),
+    /// A camera RAW without a preview worth showing: its extension.
+    Raw(String),
+    /// Its extension.
+    Heic(String),
+    /// A RAW left out for the JPEG of the same shot: the JPEG's file name.
+    RawPaired(String),
 }
 
 /// Paths serialise as strings, tuples as arrays: `duplicates: [[path, existingId]]`.
@@ -43,12 +49,16 @@ pub struct ImportReport {
     pub restored: Vec<String>,
     /// Cancel stopped it between files (Plan 6 D15); what was imported before stays.
     pub cancelled: bool,
+    /// `(new, existing)` reference ids: the same pixels in a different file. Both are kept.
+    pub similar: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
 pub struct ImportOutcome {
     pub references: Vec<Reference>,
     pub report: ImportReport,
+    /// The file each new reference came from, by id.
+    pub sources: HashMap<String, PathBuf>,
 }
 
 /// What an import sets on every reference it makes, and the crash list it keeps.
@@ -56,11 +66,15 @@ pub struct ImportOutcome {
 pub struct Intake {
     /// In place of the file's name (a crop).
     pub title: Option<String>,
+    /// For a file that was not found in a picked folder.
     pub folder: Option<String>,
     pub note: Option<String>,
     pub source_url: Option<String>,
     /// `None` where a crash leaves no library worth recovering (the demo set).
     pub pending: Option<Pending>,
+    /// The stored file name of each known hash: a file that is gone is put back when the same
+    /// picture is imported again.
+    pub stored: HashMap<String, String>,
 }
 
 const THUMB_SIZES: [u32; 2] = [256, 1024];
@@ -86,11 +100,7 @@ pub fn import_paths_with(
     intake: &mut Intake,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> ImportOutcome {
-    let mut out = ImportOutcome {
-        references: vec![],
-        report: ImportReport::default(),
-    };
-    let mut batch: HashMap<String, String> = HashMap::new();
+    let mut skipped = vec![];
     // Never walk into the library itself (e.g. the user drops its parent folder), or its
     // thumbnails get imported as new references on every run. Created first so it can be
     // canonicalised; both sides are compared canonical (`\\?\` on Windows).
@@ -101,16 +111,19 @@ pub fn import_paths_with(
             .as_ref()
             .is_some_and(|lib| fs::canonicalize(p).is_ok_and(|c| c.starts_with(lib)))
     };
+    let mut picked: Vec<&PathBuf> = paths.iter().collect();
+    picked.sort_by(|a, b| natural(&a.to_string_lossy(), &b.to_string_lossy()));
     let mut files = vec![];
-    for path in paths {
+    for path in picked {
         if inside(path) {
-            out.report.skipped.push((path.clone(), Skip::InsideLibrary));
+            skipped.push((path.clone(), Skip::InsideLibrary));
             continue;
         }
         // Only folders need the check: a file can only be inside the library via a pruned one.
+        let name = |e: &walkdir::DirEntry| e.file_name().to_string_lossy().into_owned();
         let walk = WalkDir::new(path)
             .follow_links(true)
-            .sort_by_file_name()
+            .sort_by(move |a, b| natural(&name(a), &name(b)))
             .into_iter()
             .filter_entry(|e| !(e.file_type().is_dir() && inside(e.path())));
         for entry in walk {
@@ -119,23 +132,144 @@ pub fn import_paths_with(
                 Ok(_) => {}
                 Err(e) => {
                     let p = e.path().unwrap_or(path).to_path_buf();
-                    out.report
-                        .skipped
-                        .push((p, Skip::Unreadable(e.to_string())));
+                    skipped.push((p, Skip::Unreadable(e.to_string())));
                 }
             }
         }
     }
+    let mut out = import_files(root, known_hashes, files, paths, intake, progress);
+    skipped.append(&mut out.report.skipped);
+    out.report.skipped = skipped;
+    out
+}
+
+/// Imports `files` in this order. `picked`: the paths the artist chose, for each file's folder.
+pub fn import_files(
+    root: &Path,
+    known_hashes: &HashMap<String, String>,
+    files: Vec<PathBuf>,
+    picked: &[PathBuf],
+    intake: &mut Intake,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> ImportOutcome {
+    let mut out = ImportOutcome {
+        references: vec![],
+        report: ImportReport::default(),
+        sources: HashMap::new(),
+    };
+    let mut batch = Batch {
+        ids: HashMap::new(),
+        pixels: previews::by_pixels(root),
+    };
+    let (files, jpegs) = pair_raw(files);
     let total = files.len();
     for (done, file) in files.iter().enumerate() {
         if !progress(done, total) {
             out.report.cancelled = true;
             return out;
         }
-        guarded_import_one(root, known_hashes, &mut batch, file, intake, &mut out);
+        // The JPEG came first; only when it was no use is the RAW worth its place.
+        if let Some(jpeg) = jpegs.get(file)
+            && !out.report.skipped.iter().any(|(p, _)| p == jpeg)
+        {
+            let name = jpeg.file_name().unwrap_or_default().to_string_lossy();
+            let why = Skip::RawPaired(name.into_owned());
+            out.report.skipped.push((file.clone(), why));
+            continue;
+        }
+        let folder = folder_of(file, picked);
+        guarded_import_one(
+            root,
+            known_hashes,
+            &mut batch,
+            file,
+            folder,
+            intake,
+            &mut out,
+        );
     }
     progress(total, total);
     out
+}
+
+/// What this import has added so far, and every picture's pixels.
+struct Batch {
+    ids: HashMap<String, String>,
+    pixels: HashMap<String, Vec<String>>,
+}
+
+/// Lower case, without the dot.
+fn ext_of(path: &Path) -> String {
+    let ext = path.extension().unwrap_or_default();
+    ext.to_string_lossy().to_ascii_lowercase()
+}
+
+/// Each RAW with a JPEG of the same name beside it, and that JPEG, which is moved before it.
+fn pair_raw(files: Vec<PathBuf>) -> (Vec<PathBuf>, HashMap<PathBuf, PathBuf>) {
+    let shot = |p: &Path| {
+        let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+        (p.parent().map(Path::to_path_buf), stem.to_lowercase())
+    };
+    let is_jpeg = |p: &&PathBuf| matches!(ext_of(p).as_str(), "jpg" | "jpeg");
+    let jpegs: HashMap<_, PathBuf> = files
+        .iter()
+        .filter(is_jpeg)
+        .map(|p| (shot(p), p.clone()))
+        .collect();
+    let mut pairs = HashMap::new();
+    let (mut order, mut placed, mut moved) = (vec![], HashSet::new(), HashSet::new());
+    for file in files {
+        if decode::is_raw_ext(&ext_of(&file))
+            && let Some(jpeg) = jpegs.get(&shot(&file))
+        {
+            pairs.insert(file.clone(), jpeg.clone());
+            if placed.insert(jpeg.clone()) {
+                moved.insert(jpeg.clone());
+                order.push(jpeg.clone());
+            }
+        } else if moved.remove(&file) {
+            continue;
+        }
+        placed.insert(file.clone());
+        order.push(file);
+    }
+    (order, pairs)
+}
+
+/// "2" before "10", capitals ignored; equal names keep one order.
+fn natural(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        let (Some(&c), Some(&d)) = (x.peek(), y.peek()) else {
+            return x.peek().is_some().cmp(&y.peek().is_some()).then(a.cmp(b));
+        };
+        let order = if c.is_ascii_digit() && d.is_ascii_digit() {
+            let number = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                let digits: String =
+                    std::iter::from_fn(|| it.next_if(char::is_ascii_digit)).collect();
+                digits.trim_start_matches('0').to_string()
+            };
+            let (m, n) = (number(&mut x), number(&mut y));
+            m.len().cmp(&n.len()).then(m.cmp(&n)) // any length: no number type can overflow
+        } else {
+            x.next();
+            y.next();
+            c.to_lowercase().cmp(d.to_lowercase())
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+}
+
+/// Where a file sat inside the picked folder, its name first ("Harbour/night"), as
+/// `intake.ts` reads it too. `None` for a file picked by itself.
+fn folder_of(file: &Path, picked: &[PathBuf]) -> Option<String> {
+    let root = picked.iter().find(|r| *r != file && file.starts_with(r))?;
+    let below = file.strip_prefix(root).ok()?.parent()?;
+    let names = root.file_name().into_iter().chain(below.iter()); // a whole drive has no name
+    let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
+    (!names.is_empty()).then(|| names.join("/"))
 }
 
 /// A decoder panic on one file (a malformed image can trip one) skips that file and the
@@ -143,13 +277,14 @@ pub fn import_paths_with(
 fn guarded_import_one(
     root: &Path,
     known: &HashMap<String, String>,
-    batch: &mut HashMap<String, String>,
+    batch: &mut Batch,
     src: &Path,
+    folder: Option<String>,
     intake: &mut Intake,
     out: &mut ImportOutcome,
 ) {
     let warned = out.report.warnings.len();
-    let run = || import_one(root, known, batch, src, intake, out);
+    let run = || import_one(root, known, batch, src, folder, intake, out);
     // AssertUnwindSafe: on a panic nothing for this file has been pushed yet except
     // warnings (trimmed below); `batch` only changes after a successful store.
     if panic::catch_unwind(AssertUnwindSafe(run)).is_err() {
@@ -162,8 +297,9 @@ fn guarded_import_one(
 fn import_one(
     root: &Path,
     known: &HashMap<String, String>,
-    batch: &mut HashMap<String, String>,
+    batch: &mut Batch,
     src: &Path,
+    folder: Option<String>,
     intake: &mut Intake,
     out: &mut ImportOutcome,
 ) {
@@ -180,7 +316,7 @@ fn import_one(
     if len == 0 {
         return skip(report, Skip::Unreadable("empty file".into()));
     }
-    // Sniff before the copy, so a video or a PSD costs 64 bytes, not a copy into the library.
+    // Sniff before the copy, so a video or a HEIC costs one read, not a copy into the library.
     if let Err(why) = sniff(src) {
         return skip(report, why);
     }
@@ -190,31 +326,64 @@ fn import_one(
     };
     // ponytail: a duplicate costs one copy into a temp file (dropped here), the price of
     // hashing exactly the bytes we store.
-    if let Some(id) = known.get(&hash).or_else(|| batch.get(&hash)) {
+    if let Some(id) = known.get(&hash).or_else(|| batch.ids.get(&hash)) {
+        match put_back(root, tmp, &hash, intake) {
+            Ok(false) => {}
+            Ok(true) => report.warnings.push((src.to_path_buf(), PUT_BACK.into())),
+            Err(why) => return skip(report, why),
+        }
         report.duplicates.push((src.to_path_buf(), id.clone()));
         return;
     }
-    match store(root, src, tmp, &hash, intake, &mut report.warnings) {
-        Ok(r) => {
-            batch.insert(hash, r.id.clone());
+    let from = Origin { src, folder };
+    match store(root, from, tmp, &hash, intake, &mut report.warnings) {
+        Ok((r, pixels)) => {
+            let same = batch.pixels.entry(pixels).or_default();
+            let mut ids = same
+                .iter()
+                .filter_map(|h| known.get(h).or_else(|| batch.ids.get(h)));
+            if let Some(id) = ids.next() {
+                report.similar.push((r.id.clone(), id.clone()));
+            }
+            same.push(hash.clone());
+            batch.ids.insert(hash, r.id.clone());
             report.added.push(r.id.clone());
+            out.sources.insert(r.id.clone(), src.to_path_buf());
             out.references.push(r);
         }
         Err(why) => skip(report, why),
     }
 }
 
-/// Only the formats whose decoders `Cargo.toml` enables. Up to 64 bytes: a tiny GIF is shorter.
+const PUT_BACK: &str = "the library's own file was missing and is back in place";
+
+/// A known picture whose stored file is gone gets it back from this copy, which has the very
+/// same bytes, with its thumbnails. `true` when it did.
+fn put_back(root: &Path, tmp: NamedTempFile, hash: &str, intake: &Intake) -> Result<bool, Skip> {
+    let write_failed = |e: io::Error| Skip::WriteFailed(e.to_string());
+    let Some(file) = intake.stored.get(hash) else {
+        return Ok(false);
+    };
+    let Ok(dest) = image_path_in(root, file) else {
+        return Ok(false);
+    };
+    if dest.exists() {
+        return Ok(false);
+    }
+    tmp.as_file().sync_all().map_err(write_failed)?;
+    tmp.persist(&dest).map_err(|e| write_failed(e.error))?;
+    let d = decode_srgb(&dest)?;
+    write_thumbs(root, hash, &on_card(&d.rgba)).map_err(write_failed)?;
+    Ok(true)
+}
+
+/// Looks at the start of the file only, enough to refuse what no decoder here reads.
 fn sniff(src: &Path) -> Result<(), Skip> {
-    use image::ImageFormat::{Gif, Jpeg, Png, Tiff, WebP};
     let mut head = vec![];
     fs::File::open(src)
-        .and_then(|f| f.take(64).read_to_end(&mut head))
+        .and_then(|f| f.take(1 << 16).read_to_end(&mut head))
         .map_err(|e| Skip::Unreadable(e.to_string()))?;
-    match image::guess_format(&head) {
-        Ok(Jpeg | Png | WebP | Tiff | Gif) => Ok(()),
-        _ => Err(Skip::Unsupported("unrecognised file type".into())),
-    }
+    decode::detect(&head, &ext_of(src)).map(drop)
 }
 
 /// Copies `src` into a temp file in `dir`, hashing exactly the bytes written, so the stored
@@ -243,45 +412,59 @@ fn copy_and_hash(src: &Path, dir: &Path) -> Result<(NamedTempFile, String), Skip
     Ok((tmp, hasher.finalize().to_hex().to_string()))
 }
 
+/// Where a picture comes from.
+struct Origin<'a> {
+    src: &'a Path,
+    folder: Option<String>,
+}
+
+/// At most the length `set_field` accepts for `field`.
+pub(crate) fn capped(field: Field, v: Option<String>) -> Option<String> {
+    let max = field.cap().map_or(usize::MAX, |c| c.1);
+    v.map(|v| v.chars().take(max).collect())
+}
+
 /// Decodes the temp copy, writes both thumbnails, then fsyncs and renames the copy to
 /// `images/<hash>.<ext>`. Any failure or panic removes the thumbnails (`Thumbs`); the temp
-/// file deletes itself.
+/// file deletes itself. Also returns the hash of the pixels.
 fn store(
     root: &Path,
-    src: &Path,
+    from: Origin,
     tmp: NamedTempFile,
     hash: &str,
     intake: &mut Intake,
     warnings: &mut Vec<(PathBuf, String)>,
-) -> Result<Reference, Skip> {
+) -> Result<(Reference, String), Skip> {
     let unreadable = |e: io::Error| Skip::Unreadable(e.to_string());
+    let src = from.src;
     let mut f: &fs::File = tmp.as_file();
+    let mut bytes = vec![];
     f.seek(SeekFrom::Start(0)).map_err(unreadable)?;
-    let decoded = decode_srgb_from(io::BufReader::new(f))?;
-    let (width, height) = (decoded.width, decoded.height);
+    f.read_to_end(&mut bytes).map_err(unreadable)?;
+    let decoded = decode::decode(bytes, &ext_of(src))?;
     let warned = decoded.warnings.into_iter();
     warnings.extend(warned.map(|why| (src.to_path_buf(), why)));
-    let rgb = on_white(&decoded.rgba);
+    let pixels = previews::pixel_hash(&decoded.rgba);
+    let rgb = on_card(&decoded.rgba);
     drop(decoded.rgba);
 
-    let file = format!("{hash}.{}", decoded.format.extensions_str()[0]);
     let stem = || src.file_stem().map(|s| s.to_string_lossy().into_owned());
     let reference = Reference {
         id: hash.to_string(),
         title: intake.title.clone().or_else(stem).unwrap_or_default(),
-        creator: None,
-        year: None,
+        creator: capped(Field::Creator, decoded.meta.creator),
+        year: decoded.meta.year,
         source_url: intake.source_url.clone(),
-        credit: None,
+        credit: capped(Field::Credit, decoded.meta.copyright),
         note: intake.note.clone(),
-        file,
+        file: format!("{hash}.{}", decoded.ext),
         hash: hash.to_string(),
-        width,
-        height,
+        width: decoded.width,
+        height: decoded.height,
         added_at: now_iso(),
         tags: vec![],
-        folder: intake.folder.clone(),
-        animated: false,
+        folder: from.folder.or_else(|| intake.folder.clone()),
+        animated: decoded.animated,
     };
     let mut thumbs = Thumbs {
         root,
@@ -301,8 +484,9 @@ fn store(
         return Err(Skip::WriteFailed(e.to_string()));
     }
     thumbs.keep = true;
+    previews::record(root, hash, &pixels);
 
-    Ok(reference)
+    Ok((reference, pixels))
 }
 
 /// Saves pixels as a PNG in the library, as an import would. Returns its hash, and the new
@@ -329,68 +513,22 @@ pub fn store_pixels(
         .tempfile_in(&dir)
         .map_err(write_failed)?;
     tmp.write_all(&png).map_err(write_failed)?;
-    let r = store(root, Path::new("crop.png"), tmp, &hash, intake, &mut vec![])?;
+    let from = Origin {
+        src: Path::new("crop.png"),
+        folder: None,
+    };
+    let (r, _) = store(root, from, tmp, &hash, intake, &mut vec![])?;
     Ok((hash, Some(r)))
 }
 
-/// An image decoded to sRGB RGBA, oriented, alpha kept.
-pub struct Decoded {
-    pub rgba: RgbaImage,
-    pub width: u32,
-    pub height: u32,
-    /// `store` names `images/<hash>.<ext>` from it.
-    pub format: ImageFormat,
-    /// ICC and EXIF problems that did not stop the decode.
-    pub warnings: Vec<String>,
-}
-
-/// Sniffs the format, reads the ICC profile and the EXIF orientation (a warning on error),
-/// orients, converts to RGBA8 and then to sRGB (a warning on failure). Keeps alpha.
-pub fn decode_srgb_from<R: BufRead + Seek>(r: R) -> Result<Decoded, Skip> {
-    let reader = ImageReader::new(r)
-        .with_guessed_format()
-        .map_err(|e| Skip::Unreadable(e.to_string()))?;
-    let format = reader
-        .format()
-        .ok_or_else(|| Skip::Unsupported("unrecognised file type".into()))?;
-    let mut decoder = reader.into_decoder().map_err(decode_skip)?;
-    let mut warnings = vec![];
-    let icc = decoder.icc_profile().unwrap_or_else(|e| {
-        warnings.push(format!("could not read ICC profile: {e}"));
-        None
-    });
-    let orientation = decoder.orientation().unwrap_or_else(|e| {
-        warnings.push(format!("could not read EXIF orientation: {e}"));
-        Orientation::NoTransforms
-    });
-    let mut img = DynamicImage::from_decoder(decoder).map_err(decode_skip)?;
-    img.apply_orientation(orientation);
-    let (width, height) = img.dimensions();
-    let mut rgba = img.into_rgba8();
-    if let Some(icc) = icc
-        && let Err(why) = to_srgb(&icc, &mut rgba)
-    {
-        warnings.push(why);
-    }
-    Ok(Decoded {
-        rgba,
-        width,
-        height,
-        format,
-        warnings,
-    })
-}
-
-/// `decode_srgb_from` on a file. A file over `MAX_BYTES` is `Skip::TooLarge` and is not read.
+/// `decode::decode` on a file. A file over `MAX_BYTES` is `Skip::TooLarge` and is not read.
 pub fn decode_srgb(path: &Path) -> Result<Decoded, Skip> {
     let unreadable = |e: io::Error| Skip::Unreadable(e.to_string());
     let len = fs::metadata(path).map_err(unreadable)?.len();
     if len > MAX_BYTES {
         return Err(Skip::TooLarge(len));
     }
-    decode_srgb_from(io::BufReader::new(
-        fs::File::open(path).map_err(unreadable)?,
-    ))
+    decode::decode(fs::read(path).map_err(unreadable)?, &ext_of(path))
 }
 
 /// Writes every `THUMB_SIZES` thumbnail of `rgb`. On failure it removes both (`Thumbs`).
@@ -446,37 +584,19 @@ impl Drop for Thumbs<'_> {
     }
 }
 
-/// JPEG has no alpha: composite onto white so cut-outs don't sit on black.
-pub fn on_white(rgba: &RgbaImage) -> RgbImage {
+/// The N5 card the UI shows pictures on (`--card` in styles.css, `grey-card-n5` in DESIGN.md).
+const CARD: [u8; 3] = [0x77, 0x77, 0x76];
+
+/// JPEG has no alpha: a transparent picture lies on the grey card, where black and white marks
+/// both show.
+pub fn on_card(rgba: &RgbaImage) -> RgbImage {
     RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
         let [r, g, b, a] = rgba.get_pixel(x, y).0;
         let a = u16::from(a);
-        let over = |c: u8| ((u16::from(c) * a + 255 * (255 - a) + 127) / 255) as u8;
-        Rgb([over(r), over(g), over(b)])
+        let over =
+            |c: u8, card: u8| ((u16::from(c) * a + u16::from(card) * (255 - a) + 127) / 255) as u8;
+        Rgb([over(r, CARD[0]), over(g, CARD[1]), over(b, CARD[2])])
     })
-}
-
-fn decode_skip(e: ImageError) -> Skip {
-    match e {
-        ImageError::Unsupported(_) => Skip::Unsupported(e.to_string()),
-        _ => Skip::Unreadable(e.to_string()),
-    }
-}
-
-/// Converts RGBA8 in place to sRGB. On any failure the pixels are left untouched.
-fn to_srgb(icc: &[u8], rgba: &mut [u8]) -> Result<(), String> {
-    // qcms debug-asserts on non-RGB profiles given RGBA data, so only hand it RGB ones.
-    if icc.get(16..20) != Some(b"RGB ") {
-        return Err("ICC profile is not an RGB profile; colours left unconverted".into());
-    }
-    let src = qcms::Profile::new_from_slice(icc, false)
-        .ok_or("ICC profile could not be parsed; colours left unconverted")?;
-    let mut srgb = qcms::Profile::new_sRGB();
-    srgb.precache_output_transform();
-    let t = qcms::Transform::new(&src, &srgb, qcms::DataType::RGBA8, qcms::Intent::Perceptual)
-        .ok_or("ICC profile could not be converted to sRGB; colours left unconverted")?;
-    t.apply(rgba);
-    Ok(())
 }
 
 /// Longest side at most `size`; never upscales.
@@ -654,6 +774,11 @@ mod tests {
         let copy = outside.path().join("copy_of_small.jpg");
         fs::copy(fixture("small.jpg"), &copy).unwrap();
         let out = import(dir.path(), &[fixture("small.jpg"), copy.clone()]);
+        let copy = if copy < fixture("small.jpg") {
+            fixture("small.jpg")
+        } else {
+            copy
+        }; // sorted
         assert_eq!(out.references.len(), 1);
         let id = out.references[0].id.clone();
         assert_eq!(out.report.added, vec![id.clone()]);
@@ -681,10 +806,10 @@ mod tests {
         );
         assert_eq!(out.report.added.len(), 1);
         assert_eq!(out.report.skipped.len(), 2);
-        let (p, why) = &out.report.skipped[0];
-        assert_eq!(p, &fixture("fake.psd"));
-        assert!(matches!(why, Skip::Unsupported(_) | Skip::Unreadable(_)));
         let (p, why) = &out.report.skipped[1];
+        assert_eq!(p, &fixture("fake.psd"));
+        assert!(matches!(why, Skip::Unreadable(_)), "{why:?}");
+        let (p, why) = &out.report.skipped[0];
         assert_eq!(p, &fixture("empty.jpg"));
         assert!(matches!(why, Skip::Unreadable(_)));
         let files: Vec<_> = fs::read_dir(dir.path().join("images")).unwrap().collect();
@@ -739,7 +864,6 @@ mod tests {
         assert_eq!(out.references.len(), 1);
         assert_eq!(out.report.warnings.len(), 1);
         assert_eq!(out.report.warnings[0].0, fixture("bad_icc.png"));
-        // Rejected by qcms itself, not by the RGB-header guard.
         assert!(out.report.warnings[0].1.contains("could not be parsed"));
         let r = &out.references[0];
         assert!(thumb_path_in(dir.path(), &r.hash, 256).unwrap().is_file());
@@ -769,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn transparent_png_on_white() {
+    fn transparent_png_on_the_card() {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap(); // sources live outside the library
         let src = outside.path().join("cutout.png");
@@ -779,7 +903,7 @@ mod tests {
             .unwrap()
             .to_rgb8();
         let px = t.get_pixel(4, 4).0;
-        assert!(px.iter().all(|&c| c >= 253), "{px:?}");
+        assert!(px.iter().all(|&c| c.abs_diff(0x77) <= 2), "{px:?}");
     }
 
     #[test]
@@ -902,18 +1026,17 @@ mod tests {
     fn sniff_skips_without_copy() {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        // A minimal BMP header: a real image type, but no decoder for it is built in.
-        let bmp = outside.path().join("tiny.bmp");
-        let mut bytes = b"BM".to_vec();
-        bytes.resize(70, 0);
-        fs::write(&bmp, bytes).unwrap();
-        let out = import(dir.path(), &[fixture("fake.psd"), bmp.clone()]);
+        let (ico, mp4) = (outside.path().join("a.ico"), outside.path().join("b.mp4"));
+        fs::write(&ico, [0, 0, 1, 0, 1, 0, 16, 16]).unwrap();
+        let mp4_head = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
+        fs::write(&mp4, mp4_head).unwrap();
+        let out = import(dir.path(), &[ico.clone(), mp4.clone()]);
         assert!(out.references.is_empty());
         assert!(
             matches!(
                 out.report.skipped.as_slice(),
                 [(a, Skip::Unsupported(_)), (b, Skip::Unsupported(_))]
-                    if a == &fixture("fake.psd") && b == &bmp
+                    if a == &ico && b == &mp4
             ),
             "{:?}",
             out.report.skipped
@@ -981,7 +1104,7 @@ mod tests {
         let hash = &out.references[0].hash;
         let mine = tempfile::tempdir().unwrap();
         let d = decode_srgb(&fixture("small.jpg")).unwrap();
-        write_thumbs(mine.path(), hash, &on_white(&d.rgba)).unwrap();
+        write_thumbs(mine.path(), hash, &on_card(&d.rgba)).unwrap();
         for size in THUMB_SIZES {
             let read = |root: &Path| fs::read(thumb_path_in(root, hash, size).unwrap()).unwrap();
             assert!(read(mine.path()) == read(lib.path()), "{size} px differs");
@@ -1010,8 +1133,186 @@ mod tests {
         img.save(&png).unwrap();
         let d = decode_srgb(&png).unwrap();
         assert_eq!((d.width, d.height), (4, 3));
-        assert_eq!(d.format, ImageFormat::Png);
+        assert_eq!((d.ext, d.alpha), ("png", true));
         assert_eq!(d.rgba.get_pixel(1, 1).0[3], 0);
         assert_eq!(d.rgba.get_pixel(0, 0).0[3], 255);
+    }
+
+    // ---------- Artist update R1 ----------
+
+    use crate::decode::tests as made;
+
+    /// A folder with these files, by path below it.
+    fn folder(files: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in files {
+            let p = dir.path().join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, bytes).unwrap();
+        }
+        dir
+    }
+
+    /// A different small picture for each `n`.
+    fn dot(n: u8) -> Vec<u8> {
+        let img = RgbImage::from_pixel(4, 4, Rgb([n, 0, 0]));
+        made::encode(img, ImageFormat::Png)
+    }
+
+    fn titles(out: &ImportOutcome) -> Vec<&str> {
+        out.references.iter().map(|r| r.title.as_str()).collect()
+    }
+
+    #[test]
+    fn natural_order_in_folders_and_of_loose_files() {
+        let names = [
+            "p10.png",
+            "P2.png",
+            "p1.png",
+            "p02b.png",
+            "sub/s11.png",
+            "sub/s9.png",
+        ];
+        let files: Vec<_> = names.iter().zip(1..).map(|(n, i)| (*n, dot(i))).collect();
+        let (dir, lib) = (folder(&files), tempfile::tempdir().unwrap());
+        let out = import(lib.path(), &[dir.path().to_path_buf()]);
+        let want = ["p1", "P2", "p02b", "p10", "s9", "s11"];
+        assert_eq!(titles(&out), want);
+        let loose: Vec<_> = names.iter().map(|n| dir.path().join(n)).collect();
+        let out = import(tempfile::tempdir().unwrap().path(), &loose);
+        assert_eq!(titles(&out), want);
+        assert_eq!(
+            natural("a99999999999999999999999", "a100000000000000000000000"),
+            Ordering::Less
+        );
+        assert_eq!(natural("a", "a"), Ordering::Equal);
+    }
+
+    #[test]
+    fn each_file_keeps_its_folder() {
+        let files = [("a.png", dot(1)), ("night/deep/b.png", dot(2))];
+        let (dir, lib) = (folder(&files), tempfile::tempdir().unwrap());
+        let root = dir.path().join("night");
+        let mut paths = vec![root.clone(), dir.path().join("a.png")];
+        let out = import(lib.path(), &paths);
+        let folders = |o: &ImportOutcome| -> Vec<_> {
+            o.references
+                .iter()
+                .map(|r| (r.title.clone(), r.folder.clone()))
+                .collect()
+        };
+        let want = [("a".into(), None), ("b".into(), Some("night/deep".into()))];
+        assert_eq!(folders(&out), want);
+        // The crash list has each one's own too.
+        paths.pop();
+        let lib = tempfile::tempdir().unwrap();
+        fs::create_dir_all(lib.path()).unwrap();
+        let mut intake = Intake {
+            pending: Some(Pending::open(lib.path())),
+            ..Default::default()
+        };
+        import_paths_with(
+            lib.path(),
+            &HashMap::new(),
+            &paths,
+            &mut intake,
+            &mut |_, _| true,
+        );
+        let left = crate::pending::read(lib.path());
+        assert_eq!(left[0].folder.as_deref(), Some("night/deep"));
+        // A whole drive has no name.
+        #[cfg(windows)]
+        {
+            let of = |f: &str| folder_of(Path::new(f), &[PathBuf::from("D:\\")]);
+            assert_eq!(of("D:\\x\\a.png").as_deref(), Some("x"));
+            assert_eq!(of("D:\\a.png"), None);
+        }
+    }
+
+    #[test]
+    fn a_raw_beside_its_jpeg_is_left_out() {
+        let files = [
+            ("1.ARW", made::fake_raw(1200, 800)),
+            ("1.jpg", made::fixture("baseline.jpg")),
+            ("2.dng", made::fake_raw(1100, 800)),
+            ("3.jpg", b"\xff\xd8\xff not a picture".to_vec()),
+            ("3.nef", made::fake_raw(1300, 800)),
+            ("other/2.jpg", made::fixture("progressive.jpg")),
+        ];
+        let (dir, lib) = (folder(&files), tempfile::tempdir().unwrap());
+        let out = import(lib.path(), &[dir.path().to_path_buf()]);
+        let mut got = titles(&out);
+        got.sort_unstable();
+        assert_eq!(got, ["1", "2", "2", "3"]);
+        let skipped = &out.report.skipped;
+        let paired = Skip::RawPaired("1.jpg".into());
+        assert!(
+            skipped.contains(&(dir.path().join("1.ARW"), paired)),
+            "{skipped:?}"
+        );
+        assert_eq!(
+            skipped.len(),
+            2,
+            "and the bad JPEG, whose RAW is used: {skipped:?}"
+        );
+        let raw = out.references.iter().find(|r| r.title == "3").unwrap();
+        assert_eq!(raw.file, format!("{}.nef", raw.hash));
+        assert_eq!((raw.width, raw.height), (800, 1300));
+        let stored = fs::read(image_path_in(lib.path(), &raw.file).unwrap()).unwrap();
+        assert!(stored == files[4].1, "the RAW itself is kept untouched");
+    }
+
+    #[test]
+    fn new_skips_over_ipc() {
+        let json = |s: Skip| serde_json::to_value(s).unwrap();
+        let want = |kind: &str, detail: &str| serde_json::json!({"kind": kind, "detail": detail});
+        assert_eq!(json(Skip::Raw("nef".into())), want("raw", "nef"));
+        assert_eq!(json(Skip::Heic("heic".into())), want("heic", "heic"));
+        assert_eq!(
+            json(Skip::RawPaired("a.jpg".into())),
+            want("rawPaired", "a.jpg")
+        );
+    }
+
+    #[test]
+    fn metadata_fills_the_empty_fields_at_the_fields_lengths() {
+        let mut long = made::psd(&made::PSD, &[[1; 6]; 3]);
+        // The by-line of the made PSD, longer than `set_field` accepts.
+        let at = long.windows(6).position(|w| w == b"\0\x03Ana\x1c").unwrap();
+        let name = [&200u16.to_be_bytes()[..], &[b'x'; 200]].concat();
+        long.splice(at..at + 5, name);
+        let grow = |b: &mut [u8]| {
+            let n = u32::from_be_bytes(b[..4].try_into().unwrap()) + 197;
+            b[..4].copy_from_slice(&n.to_be_bytes());
+        };
+        grow(&mut long[30..34]); // all resources
+        let iptc = long.windows(6).position(|w| w == b"8BIM\x04\x04").unwrap();
+        // 197 more bytes make its length odd or even: pad as the format asks.
+        let len = u32::from_be_bytes(long[iptc + 8..iptc + 12].try_into().unwrap()) as usize;
+        grow(&mut long[iptc + 8..iptc + 12]);
+        assert_eq!(len % 2, 0, "so one byte of padding is due");
+        long.insert(iptc + 12 + len + 197, 0);
+        let all = u32::from_be_bytes(long[30..34].try_into().unwrap()) + 1;
+        long[30..34].copy_from_slice(&all.to_be_bytes());
+
+        let (dir, lib) = (folder(&[("name.psd", long)]), tempfile::tempdir().unwrap());
+        let out = import(lib.path(), &[dir.path().join("name.psd")]);
+        let r = &out.references[0];
+        assert_eq!(r.title, "name", "the title stays the file's name");
+        assert_eq!(r.creator.as_deref(), Some("x".repeat(120).as_str()));
+        assert_eq!(r.credit.as_deref(), Some("(c) A"));
+        assert_eq!(r.year, None);
+    }
+
+    #[test]
+    fn a_name_never_picks_a_type_an_import_does_not_write() {
+        let hash = "a".repeat(64);
+        let ok = |ext: &str| image_path_in(Path::new("x"), &format!("{hash}.{ext}")).is_ok();
+        for ext in ["jpg", "tiff", "psb", "svg", "pdf", "cr3", "srw"] {
+            assert!(ok(ext), "{ext}");
+        }
+        for ext in ["exe", "html", "js", "svgz", "heic", "json", "tmp"] {
+            assert!(!ok(ext), "{ext}");
+        }
     }
 }

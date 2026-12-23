@@ -5,10 +5,13 @@
 //! The sweep runs under the import gate (and, in `open_library`, the state lock): every library
 //! writer is excluded by one of the two, and Plan 5's indexer file is skipped by name.
 
-use crate::import::{decode_srgb, now_iso, on_white, write_thumbs};
+use crate::decode::Decoded;
+use crate::edit::Field;
+use crate::import::{capped, decode_srgb, now_iso, on_card, write_thumbs};
 use crate::library::{Library, image_path_in, images_dir, thumb_path_in};
 use crate::model::Reference;
 use crate::pending;
+use crate::previews;
 use crate::taxonomy::Taxonomy;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -90,41 +93,47 @@ pub fn check(lib: &Library) -> IntegrityReport {
     let root = &lib.root;
     let mut r = IntegrityReport::default();
     let mut known = HashSet::new();
-    for reference in &lib.data.references {
+    // A trashed picture shows its thumbnail in the Trash, but its file is not called lost.
+    let live = lib.data.references.iter().map(|r| (r, true));
+    let trash = lib.data.trash.iter().map(|t| (&t.reference, false));
+    for (reference, live) in live.chain(trash) {
         known.insert(reference.file.as_str());
         // A name Horus did not write is hidden from the window already (commands::visible).
         let Ok(original) = image_path_in(root, &reference.file) else {
             continue;
         };
         if !original.is_file() {
-            r.missing_originals.push(reference.id.clone());
+            if live {
+                r.missing_originals.push(reference.id.clone());
+            }
         } else if thumb_path_in(root, &reference.hash, 256).is_ok()
             && !has_thumbs(root, &reference.hash)
         {
             r.missing_thumbs.push(reference.id.clone());
         }
     }
-    // A trashed picture's file is not lost: it is in the Trash.
-    let trashed = || lib.data.trash.iter().map(|t| &t.reference);
-    known.extend(trashed().map(|x| x.file.as_str()));
+    let trashed = lib.data.trash.iter().map(|t| &t.reference);
     // A hash a reference already has, or a second file of one hash (another extension), is no
     // orphan to add: one reference per hash. Sorted first, so the kept file is stable.
     // Only files newer than library.json count (controller ruling): a crash leaves an image
     // written after the last save, while an undone import's image is older than the undo's
     // save, so it is not offered back on every open. An import in progress lists what it has
     // stored, and those count whatever their date: an edit may have saved library.json since.
+    // A library opened from its backup lost the saves after it, and with them every import
+    // since: then the date says nothing.
     let saved = fs::metadata(lib.root.join("library.json"))
         .and_then(|m| m.modified())
         .ok();
     let newer = |p: &Path| {
-        saved.is_none_or(|t| {
-            fs::metadata(p)
-                .and_then(|m| m.modified())
-                .is_ok_and(|m| m > t)
-        })
+        lib.recovered_from_backup
+            || saved.is_none_or(|t| {
+                fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|m| m > t)
+            })
     };
     let unfinished: HashSet<String> = pending::read(root).into_iter().map(|e| e.hash).collect();
-    let all = lib.data.references.iter().chain(trashed());
+    let all = lib.data.references.iter().chain(trashed);
     let mut hashes: HashSet<String> = all.map(|x| x.hash.clone()).collect();
     let mut files: Vec<(String, PathBuf)> = fs::read_dir(images_dir(root))
         .map(|d| {
@@ -152,20 +161,20 @@ pub fn check(lib: &Library) -> IntegrityReport {
     r
 }
 
-/// `(id, hash, file)`: decodes the original and writes both thumbnails. Returns the ids rebuilt.
-pub fn rebuild_thumbs(root: &Path, refs: &[(String, String, String)]) -> Vec<String> {
-    let mut done = vec![];
-    for (id, hash, file) in refs {
-        let rebuilt = image_path_in(root, file)
-            .map_err(|e| e.to_string())
-            .and_then(|p| decode_srgb(&p).map_err(|e| format!("{e:?}")))
-            .and_then(|d| write_thumbs(root, hash, &on_white(&d.rgba)).map_err(|e| e.to_string()));
-        match rebuilt {
-            Ok(()) => done.push(id.clone()),
-            Err(e) => eprintln!("Couldn't rebuild the thumbnails of {id}: {e}"),
-        }
-    }
-    done
+/// Decodes the original `file` and writes both thumbnails of `hash`. The caller notes it as done.
+pub fn rebuild_thumbs(root: &Path, hash: &str, file: &str) -> Result<Decoded, RebuildError> {
+    let bad = |e: String| RebuildError::Decode(e);
+    let path = image_path_in(root, file).map_err(|e| bad(e.to_string()))?;
+    let d = decode_srgb(&path).map_err(|e| bad(format!("{e:?}")))?;
+    write_thumbs(root, hash, &on_card(&d.rgba)).map_err(RebuildError::Write)?;
+    Ok(d)
+}
+
+/// A file that does not decode never will; a write may work next time.
+#[derive(Debug)]
+pub enum RebuildError {
+    Decode(String),
+    Write(io::Error),
 }
 
 /// An orphan as a new Inbox reference: its hash from the file name, its size from a decode,
@@ -187,10 +196,13 @@ pub fn recovered_reference(
         }
     };
     if !has_thumbs(root, &hash)
-        && let Err(e) = write_thumbs(root, &hash, &on_white(&decoded.rgba))
+        && let Err(e) = write_thumbs(root, &hash, &on_card(&decoded.rgba))
     {
         eprintln!("Couldn't write the thumbnails of {}: {e}", orphan.display());
         return None;
+    }
+    if previews::current(root) {
+        previews::record(root, &hash, &previews::pixel_hash(&decoded.rgba));
     }
     let from = pending.iter().find(|e| e.hash == hash).cloned();
     let from = from.unwrap_or_else(|| pending::Entry {
@@ -203,10 +215,10 @@ pub fn recovered_reference(
     Some(Reference {
         id: hash.clone(),
         title: from.title,
-        creator: None,
-        year: None,
+        creator: capped(Field::Creator, decoded.meta.creator),
+        year: decoded.meta.year,
         source_url: from.source_url,
-        credit: None,
+        credit: capped(Field::Credit, decoded.meta.copyright),
         note: from.note,
         file,
         hash,
@@ -214,7 +226,7 @@ pub fn recovered_reference(
         height: decoded.height,
         added_at: now_iso(),
         folder: from.folder,
-        animated: false,
+        animated: decoded.animated,
         tags: vec![],
     })
 }
@@ -498,10 +510,36 @@ pub(crate) mod tests {
         let report = check(&lib);
         assert_eq!(report.missing_thumbs, vec![r.id.clone()]);
         assert!(report.found_anything());
-        let item = (r.id.clone(), r.hash.clone(), r.file.clone());
-        assert_eq!(rebuild_thumbs(&lib.root, &[item]), vec![r.id.clone()]);
+        rebuild_thumbs(&lib.root, &r.hash, &r.file).unwrap();
         assert!(thumb.exists());
         assert!(check(&lib).missing_thumbs.is_empty());
+    }
+
+    #[test]
+    fn check_lists_a_trashed_pictures_missing_thumb() {
+        let (_d, mut lib) = library(&["small.jpg"]);
+        let r = lib.data.references[0].clone();
+        let mut tax = Taxonomy::load(&lib.root.join("taxonomy.json")).unwrap();
+        let e = crate::edit::to_trash(&lib.data, std::slice::from_ref(&r.id), "").unwrap();
+        crate::edit::apply(&mut lib.data, &mut tax, e).unwrap();
+        fs::remove_file(thumb_path_in(&lib.root, &r.hash, 256).unwrap()).unwrap();
+        assert_eq!(check(&lib).missing_thumbs, vec![r.id.clone()]);
+        fs::remove_file(images_dir(&lib.root).join(&r.file)).unwrap();
+        assert!(check(&lib).missing_originals.is_empty(), "not called lost");
+    }
+
+    #[test]
+    fn after_a_backup_older_images_are_offered_too() {
+        // The saves since the backup are lost, and the imports in them.
+        let (_d, mut lib) = library(&[]);
+        let old = images_dir(&lib.root).join(format!("{}.jpg", "aa".repeat(32)));
+        fs::copy(fixture("small.jpg"), &old).unwrap();
+        let past = std::time::SystemTime::now() - Duration::from_secs(60);
+        let f = fs::OpenOptions::new().write(true).open(&old).unwrap();
+        f.set_modified(past).unwrap();
+        assert!(check(&lib).orphans.is_empty());
+        lib.recovered_from_backup = true;
+        assert_eq!(check(&lib).orphans, vec![old]);
     }
 
     #[test]

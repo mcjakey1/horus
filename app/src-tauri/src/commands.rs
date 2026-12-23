@@ -12,6 +12,7 @@ use crate::integrity::{self, IntegrityReport};
 use crate::library::{Library, LibraryError, SUBFOLDER, thumb_path_in};
 use crate::model::{Board, LibraryData, Link, Reference, Region, Tag, Trashed};
 use crate::pending::{self, Pending};
+use crate::previews;
 use crate::saver::{self, Debounce, SAVE_DEBOUNCE_MS};
 use crate::search::{self, SearchResult};
 use crate::settings::{self, Settings, SettingsPatch};
@@ -28,6 +29,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 pub mod library_edit;
+#[cfg(test)]
+mod pictures_tests;
 pub mod similar;
 pub mod taxonomy_edit;
 
@@ -519,14 +522,13 @@ fn install<R: Runtime>(
     } else if tax_source == TaxSource::File {
         upgrade_taxonomy(&mut tax, &lib.root, &st.seed_taxonomy);
     }
-    // Only the image folders: the window never needs library.json, taxonomy.json or anything
-    // else in or beside the root. ponytail: a previously opened library stays in the scope
-    // until restart; forbid it on switch if that ever matters.
-    for dir in ["images", "thumbs"] {
-        app.asset_protocol_scope()
-            .allow_directory(lib.root.join(dir), true)
-            .map_err(|e| format!("Could not give the window access to the library: {e}"))?;
-    }
+    // Only the thumbnails: the window never needs library.json, taxonomy.json or anything
+    // else in or beside the root, and an original only when `for_window` lets it through.
+    // ponytail: a previously opened library stays in the scope until restart; forbid it on
+    // switch if that ever matters.
+    app.asset_protocol_scope()
+        .allow_directory(lib.root.join("thumbs"), true)
+        .map_err(|e| format!("Could not give the window access to the library: {e}"))?;
     let references: Vec<ReferenceView> = lib
         .data
         .references
@@ -597,8 +599,8 @@ pub fn create_library<R: Runtime>(
     // B4: with no lock held, Ok or Err, for whichever library is open now.
     trace_step("start_hook");
     similar::start_hook(&app);
-    if let Ok(view) = &r {
-        spawn_rebuild(&app, view);
+    if r.is_ok() {
+        spawn_rebuild(&app);
     }
     r
 }
@@ -673,8 +675,8 @@ pub fn open_library<R: Runtime>(app: AppHandle<R>, path: String) -> Result<Libra
     // B4: with no lock held, Ok or Err, for whichever library is open now.
     trace_step("start_hook");
     similar::start_hook(&app);
-    if let Ok(view) = &r {
-        spawn_rebuild(&app, view);
+    if r.is_ok() {
+        spawn_rebuild(&app);
     }
     r
 }
@@ -743,60 +745,162 @@ fn scan(lib: &Library) -> IntegrityReport {
     }
 }
 
-/// After an `Ok` switch that found missing thumbnails: rebuilds them on a thread of its own.
-/// Per image it takes the import gate (so a reopen's sweep never meets its `.tmp`, and a close
-/// waits one image at most), checks under the state lock that the library is still open, and
-/// decodes under the gate only. Then, with no lock held: the event, Find similar's retry and
-/// the start hook (B3). Nothing joins it.
-fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>, view: &LibraryView) {
-    let Some(report) = view.integrity.as_ref() else {
-        return;
+/// One picture file for the rebuild: every reference with this hash, the Trash's too, shows it.
+struct Stale {
+    hash: String,
+    file: String,
+}
+
+/// After an `Ok` switch: makes missing thumbnails again, and all of them in a library whose
+/// thumbnails an older version made (`previews`), on a thread of its own. Per image it takes
+/// the import gate (so a reopen's sweep never meets its `.tmp`, and a close waits one image at
+/// most), checks under the state lock that the library is still open, and decodes under the
+/// gate only. Nothing joins it; a stopped one goes on at the next open.
+fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>) {
+    let st = app.state::<AppState>();
+    let (root, items) = {
+        let open = lock(&st.open);
+        let Some(o) = open.as_ref() else {
+            return;
+        };
+        let root = o.lib.root.clone();
+        let old = !previews::current(&root);
+        let done = if old {
+            previews::done(&root)
+        } else {
+            HashSet::new()
+        };
+        let mut seen = HashSet::new();
+        let trash = o.lib.data.trash.iter().map(|t| &t.reference);
+        let all = o.lib.data.references.iter().chain(trash);
+        let items: Vec<Stale> = all
+            // A name Horus did not write, or no original: nothing to make it from.
+            .filter(|r| o.lib.image_path(r).is_ok_and(|p| p.is_file()))
+            .filter(|r| (old && !done.contains(&r.hash)) || !integrity::has_thumbs(&root, &r.hash))
+            .filter(|r| seen.insert(&r.hash))
+            .map(|r| Stale {
+                hash: r.hash.clone(),
+                file: r.file.clone(),
+            })
+            .collect();
+        if items.is_empty() && !old {
+            return;
+        }
+        (root, items)
     };
-    if report.missing_thumbs.is_empty() {
-        return;
-    }
-    let want: HashSet<&String> = report.missing_thumbs.iter().collect();
-    let items: Vec<(String, String, String)> = view
-        .references
-        .iter()
-        .map(|v| &v.reference)
-        .filter(|r| want.contains(&r.id))
-        .map(|r| (r.id.clone(), r.hash.clone(), r.file.clone()))
-        .collect();
-    let (app, root) = (app.clone(), view.root.clone());
+    let app = app.clone();
     trace_step("rebuild");
     let spawned = std::thread::Builder::new()
         .name("horus-thumbs".into())
         .spawn(move || rebuild(&app, &root, items));
     if let Err(e) = spawned {
-        eprintln!("Couldn't start rebuilding the missing thumbnails: {e}");
+        eprintln!("Couldn't start rebuilding the thumbnails: {e}");
     }
 }
 
-fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<(String, String, String)>) {
+/// How many new thumbnails the window and Find similar hear about at once, and are then noted
+/// as done.
+const REBUILD_BATCH: usize = 64;
+
+fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
     let st = app.state::<AppState>();
-    let (mut ids, mut hashes) = (vec![], vec![]);
-    for item in items {
-        let _gate = hold_gate(app);
-        if !lock(&st.open).as_ref().is_some_and(|o| o.lib.root == root) {
-            // Switched meanwhile: that library's open checks its own thumbnails, and these
-            // ids and hashes are not its to hear about (AGY #2).
-            return;
+    let is_open = || lock(&st.open).as_ref().is_some_and(|o| o.lib.root == root);
+    let all = !previews::current(root);
+    let mut complete = true;
+    for (n, batch) in items.chunks(REBUILD_BATCH).enumerate() {
+        let (mut ids, mut hashes, mut made) = (vec![], vec![], vec![]);
+        for item in batch {
+            let _gate = hold_gate(app);
+            if !is_open() {
+                // Switched meanwhile: that library's open checks its own thumbnails, and these
+                // ids and hashes are not its to hear about (AGY #2).
+                return;
+            }
+            let thumb = || {
+                let path = crate::library::thumb_path_in(root, &item.hash, 1024).ok()?;
+                std::fs::read(path).ok()
+            };
+            let before = thumb();
+            match integrity::rebuild_thumbs(root, &item.hash, &item.file) {
+                Ok(d) => {
+                    ids.extend(correct(&st, root, &item.hash, &d));
+                    // The first batch may be the one a stop cut short: its files are new
+                    // already, but Find similar never heard of them.
+                    if (all && n == 0) || before != thumb() {
+                        hashes.push(item.hash.clone());
+                    }
+                    made.push((&item.hash, previews::pixel_hash(&d.rgba)));
+                }
+                Err(integrity::RebuildError::Decode(e)) => {
+                    eprintln!("Couldn't make the thumbnails of {} again: {e}", item.file);
+                }
+                Err(integrity::RebuildError::Write(e)) => {
+                    complete = false;
+                    eprintln!("Couldn't write the thumbnails of {}: {e}", item.file);
+                }
+            }
         }
-        if integrity::has_thumbs(root, &item.1) {
-            continue;
+        // The new sizes are saved before the batch counts as done: a stop in between only
+        // means it is made again.
+        let saved = match lock(&st.open).as_mut().filter(|o| o.lib.root == root) {
+            Some(o) => flush_open(o),
+            None => return,
+        };
+        if !ids.is_empty() {
+            let _ = app.emit("library://thumbs-rebuilt", &ids);
         }
-        if !integrity::rebuild_thumbs(root, std::slice::from_ref(&item)).is_empty() {
-            ids.push(item.0);
-            hashes.push(item.1);
+        if !hashes.is_empty() {
+            similar::forget(app, root, &hashes);
+            similar::retry(app, &hashes);
+            similar::start_hook(app);
+        }
+        match saved {
+            Ok(()) => made
+                .iter()
+                .for_each(|(hash, pixels)| previews::record(root, hash, pixels)),
+            Err(e) => {
+                complete = false;
+                eprintln!("Couldn't save the new sizes: {e}");
+            }
         }
     }
-    if ids.is_empty() {
-        return;
+    if all
+        && complete
+        && is_open()
+        && let Err(e) = previews::set_current(root)
+    {
+        eprintln!("Couldn't write thumbs/version: {e}");
     }
-    let _ = app.emit("library://thumbs-rebuilt", &ids);
-    similar::retry(app, &hashes);
-    similar::start_hook(app);
+}
+
+/// What a new decode found out about the picture, on every reference that has it: in the
+/// library, in the Trash and in the undo steps, which compare whole references. No undo step
+/// of its own, and nothing else on them changes. Returns the library's ids.
+fn correct(st: &AppState, root: &Path, hash: &str, d: &crate::decode::Decoded) -> Vec<String> {
+    let mut open = lock(&st.open);
+    let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
+        return vec![];
+    };
+    let mut changed = false;
+    let mut fix = |r: &mut Reference| {
+        let new = (d.width, d.height, d.animated);
+        if r.hash == hash && (r.width, r.height, r.animated) != new {
+            (r.width, r.height, r.animated) = new;
+            changed = true;
+        }
+    };
+    o.lib.data.references.iter_mut().for_each(&mut fix);
+    let trash = o.lib.data.trash.iter_mut();
+    trash.for_each(|t| fix(&mut t.reference));
+    o.history.each_reference(&mut fix);
+    if changed {
+        o.debounce.touch(Instant::now(), true, false);
+    }
+    let data = &o.lib.data;
+    let refs = data.references.iter();
+    let trash = data.trash.iter().map(|t| &t.reference);
+    let same = refs.chain(trash).filter(|r| r.hash == hash);
+    same.map(|r| r.id.clone()).collect()
 }
 
 /// Plan 6 Task 4: the open library's folder, for File > "Open library folder".
@@ -879,7 +983,7 @@ pub fn recover_orphans<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> 
         Library {
             root: lib.root.clone(),
             data: lib.data.clone(),
-            recovered_from_backup: false,
+            recovered_from_backup: lib.recovered_from_backup,
         }
     };
     // The file checks and decodes run with the state lock released.
@@ -1449,20 +1553,36 @@ pub fn score_pair<R: Runtime>(app: AppHandle<R>, a: String, b: String) -> Result
 /// The longest side the lightbox shows at full size; a larger original gets a preview.
 pub const LIGHTBOX_MAX_SIDE: u32 = 8192;
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LightboxSource {
     pub path: String,
     /// The original itself; `false` for a cached PNG preview.
     pub full: bool,
+    /// Of the picture at `path`.
     pub width: u32,
     pub height: u32,
+    /// Upright, like `Reference.width` and `height`.
+    pub original_width: u32,
+    pub original_height: u32,
+    pub note: Option<Note>,
+    /// Some of it is really transparent.
+    pub alpha: bool,
 }
 
-/// What the lightbox loads: the original when the webview can show it (JPEG, PNG, WebP or
-/// GIF, longest side at most `LIGHTBOX_MAX_SIDE`), else a PNG decoded once into
-/// `<cache_dir>/lightbox/<hash>.png`, outside the library. The reference is resolved under the
-/// lock; the decode runs off it, off the main thread. IPC args: `{ refId }`.
+/// Why the lightbox does not show the file itself.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Note {
+    RawPreview,
+    Reduced,
+    Converted,
+}
+
+/// What the lightbox loads: the original when the webview shows it right (`Decoded.browser`,
+/// longest side at most `LIGHTBOX_MAX_SIDE`) or it moves, else an sRGB PNG decoded once into
+/// `<cache_dir>/lightbox/`, outside the library. The reference is resolved under the lock; the
+/// decode runs off it, off the main thread. IPC args: `{ refId }`.
 #[tauri::command(async)]
 pub fn lightbox_source<R: Runtime>(
     app: AppHandle<R>,
@@ -1479,55 +1599,126 @@ pub fn lightbox_source<R: Runtime>(
         let original = o.lib.image_path(r).map_err(library_error)?;
         (original, r.clone())
     };
-    lightbox_from(&original, &r, &st.cache_dir.join("lightbox"))
+    let source = lightbox_from(&original, &r, &st.cache_dir.join("lightbox"))?;
+    if source.full {
+        for_window(&app, &original)?;
+    }
+    Ok(source)
+}
+
+/// Lets the window read one original. Never a type a webview would run or guess at: SVG and
+/// PDF are only ever seen as the picture made from them.
+fn for_window<R: Runtime>(app: &AppHandle<R>, original: &Path) -> Result<(), String> {
+    let ext = original.extension().and_then(|e| e.to_str());
+    if !matches!(ext, Some("jpg" | "png" | "webp" | "gif")) {
+        return Err("This file is only shown as a converted picture.".into());
+    }
+    let scope = app.asset_protocol_scope();
+    if scope.is_allowed(original) {
+        return Ok(());
+    }
+    scope
+        .allow_file(original)
+        .map_err(|e| format!("Could not give the window access to the picture: {e}"))
 }
 
 fn lightbox_from(original: &Path, r: &Reference, cache: &Path) -> Result<LightboxSource, String> {
-    let ext = original.extension().and_then(|e| e.to_str());
-    let ext = ext.map(str::to_ascii_lowercase);
-    let shown = matches!(
-        ext.as_deref(),
-        Some("jpg" | "jpeg" | "png" | "webp" | "gif")
-    );
-    if shown && r.width.max(r.height) <= LIGHTBOX_MAX_SIDE {
+    let original_path = original.to_string_lossy().into_owned();
+    // The version is in the name: what an older Horus decoded wrong is not shown again. The
+    // hash comes first: deleting the picture removes everything that starts with it.
+    let version = previews::VERSION;
+    let png = cache.join(format!("{}.{version}.png", r.hash));
+    let facts = cache.join(format!("{}.{version}.json", r.hash));
+    // Only the facts are believed from the cache; the path is always worked out here.
+    let known = std::fs::read(&facts).ok();
+    let known = known.and_then(|b| serde_json::from_slice::<LightboxSource>(&b).ok());
+    if let Some(s) = known
+        && (s.full || png.is_file())
+    {
+        let path = if s.full {
+            original_path
+        } else {
+            png.to_string_lossy().into_owned()
+        };
+        return Ok(LightboxSource { path, ..s });
+    }
+    // Most pictures are plain JPEGs: their header says enough.
+    if original.extension().is_some_and(|e| e == "jpg")
+        && let Ok(bytes) = std::fs::read(original)
+        && let Some((width, height)) = crate::decode::browser_jpeg(&bytes)
+        && width.max(height) <= LIGHTBOX_MAX_SIDE
+    {
         return Ok(LightboxSource {
-            path: original.to_string_lossy().into_owned(),
+            path: original_path,
             full: true,
-            width: r.width,
-            height: r.height,
+            width,
+            height,
+            original_width: width,
+            original_height: height,
+            note: None,
+            alpha: false,
         });
     }
-    let png = cache.join(format!("{}.png", r.hash));
-    if !png.is_file() {
-        let d = import::decode_srgb(original).map_err(|s| format!("{s:?}"))?;
-        let (w, h) = import::fit(d.width, d.height, LIGHTBOX_MAX_SIDE);
-        let rgba = if (w, h) == (d.width, d.height) {
-            d.rgba
-        } else {
-            image::imageops::resize(&d.rgba, w, h, image::imageops::FilterType::Lanczos3)
-        };
-        // Through a temp file and a rename: a crash never leaves a half-written preview.
-        let io = |e: std::io::Error| e.to_string();
-        std::fs::create_dir_all(cache).map_err(io)?;
+
+    let d = import::decode_srgb(original).map_err(|s| format!("{s:?}"))?;
+    let (w, h) = import::fit(d.width, d.height, LIGHTBOX_MAX_SIDE);
+    let whole = (w, h) == (d.width, d.height);
+    let full = d.animated || (d.browser && whole);
+    let io = |e: std::io::Error| e.to_string();
+    std::fs::create_dir_all(cache).map_err(io)?;
+    // Through a temp file and a rename: a crash never leaves a half-written preview.
+    let write = |to: &Path, fill: &dyn Fn(&mut dyn Sink) -> Result<(), String>| {
         let tmp = tempfile::Builder::new()
             .suffix(".tmp")
             .tempfile_in(cache)
             .map_err(io)?;
         let mut w = std::io::BufWriter::new(tmp.as_file());
-        rgba.write_to(&mut w, image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?;
+        fill(&mut w)?;
         std::io::Write::flush(&mut w).map_err(io)?;
         drop(w);
-        tmp.persist(&png).map_err(|e| e.error.to_string())?;
+        tmp.persist(to).map(drop).map_err(|e| e.error.to_string())
+    };
+    // An older version's preview of this picture is of no more use.
+    let _ = std::fs::remove_file(cache.join(format!("{}.png", r.hash)));
+    if !full {
+        let rgba = if whole {
+            d.rgba
+        } else {
+            image::imageops::resize(&d.rgba, w, h, image::imageops::FilterType::Lanczos3)
+        };
+        write(&png, &|mut to| {
+            rgba.write_to(&mut to, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())
+        })?;
     }
-    let (width, height) = image::image_dimensions(&png).map_err(|e| e.to_string())?;
-    Ok(LightboxSource {
-        path: png.to_string_lossy().into_owned(),
-        full: false,
-        width,
-        height,
-    })
+    let shown = if full {
+        &original_path
+    } else {
+        &png.to_string_lossy().into_owned()
+    };
+    let source = LightboxSource {
+        path: shown.clone(),
+        full,
+        width: if full { d.width } else { w },
+        height: if full { d.height } else { h },
+        original_width: d.width,
+        original_height: d.height,
+        note: match (full, d.raw, whole) {
+            (true, ..) => None,
+            (_, true, _) => Some(Note::RawPreview),
+            (_, _, false) => Some(Note::Reduced),
+            _ => Some(Note::Converted),
+        },
+        alpha: d.alpha,
+    };
+    let bytes = serde_json::to_vec(&source).map_err(|e| e.to_string())?;
+    write(&facts, &|to| to.write_all(&bytes).map_err(io))?;
+    Ok(source)
 }
+
+/// What `image` needs to write a PNG.
+trait Sink: std::io::Write + std::io::Seek {}
+impl<T: std::io::Write + std::io::Seek> Sink for T {}
 
 /// Lets the webview read the lightbox previews. From `setup`, and from the tests' mock app.
 pub fn allow_lightbox_cache<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
@@ -1545,7 +1736,7 @@ pub fn redo<R: Runtime>(app: AppHandle<R>) -> Result<Change, String> {
     step(&app, true)
 }
 
-/// Absolute, for the lightbox.
+/// Absolute, for a picture that plays: the original itself, so only a type `for_window` allows.
 #[tauri::command]
 pub fn image_path<R: Runtime>(app: AppHandle<R>, ref_id: String) -> Result<String, String> {
     let st = app.state::<AppState>();
@@ -1554,6 +1745,7 @@ pub fn image_path<R: Runtime>(app: AppHandle<R>, ref_id: String) -> Result<Strin
     let r = o.lib.data.references.iter().find(|r| r.id == ref_id);
     let r = r.ok_or_else(|| EditError::UnknownReference(ref_id).to_string())?;
     let path = o.lib.image_path(r).map_err(library_error)?;
+    for_window(&app, &path)?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1597,6 +1789,15 @@ pub async fn import_paths<R: Runtime>(
         .map_err(|e| format!("The import stopped unexpectedly: {e}"))?
 }
 
+/// Hash to id. The library's own last, so it wins over a copy in the Trash.
+fn known_hashes(lib: &Library) -> HashMap<String, String> {
+    let trashed = lib.data.trash.iter().map(|t| &t.reference);
+    trashed
+        .chain(&lib.data.references)
+        .map(|r| (r.hash.clone(), r.id.clone()))
+        .collect()
+}
+
 /// Saves at once and rolls back on failure (B3); an import that added something is one undo
 /// step, and one that added nothing is none. A picture that is only in the Trash comes back from
 /// there, in the same step.
@@ -1610,16 +1811,13 @@ fn run_import<R: Runtime>(
     // Taken before the hash snapshot, so a queued import sees the previous one's results.
     // Every exit releases it and takes a close owed meanwhile (I1).
     let gate = hold_gate(app);
-    let (root, known) = {
+    let (root, known, stored) = {
         let open = lock(&st.open);
         let lib = &open.as_ref().ok_or(NO_LIBRARY)?.lib;
-        // The library's own last, so it wins over a copy in the Trash.
         let trashed = lib.data.trash.iter().map(|t| &t.reference);
-        let known = trashed
-            .chain(&lib.data.references)
-            .map(|r| (r.hash.clone(), r.id.clone()))
-            .collect();
-        (lib.root.clone(), known)
+        let files = trashed.chain(&lib.data.references);
+        let files = files.map(|r| (r.hash.clone(), r.file.clone())).collect();
+        (lib.root.clone(), known_hashes(lib), files)
     };
     // A Cancel from before this import (or for an earlier one) never stops it.
     st.import_cancel.store(false, Ordering::SeqCst);
@@ -1628,6 +1826,7 @@ fn run_import<R: Runtime>(
         note: clean(note.as_deref()),
         source_url: clean(source_url.as_deref()),
         pending: Some(Pending::open(&root)),
+        stored,
         ..Default::default()
     };
     let mut out =
@@ -1642,13 +1841,54 @@ fn run_import<R: Runtime>(
             }
             !st.import_cancel.load(Ordering::SeqCst)
         });
-    let change = {
+    let change = loop {
         let mut open = lock(&st.open);
         let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
             return Err(
                 "Another library was opened during the import, so nothing was added to it.".into(),
             );
         };
+        // An undo or a redo does not wait for the import, so what the library has may differ
+        // from what the import was told. First, copies of pictures that are gone since:
+        // imported after all, with the lock free.
+        let now = known_hashes(&o.lib);
+        let ids: HashSet<&String> = now.values().chain(&out.report.added).collect();
+        let lost = |id: &String| !ids.contains(id);
+        if out.report.duplicates.iter().any(|(_, id)| lost(id)) {
+            let duplicates = std::mem::take(&mut out.report.duplicates);
+            let (gone, kept): (Vec<_>, Vec<_>) = duplicates.into_iter().partition(|d| lost(&d.1));
+            out.report.duplicates = kept;
+            drop(open);
+            let mut known = now;
+            let added = out.references.iter();
+            known.extend(added.map(|r| (r.hash.clone(), r.id.clone())));
+            let files = gone.into_iter().map(|d| d.0).collect();
+            let go = &mut |_, _| true;
+            let more = import::import_files(&root, &known, files, &paths, &mut intake, go);
+            out.references.extend(more.references);
+            out.report.added.extend(more.report.added);
+            out.report.duplicates.extend(more.report.duplicates);
+            out.report.skipped.extend(more.report.skipped);
+            out.report.warnings.extend(more.report.warnings);
+            out.report.similar.extend(more.report.similar);
+            continue;
+        }
+        // Then, new pictures the library has got back meanwhile.
+        out.references.retain(|r| {
+            let Some(id) = now.get(&r.hash) else {
+                return true;
+            };
+            out.report.added.retain(|a| *a != r.id);
+            out.report.similar.retain(|s| s.0 != r.id);
+            let path = out.sources.get(&r.id).cloned().unwrap_or_default();
+            out.report.duplicates.push((path, id.clone()));
+            false
+        });
+        // The Trash is out of sight: a copy of something there is no news.
+        let live: HashSet<&String> = o.lib.data.references.iter().map(|r| &r.id).collect();
+        let added: HashSet<String> = out.report.added.iter().cloned().collect();
+        let seen = |id: &String| live.contains(id) || added.contains(id);
+        out.report.similar.retain(|s| seen(&s.1));
         let trash: HashSet<&String> = o.lib.data.trash.iter().map(|t| &t.reference.id).collect();
         let mut back: Vec<String> = vec![];
         out.report.duplicates.retain(|(_, id)| {
@@ -1668,7 +1908,7 @@ fn run_import<R: Runtime>(
         }
         out.report.restored = back;
         // Nothing added (duplicates or skips only): nothing to save and no undo step.
-        add_saved(&st, o, add)?
+        break add_saved(&st, o, add)?;
     };
     drop(gate); // hooks run with no lock held, as in `commit`
     hooks::after_change(app, &change);
@@ -2209,7 +2449,7 @@ mod tests {
     }
 
     #[test]
-    fn scope_allows_only_images_and_thumbs() {
+    fn scope_allows_only_thumbs_and_shown_originals() {
         let e = env();
         let pics = pictures(&e);
         let view = create_library(e.handle(), pics.to_string_lossy().into_owned(), false).unwrap();
@@ -2218,7 +2458,10 @@ mod tests {
         let r = &view.references[0];
         let scope = e.app.asset_protocol_scope();
         assert!(scope.is_allowed(&r.thumb256) && scope.is_allowed(&r.thumb1024));
-        assert!(scope.is_allowed(view.root.join("images").join(&r.reference.file)));
+        let original = view.root.join("images").join(&r.reference.file);
+        assert!(!scope.is_allowed(&original));
+        lightbox_source(e.handle(), r.reference.id.clone()).unwrap();
+        assert!(scope.is_allowed(&original));
         for denied in [
             view.root.join("library.json"),
             view.root.join("library.bak.json"),
@@ -3064,6 +3307,10 @@ mod tests {
                 full: true,
                 width: r.width,
                 height: r.height,
+                original_width: r.width,
+                original_height: r.height,
+                note: None,
+                alpha: false,
             }
         );
         assert!(!cache_of(&e).exists(), "nothing decoded");
@@ -3088,7 +3335,12 @@ mod tests {
         assert!(png.starts_with(cache_of(&e)) && png.is_file());
         assert_eq!(png.extension().unwrap(), "png");
         let files: Vec<_> = fs::read_dir(cache_of(&e)).unwrap().collect();
-        assert_eq!(files.len(), 1, "no temp file left");
+        assert_eq!(
+            files.len(),
+            2,
+            "the preview and its facts, no temp file left"
+        );
+        assert_eq!(got.note, Some(Note::Converted));
         let mtime = || fs::metadata(&png).unwrap().modified().unwrap();
         let first = mtime();
         std::thread::sleep(Duration::from_millis(20));
@@ -3114,6 +3366,8 @@ mod tests {
         let got = lightbox_source(e.handle(), id).unwrap();
         assert!(!got.full, "a PNG over 8192 px gets a preview");
         assert_eq!((got.width, got.height), (LIGHTBOX_MAX_SIDE, 2));
+        assert_eq!((got.original_width, got.original_height), (9000, 2));
+        assert_eq!(got.note, Some(Note::Reduced));
         let png = PathBuf::from(&got.path);
         assert!(png.starts_with(cache_of(&e)) && png.is_file());
         assert_eq!(image::image_dimensions(&png).unwrap(), (8192, 2));
