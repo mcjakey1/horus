@@ -37,7 +37,7 @@ describe("Find duplicates (p12)", () => {
     expect($$(".dup-pic")).toHaveLength(4);
     expect(api.mergeReferences).not.toHaveBeenCalled();
     // The one with tags is offered to stay.
-    expect($<HTMLInputElement>('[data-g="0"] input:checked').value).toBe("b");
+    expect($<HTMLInputElement>('[data-g="0"] [type="radio"]:checked').value).toBe("b");
   });
 
   it("merges into the picture the artist chose; undo brings the group back", async () => {
@@ -58,6 +58,27 @@ describe("Find duplicates (p12)", () => {
     await flush();
     off();
     expect($$(".dup-group")).toHaveLength(2);
+  });
+
+  it("p12: only the ticked pictures merge; one left out stays, and a maybe group starts with none ticked", async () => {
+    const { api } = open([{ ids: ["a", "b", "c"], certainty: "likely" }, { ids: ["c", "d"], certainty: "maybe" }]);
+    await flush();
+    const ticks = (g: number) => $$(`[data-g="${g}"] [data-tick]`).map((t) => (t as HTMLInputElement).checked);
+    const merge = (g: number) => $<HTMLButtonElement>(`[data-g="${g}"] [data-merge]`);
+    expect([ticks(0), ticks(1)]).toEqual([[true, true, true], [false, false]]);
+    expect([merge(0).disabled, merge(1).disabled]).toEqual([false, true]);
+    expect(merge(0).textContent).toBe("Merge the ticked ones into the chosen one");
+    $('[data-g="0"] [data-tick="c"]').click();
+    merge(0).click();
+    await flush();
+    expect(api.mergeReferences).toHaveBeenCalledWith("b", ["a"]);
+    expect(said()).toContain("Merged 2 pictures into Plate b.");
+    expect(ticks(0)).toEqual([true, false]); // b and c are still a group, c still left out
+    expect(merge(0).disabled).toBe(true); // only the chosen one is ticked
+    $('[data-g="1"] [data-tick="d"]').click();
+    expect(merge(1).disabled).toBe(false);
+    $('[data-g="1"] [type="radio"][value="d"]').click(); // the only ticked one is now the one that stays
+    expect(merge(1).disabled).toBe(true);
   });
 
   it("Keep all puts a group aside without a call, and the end is said", async () => {

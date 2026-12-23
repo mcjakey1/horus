@@ -1,6 +1,6 @@
 // "Find duplicates…" (p12, A13): pictures that look the same, side by side. Nothing happens by
-// itself: the artist picks which one stays and merges, or keeps them all. A merge is one undo
-// step, and an undo brings its group back here too.
+// itself: the artist picks which one stays and which merge into it, or keeps them all. A merge is
+// one undo step, and an undo brings its group back here too.
 import type { Api, DupGroup, Reference } from "../api";
 import { esc } from "../esc";
 import { badgeHTML, midHTML, tipOf } from "../grid/label";
@@ -35,6 +35,7 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
   let found = !!known;
   const kept = new Set<DupGroup>(); // "Keep all", for this visit
   const keep = new Map<DupGroup, string>(); // the picture that stays, once the artist picked
+  const ticks = new Map<DupGroup, Set<string>>(); // the pictures that merge, once the artist changed them
   let busy = false;
   let open = true;
 
@@ -46,6 +47,9 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
     const refs = alive(g), id = keep.get(g);
     return id && refs.some((r) => r.id === id) ? id : best(refs);
   };
+  /** All of them at first, unless Horus only thinks they may be the same. */
+  const ticked = (g: DupGroup) => ticks.get(g) ?? new Set(g.certainty === "maybe" ? [] : g.ids);
+  const dropping = (g: DupGroup) => alive(g).map((r) => r.id).filter((id) => id !== picked(g) && ticked(g).has(id));
 
   function render() {
     const gs = shown();
@@ -55,14 +59,15 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
         const tiles = alive(g)
           .map((r) => {
             const boards = store.boards.filter((b) => b.referenceIds.includes(r.id)).length;
-            return `<label class="dup-pic" title="${esc(tipOf(r))}"><span class="dup-plate"><img src="${esc(api.assetUrl(r.thumb256))}" alt="${esc(r.title)}" loading="lazy" decoding="async">${badgeHTML(r)}</span>
+            return `<div class="dup-pic"><label class="dup-one" title="${esc(tipOf(r))}"><span class="dup-plate"><img src="${esc(api.assetUrl(r.thumb256))}" alt="${esc(r.title)}" loading="lazy" decoding="async">${badgeHTML(r)}</span>
               <span class="dup-name"><input type="radio" name="dup-${i}" value="${esc(r.id)}"${r.id === picked(g) ? " checked" : ""}> ${midHTML(r.title)}</span>
-              <span class="dup-line">${r.folder ? midHTML(r.folder) : ""}<span class="mono">${r.width} × ${r.height}</span> · ${s(r.tags.length, "tag")}, ${s(boards, "board")}</span></label>`;
+              <span class="dup-line">${r.folder ? midHTML(r.folder) : ""}<span class="mono">${r.width} × ${r.height}</span> · ${s(r.tags.length, "tag")}, ${s(boards, "board")}</span></label>
+              <label class="dup-tick"><input type="checkbox" data-tick="${esc(r.id)}" aria-label="Merge this one: ${esc(r.title)}"${ticked(g).has(r.id) ? " checked" : ""}> Merge this one</label></div>`;
           })
           .join("");
-        return `<section class="dup-group" data-g="${i}" aria-label="${head}"><h2 class="dup-head">${head}</h2><p class="dup-why">${line} Choose the one to keep.</p>
+        return `<section class="dup-group" data-g="${i}" aria-label="${head}"><h2 class="dup-head">${head}</h2><p class="dup-why">${line} Choose the one to keep, and tick the ones to merge into it.</p>
           <div class="dup-pics" role="radiogroup" aria-label="Keep">${tiles}</div>
-          <div class="dup-acts"><button type="button" class="fr-btn" data-merge>Merge into the chosen one</button><button type="button" class="text-btn" data-keep>Keep all</button></div></section>`;
+          <div class="dup-acts"><button type="button" class="fr-btn" data-merge${dropping(g).length ? "" : " disabled"}>Merge the ticked ones into the chosen one</button><button type="button" class="text-btn" data-keep>Keep all</button></div></section>`;
       })
       .join("");
   }
@@ -73,13 +78,22 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
   /** The group that took the place of the one just dealt with, or Close. */
   const focusAt = (k: number) => {
     const gs = list.querySelectorAll<HTMLElement>(".dup-group");
-    (gs[Math.min(k, gs.length - 1)]?.querySelector<HTMLElement>("input:checked") ?? el.querySelector<HTMLElement>("[data-close]"))!.focus();
+    (gs[Math.min(k, gs.length - 1)]?.querySelector<HTMLElement>("[type=radio]:checked") ?? el.querySelector<HTMLElement>("[data-close]"))!.focus();
   };
 
   el.addEventListener("change", (e) => {
-    const r = e.target as HTMLInputElement;
-    const g = groups[Number(r.closest<HTMLElement>("[data-g]")?.dataset.g)];
-    if (g) keep.set(g, r.value);
+    const r = e.target as HTMLInputElement, box = r.closest<HTMLElement>("[data-g]");
+    const g = groups[Number(box?.dataset.g)];
+    if (!g) return;
+    const id = r.dataset.tick;
+    if (id === undefined) keep.set(g, r.value);
+    else {
+      const on = new Set(ticked(g));
+      if (r.checked) on.add(id);
+      else on.delete(id);
+      ticks.set(g, on);
+    }
+    box!.querySelector<HTMLButtonElement>("[data-merge]")!.disabled = !dropping(g).length;
   });
   el.addEventListener("click", (e) => {
     const t = e.target as Element;
@@ -93,7 +107,8 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
       say(count());
       focusAt(k);
     } else if (t.closest("[data-merge]")) {
-      const id = picked(g), drop = alive(g).map((r) => r.id).filter((x) => x !== id);
+      const id = picked(g), drop = dropping(g);
+      if (!drop.length) return;
       busy = true;
       api.mergeReferences(id, drop).then(
         (c) => {
