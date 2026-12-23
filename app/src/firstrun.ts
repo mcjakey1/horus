@@ -6,6 +6,7 @@ import type { Api, LibraryView } from "./api";
 import { esc } from "./esc";
 import { noticeIn } from "./importer";
 import { dockPicker, mountInbox } from "./inbox/view";
+import { openDuplicates } from "./duplicates/view";
 import { type DropWin, wireIntake } from "./intake";
 import { wireUndoKeys } from "./keys";
 import { mountLibraryMenu } from "./library-menu";
@@ -28,6 +29,9 @@ import { showProgress } from "./importer";
 
 const reducedMotion = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** Search fires it with `{ ids, label }`. */
+export const SHOW_MATCHES = "horus:show-matches";
 
 export { FIND_SIMILAR_COPY };
 /** N1: first run's "Not now" could not be saved; Settings can set it again. */
@@ -88,7 +92,11 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   // Task 9: the Inbox, intake, the view toggle and the Library menu.
   const inboxRoot = root.querySelector<HTMLElement>("#inbox")!;
   let dock: ReturnType<typeof dockPicker> | null = null;
-  const inbox = mountInbox(inboxRoot, api, store, { openPicker: (o) => dock?.(o), closePicker: () => dock?.hide() });
+  const inbox = mountInbox(inboxRoot, api, store, {
+    openPicker: (o) => dock?.(o),
+    closePicker: () => dock?.hide(),
+    openReference: shell.openReference,
+  });
   dock = dockPicker(inboxRoot.querySelector<HTMLElement>(".inbox-dock")!, api, store);
   // Switching to the Inbox lands on its first item, or on the one intake is opening.
   let landOn: string | null = null;
@@ -103,7 +111,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
       openCompare: (a, b) => openCompare(a, b, { onClose: () => shell.select("galaxy") }), // Esc returns to the Galaxy
     }));
   shell.register("inbox", () => ({
-    show: () => (landOn ? inbox.focusId(landOn) : inbox.focus(0)),
+    show: () => (landOn ? inbox.focusId(landOn) : inbox.enter()),
     hide: still,
     destroy: still,
   }));
@@ -116,12 +124,21 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   // Plan 4 Task 5: Boards, and the board scope in the footer.
   shell.register("boards", () =>
     mountBoards(root.querySelector<HTMLElement>('[data-view-host="boards"]')!, api, store, { openReference: shell.openReference }));
+  // Search's "Show all": every match, in the Library's grid, whatever view is showing.
+  const onMatches = (e: Event) => {
+    const d = (e as CustomEvent<{ ids?: unknown; label?: unknown }>).detail;
+    if (!Array.isArray(d?.ids)) return;
+    inbox.showMatches(d.ids.map(String), String(d.label ?? ""));
+    shell.select("inbox");
+  };
+  document.addEventListener(SHOW_MATCHES, onMatches);
   const unScope = mountScopeStatus(root.querySelector<HTMLElement>("#board-scope")!, store);
   const unIntake = wireIntake(win ?? null, document, {
     api,
     store,
     notice,
     show: shell.openReference,
+    review: (groups) => void openDuplicates(api, store, groups),
     // ponytail: several new references each keep their preset; the Inbox lands on the last one
     openPicker: (o) => {
       if (o.preset?.length) dock?.remember(o.refId, o.preset);
@@ -170,7 +187,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     store,
     source,
     destroy: () =>
-      (unwire(), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
+      (unwire(), document.removeEventListener(SHOW_MATCHES, onMatches), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
   };
 }
 
