@@ -710,6 +710,24 @@ fn svg_text_shows() {
 }
 
 #[test]
+fn every_font_family_has_a_font_on_a_computer_without_any() {
+    use resvg::usvg::fontdb::{Database, Family::*, Query};
+    let mut db = Database::new();
+    vector::fill_families(&mut db);
+    for family in [SansSerif, Serif, Monospace, Cursive, Fantasy] {
+        let families = &[Name("Not installed"), family];
+        assert!(
+            db.query(&Query {
+                families,
+                ..Query::default()
+            })
+            .is_some(),
+            "{family:?}"
+        );
+    }
+}
+
+#[test]
 fn svg_reads_nothing_outside_itself() {
     let dir = tempfile::tempdir().unwrap();
     let secret = dir.path().join("secret.png");

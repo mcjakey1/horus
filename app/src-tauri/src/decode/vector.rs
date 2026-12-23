@@ -3,7 +3,7 @@
 use super::{Decoded, MAX_PIXELS};
 use crate::import::Skip;
 use image::RgbaImage;
-use resvg::usvg::fontdb::Database;
+use resvg::usvg::fontdb::{Database, Family, Query};
 use resvg::{tiny_skia, usvg};
 use std::sync::{Arc, OnceLock};
 
@@ -24,6 +24,41 @@ fn fitted(w: f32, h: f32) -> Option<(f32, u32, u32)> {
     scale.is_finite().then(|| (scale, side(w), side(h)))
 }
 
+/// A text is left out when neither its font nor the general family has a font here, as on Linux
+/// without Arial and Times. The app's own font is the last choice.
+pub(super) fn fill_families(db: &mut Database) {
+    const OWN: &[u8] = include_bytes!(
+        "../../../src/fonts/vEFy2_tTDB4M7-auWDN0ahZJW3IX2ih5nk3AucvUHf6OAVIJmeUDygwjihdqrhw.ttf"
+    );
+    db.load_font_data(OWN.to_vec());
+    let has = |db: &Database, family| {
+        let families = &[family];
+        db.query(&Query {
+            families,
+            ..Query::default()
+        })
+        .is_some()
+    };
+    let common = ["DejaVu Sans", "Liberation Sans", "Noto Sans"];
+    let found = common.into_iter().find(|n| has(db, Family::Name(n)));
+    let name = found.unwrap_or("Source Serif 4");
+    if !has(db, Family::SansSerif) {
+        db.set_sans_serif_family(name);
+    }
+    if !has(db, Family::Serif) {
+        db.set_serif_family(name);
+    }
+    if !has(db, Family::Monospace) {
+        db.set_monospace_family(name);
+    }
+    if !has(db, Family::Cursive) {
+        db.set_cursive_family(name);
+    }
+    if !has(db, Family::Fantasy) {
+        db.set_fantasy_family(name);
+    }
+}
+
 pub fn svg(bytes: &[u8]) -> Result<Decoded, Skip> {
     // Read once: a font collection takes a moment to list, and only text needs it.
     static FONTS: OnceLock<Arc<Database>> = OnceLock::new();
@@ -31,6 +66,7 @@ pub fn svg(bytes: &[u8]) -> Result<Decoded, Skip> {
         let load = || {
             let mut db = Database::new();
             db.load_system_fonts();
+            fill_families(&mut db);
             Arc::new(db)
         };
         FONTS.get_or_init(load).clone()
