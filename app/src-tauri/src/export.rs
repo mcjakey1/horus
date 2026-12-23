@@ -14,6 +14,8 @@ use tempfile::NamedTempFile;
 
 const OUTSIDE: &str = "Choose a folder outside the library.";
 const MAX_STEM: usize = 120;
+/// Linux allows 255 bytes in a name: this leaves room for a date, ` (2)` and an ending.
+const MAX_STEM_BYTES: usize = 200;
 
 #[derive(Serialize, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -176,12 +178,17 @@ fn write_new(
         .map_err(|e| format!("Could not save {name}: {}", e.error))
 }
 
+/// A Windows device name. What follows a dot doesn't matter: `NUL.x` is one too.
 fn reserved(stem: &str) -> bool {
-    let u = stem.to_ascii_uppercase();
+    let u = stem.split('.').next().unwrap_or_default().trim_end();
+    let u = u.to_ascii_uppercase();
+    let port = u.strip_prefix("COM").or_else(|| u.strip_prefix("LPT"));
     matches!(u.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (u.len() == 4
-            && (u.starts_with("COM") || u.starts_with("LPT"))
-            && matches!(u.as_bytes()[3], b'1'..=b'9'))
+        || port.is_some_and(|n| {
+            let mut n = n.chars();
+            matches!(n.next(), Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
+                && n.next().is_none()
+        })
 }
 
 /// The start of a file or folder name valid on Windows, macOS and Linux.
@@ -196,6 +203,10 @@ fn safe_stem(stem: &str) -> String {
             }
         })
         .take(MAX_STEM)
+        .scan(0, |bytes, c| {
+            *bytes += c.len_utf8();
+            (*bytes <= MAX_STEM_BYTES).then_some(c)
+        })
         .collect();
     let trimmed = cut.trim_end_matches(['.', ' ']);
     let mut base = if trimmed.is_empty() {
@@ -419,6 +430,26 @@ mod tests {
     }
 
     #[test]
+    fn names_fit_255_bytes_and_split_no_character() {
+        let title = "\u{6f31}".repeat(120);
+        let taken = [format!("{}.jpeg", "\u{6f31}".repeat(66))].into();
+        for name in [
+            safe_name(&title, "jpeg", &taken),
+            safe_name(&format!("a{title}"), "jpeg", &HashSet::new()),
+            safe_name(&"\u{1f3a8}".repeat(120), "jpeg", &HashSet::new()),
+        ] {
+            assert!(
+                name.len() <= 255 && name.len() > 190,
+                "{} {name}",
+                name.len()
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let folder = new_folder(dir.path(), &title, "2026-12-23").unwrap();
+        assert!(folder.len() <= 255, "{}", folder.len());
+    }
+
+    #[test]
     fn today_is_a_date() {
         let t = today();
         let parts: Vec<u32> = t.split('-').map(|p| p.parse().unwrap()).collect();
@@ -432,6 +463,11 @@ mod tests {
         assert_eq!(safe_name("a:b?c", "jpg", &none), "a_b_c.jpg");
         assert_eq!(safe_name("CON", "jpg", &none), "_CON.jpg");
         assert_eq!(safe_name("lpt9", "jpg", &none), "_lpt9.jpg");
+        // Windows reads these as the device too, whatever follows the dot.
+        assert_eq!(safe_name("NUL.x", "jpg", &none), "_NUL.x.jpg");
+        assert_eq!(safe_name("con .tar.gz", "jpg", &none), "_con .tar.gz.jpg");
+        assert_eq!(safe_name("COM\u{b9}", "jpg", &none), "_COM\u{b9}.jpg");
+        assert_eq!(safe_name("NULL.x", "jpg", &none), "NULL.x.jpg");
         assert_eq!(safe_name("trailing. ", "jpg", &none), "trailing.jpg");
         let long = safe_name(&"x".repeat(300), "jpg", &none);
         assert_eq!(long, format!("{}.jpg", "x".repeat(120)));

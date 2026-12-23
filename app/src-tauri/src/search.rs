@@ -42,6 +42,9 @@ const MAX_TECHNIQUES: usize = 8;
 const MAX_REFERENCES: usize = 4;
 /// Shorter queries (after `normalise`) return nothing: one letter matches half the library.
 pub const MIN_QUERY_CHARS: usize = 2;
+/// Longer than any title worth typing. A pasted page is searched by its start, so it can't hold
+/// up the window.
+const MAX_QUERY_CHARS: usize = 100;
 /// "Spacing ignored" needs this many letters, or two short words match by accident.
 const MIN_SPACED_CHARS: usize = 4;
 /// Close spelling: one slip from this length, two from `TWO_SLIPS_CHARS`; shorter words never.
@@ -233,7 +236,7 @@ fn fields(r: &Reference, whys: &[&str]) -> Vec<String> {
 /// Only when nothing at all matches are the words replaced by their closest spelling in the
 /// library and the taxonomy, and `corrected` says so.
 pub fn search(tax: &Taxonomy, data: &LibraryData, q: &str, board: Option<&Board>) -> SearchResult {
-    let q = normalise(q);
+    let q = normalise(&q.chars().take(MAX_QUERY_CHARS).collect::<String>());
     if q.chars().count() < MIN_QUERY_CHARS {
         return SearchResult::default();
     }
@@ -1043,6 +1046,13 @@ mod tests {
     }
 
     #[test]
+    fn only_the_start_of_a_pasted_page_is_searched() {
+        let title = "harbour at night ".repeat(10);
+        let page = format!("{title} {}", "and another thing ".repeat(100_000));
+        assert_eq!(found(&lib_of(&[&title]), &page).references, ["r0"]);
+    }
+
+    #[test]
     fn close_spelling_only_when_nothing_matched_and_it_says_so() {
         // t8
         for (q, id, words) in [
@@ -1136,10 +1146,11 @@ mod tests {
             r.note = Some("The light comes in low from the left, over the ridge.".into());
         }
         let tax = seed();
-        for q in ["canyon", "ridge light", "nothing here", "hokusia"] {
+        let pasted = "canyon dusk ridge light ".repeat(1_000);
+        for q in ["canyon", "ridge light", "nothing here", "hokusia", &pasted] {
             let t = std::time::Instant::now();
             let n = super::search(&tax, &lib, q, None).references.len();
-            eprintln!("{q}: {n} in {:?}", t.elapsed());
+            eprintln!("{:.30}: {n} in {:?}", q, t.elapsed());
         }
     }
 }

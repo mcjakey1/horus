@@ -9,6 +9,7 @@ use image::imageops::{grayscale, thumbnail};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -92,8 +93,13 @@ fn compare(a: &Print, b: &Print) -> Option<(u32, Certainty)> {
     }
 }
 
-/// `f` of every item on `threads` threads, in order.
-fn each<T: Sync, U: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+/// `f` of every item on `threads` threads, in order. `None` also where `f` panicked: a decoder
+/// can, on a damaged file, and the scan goes on without that picture.
+fn each<T: Sync, U: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(&T) -> Option<U> + Sync,
+) -> Vec<Option<U>> {
     let next = AtomicUsize::new(0);
     let work = || {
         let mut done = vec![];
@@ -101,19 +107,23 @@ fn each<T: Sync, U: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> U + Syn
             let i = next.fetch_add(1, Ordering::Relaxed);
             items.get(i).map(|item| (i, item))
         } {
-            done.push((i, f(item)));
+            // AssertUnwindSafe: `f` only reads what it shares.
+            let u = panic::catch_unwind(AssertUnwindSafe(|| f(item)));
+            done.push((i, u.ok().flatten()));
         }
         done
     };
-    let mut all: Vec<(usize, U)> = std::thread::scope(|s| {
+    let mut all: Vec<Option<U>> = items.iter().map(|_| None).collect();
+    std::thread::scope(|s| {
         let running: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
-        let done = running
+        for (i, u) in running
             .into_iter()
-            .flat_map(|t| t.join().expect("a scan thread"));
-        done.collect()
+            .flat_map(|t| t.join().unwrap_or_default())
+        {
+            all[i] = u;
+        }
     });
-    all.sort_by_key(|(i, _)| *i);
-    all.into_iter().map(|(_, u)| u).collect()
+    all
 }
 
 /// Every group of two or more, the surest first. References that share a file (`Add anyway`)
@@ -345,6 +355,15 @@ mod tests {
     }
 
     #[test]
+    fn a_decoder_panic_skips_that_file_only() {
+        let got = each(&[1, 2, 3], 2, |&i| {
+            assert_ne!(i, 2, "a decoder panic");
+            Some(i)
+        });
+        assert_eq!(got, [Some(1), None, Some(3)]);
+    }
+
+    #[test]
     fn groups_do_not_chain() {
         let r = |i: u32| Reference {
             id: i.to_string(),
@@ -396,14 +415,15 @@ mod tests {
             let img = scene(*i, 256, 171);
             let hash = blake3::hash(&i.to_le_bytes()).to_hex().to_string();
             write_thumbs(dir.path(), &hash, &img).unwrap();
-            Reference {
+            Some(Reference {
                 id: i.to_string(),
                 hash,
                 width: 256,
                 height: 171,
                 ..refs_of_one()
-            }
+            })
         });
+        let refs: Vec<Reference> = refs.into_iter().flatten().collect();
         let t = std::time::Instant::now();
         let groups = find(dir.path(), &refs);
         eprintln!(

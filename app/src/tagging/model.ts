@@ -23,6 +23,24 @@ const normalise = (s: string) =>
   s.normalize("NFC").toLowerCase().replace(/[^\p{Alphabetic}\p{N}]+/gu, " ").trim();
 const hasPhrase = (hay: string, phrase: string) => phrase !== "" && ` ${hay} `.includes(` ${phrase} `);
 
+// Mirrors search.rs `stem`: "lines", "lined" and "lining" meet at "lin".
+const stem = (w: string) => {
+  const s = w.length > 3 && /[^sui]s$/.test(w) ? w.slice(0, -1) : w;
+  const m = /^(.{3,})(?:ing|ed)$/.exec(s)?.[1];
+  if (m && /[aeiouy]/.test(m)) return m.replace(/([a-z])\1$/, "$1");
+  return s.length > 3 && s.endsWith("e") ? s.slice(0, -1) : s;
+};
+const stems = (s: string) => s.split(" ").map(stem).join(" ");
+
+/** `f` has the query at a word's start ("fog" is not in "infographic"), in another simple form, or
+ * spaced differently ("black work"). */
+function fits(f: string, n: string): boolean {
+  if (` ${f}`.includes(` ${n}`) || hasPhrase(stems(f), stems(n))) return true;
+  const letters = n.replace(/ /g, "");
+  const words = f.split(" ");
+  return letters.length >= 4 && words.some((_, i) => words.slice(i).join("").startsWith(letters));
+}
+
 /** search.rs's `tier`: 0 the exact name, 1 the name, 2 a synonym, 3 the description's words,
  * null no match. A blank query is tier 0 for everything. */
 export function matchTier(t: Technique, q: string): number | null {
@@ -30,7 +48,7 @@ export function matchTier(t: Technique, q: string): number | null {
   if (!n) return 0;
   const field = (s: string) => {
     const f = normalise(s);
-    return f.includes(n) || hasPhrase(n, f);
+    return fits(f, n) || hasPhrase(n, f);
   };
   if (normalise(t.name) === n) return 0;
   if (field(t.name)) return 1;

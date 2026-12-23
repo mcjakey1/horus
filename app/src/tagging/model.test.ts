@@ -54,6 +54,12 @@ describe("tagging model", () => {
     expect(matchesQuery(all[0], "  ")).toBe(true);
   });
 
+  it("matches from a word's start, in simple forms and spacings, like the search", () => {
+    const t = { ...seed.techniques[0], name: "Blackwork lines", synonyms: ["infographic"], description: "" };
+    for (const q of ["black work", "line", "lined", "info"]) expect(matchesQuery(t, q), q).toBe(true);
+    for (const q of ["fog", "work", "graphic"]) expect(matchesQuery(t, q), q).toBe(false);
+  });
+
   it("rankByQuery puts the best tier first, as search.rs does (match-cases.json order, QA F1)", () => {
     const all = [...seed.techniques, ...(cases.extraTechniques as Technique[])];
     for (const c of cases.order) expect(rankByQuery(all, c.q)[0]?.id, c.q).toBe(c.first);

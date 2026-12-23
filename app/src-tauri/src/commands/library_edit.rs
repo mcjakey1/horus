@@ -56,6 +56,12 @@ pub fn trash_references<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Resu
     })
 }
 
+/// The taxonomy to check a trashed picture's tags against. A backup, or the seed that stands in
+/// for a damaged taxonomy.json, may lack techniques the artist still has: then `None`.
+pub(super) fn own_taxonomy(o: &Open) -> Option<&Taxonomy> {
+    (o.tax_source == TaxSource::File).then_some(&o.tax)
+}
+
 /// Back with tags, note, links and board places, in one undo step. IPC args: `{ ids }`.
 #[tauri::command]
 pub fn restore_references<R: Runtime>(
@@ -66,7 +72,7 @@ pub fn restore_references<R: Runtime>(
         if ids.is_empty() {
             return Ok((Edit::Batch(vec![]), None));
         }
-        let e = edit::restore(&o.lib.data, &o.tax, &ids);
+        let e = edit::restore(&o.lib.data, own_taxonomy(o), &ids);
         Ok((e.map_err(|e| e.to_string())?, None))
     })
 }
@@ -87,7 +93,8 @@ pub fn merge_references<R: Runtime>(
 }
 
 /// Deletes those of `ids` that are in the Trash for good. library.json is saved first; the
-/// files go after, and only those no other reference uses, here or in the Trash. Undo history
+/// files go after, and only those no other reference uses, here or in the Trash. What can't be
+/// deleted now (a crash, a file in use) stays on a list for the next open. Undo history
 /// is cleared: it could bring back a reference whose file is gone. Waits for a running import,
 /// which may be about to restore one of them. IPC args: `{ ids }`.
 #[tauri::command(async)]
@@ -95,7 +102,7 @@ pub fn empty_trash<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Result<Ch
     let st = app.state::<AppState>();
     let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let gate = hold_gate(&app);
-    let (change, root, files) = {
+    let (change, root, used) = {
         let mut open = lock(&st.open);
         let o = open.as_mut().ok_or(NO_LIBRARY)?;
         let before = o.lib.data.trash.clone();
@@ -111,6 +118,18 @@ pub fn empty_trash<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Result<Ch
             t.links
                 .retain(|l| !gone_ids.contains(&l.from_ref) && !gone_ids.contains(&l.to_ref));
         }
+        // Before the save: after it, nothing else remembers these files.
+        let listed = pending::load(&o.lib.root, DELETING).and_then(|mut list| {
+            list.extend(gone.iter().map(|t| Doomed {
+                hash: t.reference.hash.clone(),
+                file: t.reference.file.clone(),
+            }));
+            pending::store(&o.lib.root, DELETING, &list)
+        });
+        if let Err(e) = listed {
+            eprintln!("Couldn't update {DELETING}: {e}");
+            return Err("The Trash could not be emptied. Check that the library folder isn't read-only and that the disk has space, then try again.".into());
+        }
         o.lib.data.trash = kept;
         let pending = o.debounce.library_dirty();
         o.debounce.touch(Instant::now(), true, false);
@@ -119,39 +138,83 @@ pub fn empty_trash<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Result<Ch
             if !pending {
                 o.debounce.clear_library();
             }
+            finish_emptying(&o.lib.root, &st.cache_dir, &in_use(&o.lib.data)); // off the list
             return Err(e);
         }
         o.history.clear();
-        let trashed = o.lib.data.trash.iter().map(|t| &t.reference);
-        let used: HashSet<&str> = (o.lib.data.references.iter().chain(trashed))
-            .flat_map(|r| [r.hash.as_str(), r.file.as_str()])
-            .collect();
-        let free =
-            |r: &Reference| !used.contains(r.hash.as_str()) && !used.contains(r.file.as_str());
-        let files: Vec<Reference> = (gone.iter().map(|t| &t.reference))
-            .filter(|r| free(r))
-            .cloned()
-            .collect();
+        // The save before this one is the backup, and it still lists the pictures.
+        if let Err(e) = o.lib.save() {
+            eprintln!("The backup still lists the emptied pictures: {e}");
+        }
         let touched = Touched {
             trash: true,
             ..Touched::default()
         };
-        (change(o, &touched, None), o.lib.root.clone(), files)
+        (
+            change(o, &touched, None),
+            o.lib.root.clone(),
+            in_use(&o.lib.data),
+        )
     };
-    for r in &files {
-        delete_files(&root, &st.cache_dir.join("lightbox"), r);
-    }
+    finish_emptying(&root, &st.cache_dir, &used);
     drop(gate);
     hooks::after_change(&app, &change);
     similar::start_hook(&app); // forgets what Find similar knew of them
     Ok(change)
 }
 
+/// The files of emptied pictures that are still to be deleted.
+const DELETING: &str = "trash.deleting.json";
+
+#[derive(Serialize, Deserialize)]
+struct Doomed {
+    hash: String,
+    file: String,
+}
+
+/// The hashes and file names every reference uses, the Trash included.
+fn in_use(data: &LibraryData) -> HashSet<String> {
+    let trashed = data.trash.iter().map(|t| &t.reference);
+    let all = data.references.iter().chain(trashed);
+    all.flat_map(|r| [r.hash.clone(), r.file.clone()]).collect()
+}
+
+/// On open, under the import gate: deletes what an earlier Empty Trash could not. Not when the
+/// backup was opened: it can lack a picture that was imported again since.
+pub(super) fn resume_emptying(lib: &Library, cache: &Path) {
+    if !lib.recovered_from_backup {
+        finish_emptying(&lib.root, cache, &in_use(&lib.data));
+    }
+}
+
+/// Deletes the files on the list and takes them off it. One that is in use again (or that an
+/// unfinished import has just stored) is only taken off. Under the import gate.
+fn finish_emptying(root: &Path, cache: &Path, used: &HashSet<String>) {
+    let done = pending::load::<Doomed>(root, DELETING).and_then(|mut list| {
+        if list.is_empty() {
+            return Ok(());
+        }
+        let unfinished = pending::unfinished(root)?;
+        let unfinished: HashSet<&str> = unfinished.iter().map(|e| e.hash.as_str()).collect();
+        list.retain(|d| {
+            let keep = used.contains(&d.hash)
+                || used.contains(&d.file)
+                || unfinished.contains(d.hash.as_str());
+            !keep && !delete_files(root, &cache.join("lightbox"), d)
+        });
+        pending::store(root, DELETING, &list)
+    });
+    if let Err(e) = done {
+        eprintln!("Couldn't finish emptying the Trash: {e}");
+    }
+}
+
 /// The image, its thumbnails and its lightbox previews. Paths come from the guards that name
-/// every library file, so a hand-edited library.json can't point this anywhere else.
-fn delete_files(root: &Path, cache: &Path, r: &Reference) {
+/// every library file, so a hand-edited list can't point this anywhere else. `false` when one
+/// is still there.
+fn delete_files(root: &Path, cache: &Path, r: &Doomed) -> bool {
     let Ok(thumb) = thumb_path_in(root, &r.hash, 256) else {
-        return; // not a hash Horus wrote
+        return true; // not a hash Horus wrote
     };
     let mut paths = vec![thumb];
     paths.extend(thumb_path_in(root, &r.hash, 1024));
@@ -161,13 +224,16 @@ fn delete_files(root: &Path, cache: &Path, r: &Reference) {
     let previews = fs::read_dir(cache).into_iter().flatten().flatten();
     let mine = previews.filter(|e| e.file_name().to_string_lossy().starts_with(&r.hash));
     paths.extend(mine.map(|e| e.path()));
+    let mut gone = true;
     for p in paths {
         if let Err(e) = fs::remove_file(&p)
             && e.kind() != ErrorKind::NotFound
         {
             eprintln!("Couldn't delete {}: {e}", p.display());
+            gone = false;
         }
     }
+    gone
 }
 
 #[derive(Deserialize, Debug)]
@@ -203,6 +269,30 @@ fn again(r: &Reference, id: String, title: String, folder: Option<String>) -> Re
         tags: vec![],
         added_at: import::now_iso(),
         ..r.clone()
+    }
+}
+
+/// The region of `source` that was saved as `<hash>.png`, as a new reference. It gets an id of
+/// its own when the same region is a picture already, here or in the Trash.
+fn cropped(
+    data: &LibraryData,
+    source: &Reference,
+    hash: String,
+    (width, height): (u32, u32),
+    title: String,
+) -> Reference {
+    let taken = taken_ids(data);
+    let id = match taken.contains(&hash) {
+        true => repeat_id(&taken, &hash),
+        false => hash.clone(),
+    };
+    Reference {
+        file: format!("{hash}.png"),
+        hash,
+        width,
+        height,
+        animated: false,
+        ..again(source, id, title, source.folder.clone())
     }
 }
 
@@ -283,7 +373,7 @@ pub fn crop_reference<R: Runtime>(
         ..Default::default()
     };
     let stored = import::store_pixels(&root, &crop, &|h| hashes.contains(h), &mut intake);
-    let (hash, new) = stored.map_err(|e| {
+    let (hash, _) = stored.map_err(|e| {
         eprintln!("Crop: {e:?}");
         "Could not save the new picture. Check that the library folder isn't read-only and that the disk has space.".to_string()
     })?;
@@ -292,24 +382,7 @@ pub fn crop_reference<R: Runtime>(
         let o = open.as_mut().filter(|o| o.lib.root == root);
         let o = o.ok_or("Another library was opened meanwhile, so nothing was added to it.")?;
         let data = &o.lib.data;
-        let base = match new {
-            Some(r) => r,
-            // The same region again: a reference of its own that shares the file.
-            None => {
-                let trashed = data.trash.iter().map(|t| &t.reference);
-                let mut all = data.references.iter().chain(trashed);
-                let same = all.find(|r| r.hash == hash).ok_or(NO_LIBRARY)?;
-                let id = repeat_id(&taken_ids(data), &hash);
-                again(same, id, title, source.folder.clone())
-            }
-        };
-        let new = Reference {
-            creator: source.creator.clone(),
-            year: source.year.clone(),
-            credit: source.credit.clone(),
-            source_url: source.source_url.clone(),
-            ..base
-        };
+        let new = cropped(data, &source, hash, (w, h), title);
         let id = new.id.clone();
         let mut parts = vec![Edit::AddReferences { refs: vec![new] }];
         // The source can have gone to the Trash while the crop was saved.
@@ -486,6 +559,148 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_while_the_taxonomy_is_damaged_keeps_every_tag() {
+        let (e, a, b) = two_refs();
+        let halo = serde_json::from_value(serde_json::json!({"name": "Halo", "description": "x",
+            "operationId": "differentiate", "domainId": "feature"}));
+        let id = add_technique(e.handle(), halo.unwrap(), None)
+            .unwrap()
+            .created
+            .unwrap();
+        let mut own = chiaroscuro();
+        own.technique_id = Some(id);
+        for r in [&a, &b] {
+            add_tags(e.handle(), r.clone(), vec![own.clone()]).unwrap();
+        }
+        let before = live(&e);
+        trash_references(e.handle(), vec![a.clone(), b.clone()]).unwrap();
+        wait_saved(&e);
+        for f in ["taxonomy.json", "taxonomy.bak.json"] {
+            fs::write(root_of(&e).join(f), "{").unwrap();
+        }
+        assert!(
+            open_library(e.handle(), e.lib.clone())
+                .unwrap()
+                .taxonomy_read_only
+        );
+        restore_references(e.handle(), vec![a.clone()]).unwrap();
+        // The other one by importing its file again.
+        let file = root_of(&e).join("images").join(&before[1].file);
+        let copy = Path::new(&e.lib).with_file_name(&before[1].file);
+        fs::copy(file, &copy).unwrap();
+        let r = import_paths(
+            e.handle(),
+            vec![copy.to_string_lossy().into_owned()],
+            None,
+            None,
+        );
+        let r = tauri::async_runtime::block_on(r).unwrap();
+        assert_eq!(r.report.restored, [b]);
+        let tags = |refs: &[Reference]| refs.iter().map(|r| r.tags.clone()).collect::<Vec<_>>();
+        assert_eq!(tags(&live(&e)), tags(&before));
+    }
+
+    /// `images/<file>` can't be deleted while a folder has its name.
+    fn block(image: &Path) {
+        fs::remove_file(image).unwrap();
+        fs::create_dir(image).unwrap();
+    }
+
+    fn unblock(image: &Path) {
+        fs::remove_dir(image).unwrap();
+        fs::write(image, b"still here").unwrap();
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_deleted_goes_at_the_next_open() {
+        let (e, a, b) = two_refs();
+        let root = root_of(&e);
+        let image = |id: &str| {
+            let file = live(&e).iter().find(|r| r.id == id).unwrap().file.clone();
+            root.join("images").join(file)
+        };
+        let (gone, again) = (image(&a), image(&b));
+        block(&gone);
+        block(&again);
+        trash_references(e.handle(), vec![a.clone(), b.clone()]).unwrap();
+        empty_trash(e.handle(), vec![a.clone(), b.clone()]).unwrap();
+        assert!(gone.exists() && again.exists());
+        // One of them is imported again before the retry: it is a new picture now.
+        fs::remove_dir(&again).unwrap();
+        let name = ["small.jpg", "p3_red.png"]
+            .into_iter()
+            .find(|n| {
+                blake3::hash(&fs::read(fixture(n)).unwrap())
+                    .to_hex()
+                    .to_string()
+                    == b
+            })
+            .unwrap();
+        e.import(name).unwrap();
+        unblock(&gone);
+        for _ in 0..2 {
+            let view = open_library(e.handle(), e.lib.clone()).unwrap();
+            assert!(view.integrity.is_none(), "{:?}", view.integrity);
+            assert!(!gone.exists());
+            assert!(again.is_file());
+            assert_eq!(files(&e), 3);
+        }
+        let left: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|f| f.file_name())
+            .collect();
+        assert!(!left.iter().any(|f| f == "trash.deleting.json"), "{left:?}");
+    }
+
+    #[test]
+    fn a_crash_before_the_deletes_is_finished_at_the_next_open() {
+        let (e, a, b) = two_refs();
+        let root = root_of(&e);
+        let refs = live(&e);
+        // As the crash left it: both off the library and on the list, b stored again by an
+        // import that never finished.
+        let list: Vec<_> = refs
+            .iter()
+            .map(|r| serde_json::json!({"hash": r.hash, "file": r.file}))
+            .chain([serde_json::json!({"hash": "../../mine", "file": "../../mine.jpg"})])
+            .collect();
+        let outside = Path::new(&e.lib).with_file_name("mine.jpg");
+        fs::write(&outside, b"mine").unwrap();
+        undo(e.handle()).unwrap();
+        undo(e.handle()).unwrap();
+        wait_saved(&e);
+        fs::write(
+            root.join("trash.deleting.json"),
+            serde_json::to_vec(&list).unwrap(),
+        )
+        .unwrap();
+        let mut unfinished = Pending::open(&root);
+        unfinished.add(refs.iter().find(|r| r.id == b).unwrap());
+        let view = open_library(e.handle(), e.lib.clone()).unwrap();
+        assert_eq!(
+            view.integrity.unwrap().orphans.len(),
+            1,
+            "b is offered back"
+        );
+        assert!(!root.join("images").join(&refs[0].file).exists(), "{a}");
+        assert_eq!(files(&e), 3);
+        assert_eq!(fs::read(&outside).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn the_backup_forgets_an_emptied_picture() {
+        let (e, a, b) = two_refs();
+        trash_references(e.handle(), vec![b.clone()]).unwrap();
+        wait_saved(&e);
+        empty_trash(e.handle(), vec![b.clone()]).unwrap();
+        for f in ["library.json", "library.bak.json"] {
+            let json = fs::read_to_string(root_of(&e).join(f)).unwrap();
+            assert!(json.contains(&a) && !json.contains(&b), "{f}");
+        }
+    }
+
+    #[test]
     fn a_failed_save_empties_nothing() {
         let (e, a, _) = two_refs();
         trash_references(e.handle(), vec![a.clone()]).unwrap();
@@ -652,6 +867,36 @@ mod tests {
         let bad = Region { w: 2.0, ..region() };
         assert!(crop_reference(e.handle(), a.clone(), bad, "x".into()).is_err());
         assert!(crop_reference(e.handle(), a, region(), " ".into()).is_err());
+    }
+
+    #[test]
+    fn a_crop_whose_twin_was_undone_meanwhile_is_added() {
+        // The earlier crop's file is there, but undo took its reference while this one was saved.
+        let (e, a) = with_small();
+        let half = || Region {
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        };
+        crop_reference(e.handle(), a.clone(), half(), "One".into()).unwrap();
+        let one = live(&e)[1].clone();
+        undo(e.handle()).unwrap();
+        let st = e.app.state::<AppState>();
+        let data = lock(&st.open).as_ref().unwrap().lib.data.clone();
+        let size = (one.width, one.height);
+        let again = cropped(
+            &data,
+            &data.references[0],
+            one.hash.clone(),
+            size,
+            "One".into(),
+        );
+        let same = Reference {
+            added_at: again.added_at.clone(),
+            ..one
+        };
+        assert_eq!(again, same);
     }
 
     #[test]
