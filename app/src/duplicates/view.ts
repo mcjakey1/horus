@@ -57,7 +57,7 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
             const boards = store.boards.filter((b) => b.referenceIds.includes(r.id)).length;
             return `<label class="dup-pic" title="${esc(tipOf(r))}"><span class="dup-plate"><img src="${esc(api.assetUrl(r.thumb256))}" alt="${esc(r.title)}" loading="lazy" decoding="async">${badgeHTML(r)}</span>
               <span class="dup-name"><input type="radio" name="dup-${i}" value="${esc(r.id)}"${r.id === picked(g) ? " checked" : ""}> ${midHTML(r.title)}</span>
-              <span class="dup-line">${r.folder ? midHTML(r.folder) : ""}<span class="mono">${r.width} × ${r.height}</span> ${s(r.tags.length, "tag")}, ${s(boards, "board")}</span></label>`;
+              <span class="dup-line">${r.folder ? midHTML(r.folder) : ""}<span class="mono">${r.width} × ${r.height}</span> · ${s(r.tags.length, "tag")}, ${s(boards, "board")}</span></label>`;
           })
           .join("");
         return `<section class="dup-group" data-g="${i}" aria-label="${head}"><h2 class="dup-head">${head}</h2><p class="dup-why">${line} Choose the one to keep.</p>

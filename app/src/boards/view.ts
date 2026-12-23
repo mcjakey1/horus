@@ -73,7 +73,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     el.title = tipOf(r); // text, never markup
     el.innerHTML = `<span class="bd-plate"><img src="${esc(api.assetUrl(size === "large" ? r.thumb1024 : r.thumb256))}" alt="" loading="lazy" decoding="async" draggable="false">${badgeHTML(r)}</span>
       <span class="bd-title">${midHTML(r.title)}</span>
-      <span class="bd-tools"><button type="button" class="text-btn" data-act="open">Open</button><button type="button" class="text-btn" data-act="remove" aria-label="Remove ${esc(r.title)} from this board">Remove from board</button></span>`;
+      <span class="bd-tools"><button type="button" class="text-btn" data-act="open">Open</button><button type="button" class="text-btn" data-act="remove" aria-label="Remove ${esc(r.title)} from this board">Remove</button></span>`;
     return el;
   }
   const grid = mountWindowedGrid<Reference>($(".bd-grid"), { items: [], tile: SIZES[size], gap: GAP, foot: FOOT, render: tile, key: (r) => r.id });
