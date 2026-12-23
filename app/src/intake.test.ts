@@ -372,6 +372,17 @@ describe("intake", () => {
     expect(review).toHaveBeenCalledWith([{ ids: ["n1", "e"], certainty: "same" }]);
   });
 
+  it("two files with one name are told apart by their type, in both kinds of row", async () => {
+    store.apply(change([ref("e", { title: "sky", file: "images/e.hdr" })]));
+    const twin = ref("n1", { title: "sky", file: "images/n1.exr" });
+    vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n1"], similar: [["n1", "e"]], duplicates: [["C:/in/sky.tif", "e"], ["C:/in/sky.hdr", "e"]] }, [twin]));
+    dropAt(1, 1);
+    await flush();
+    expect(body().textContent).toContain("sky (EXR) is the same picture as sky (HDR), in a different file.");
+    expect(body().textContent).toContain("sky (TIF) is the same picture as sky (HDR).");
+    expect(body().textContent).toContain("sky is the same picture as sky."); // one type: nothing to tell apart
+  });
+
   it("e12: Show files stays open when the notice is written again", async () => {
     vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n1"], skipped: [["C:/in/x.ai", { kind: "unsupported", detail: "" }]] }, [ref("n1")]));
     dropAt(1, 1);

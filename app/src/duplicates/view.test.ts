@@ -81,6 +81,15 @@ describe("Find duplicates (p12)", () => {
     expect(merge(1).disabled).toBe(true);
   });
 
+  it("pictures with one name are told apart by their file type; the others keep their plain name", () => {
+    const { store } = open(null, []);
+    panel!.close();
+    store.apply(change({ references: [{ ...ref("a"), title: "sky", file: "images/a.exr" }, { ...ref("b"), title: "sky", file: "images/b.hdr" }] }));
+    panel = openDuplicates(boardsApi({}), store, [{ ids: ["a", "b", "c"], certainty: "same" }]);
+    expect($$(".dup-name").map((x) => x.textContent!.trim())).toEqual(["sky (EXR)", "sky (HDR)", "Plate c"]);
+    expect(said()).toContain("moves the ones you merge to the Trash");
+  });
+
   it("Keep all puts a group aside without a call, and the end is said", async () => {
     const { api } = open(two);
     await flush();

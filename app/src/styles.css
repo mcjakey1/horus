@@ -417,6 +417,7 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 @media (max-width: 1100px) {
   .lightbox { grid-template-rows: minmax(0, 1fr) auto; }
   .lb-bar { flex-wrap: wrap; min-height: 36px; padding: 6px 16px; gap: 6px 14px; }
+  .lb-close { margin-left: auto; } /* at the right, also alone in a second row */
 }
 .lb-hint { margin: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px) {
@@ -793,6 +794,7 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 /* Plan 6 Task 3c: Details (title, creator, year, credit), on Settings' dialog and sheet. Fields as
    the link editor's (.le-why): names are serif text, as they read everywhere else. */
 .dt-row { display: grid; gap: 4px; }
+.dt-clear { justify-self: start; font-size: 12px; }
 .dt-row label { font-size: 12px; color: var(--ink-2); }
 .dt-row input, .dt-row textarea { width: 100%; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--shell); color: var(--ink); font: 15px/1.45 var(--serif); }
 .dt-row input[name="year"] { max-width: 24ch; }

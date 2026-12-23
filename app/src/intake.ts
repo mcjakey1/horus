@@ -5,7 +5,7 @@
 import type { DragDropEvent } from "@tauri-apps/api/webview";
 import type { Api, DupGroup, FieldPatch, IntakeMeta, ImportReport, ImportResult } from "./api";
 import { esc } from "./esc";
-import { clearOnUndo, IMPORTED, type Imported, importProgress, intakeHTML, markImport, stem } from "./importer";
+import { clearOnUndo, IMPORTED, type Imported, importProgress, intakeHTML, markImport, nameAmong, stem } from "./importer";
 import { isTextEntry } from "./keys";
 import type { Store } from "./store";
 import { presetFrom } from "./tagging/model";
@@ -21,8 +21,8 @@ export type IntakeDeps = {
   /** Pictures that look the same as ones the library had: the artist reviews them side by side. */
   review?(groups: DupGroup[]): void;
 };
-/** `index`: its place in `report.duplicates`; `file`: the name it came with; `added`: "Add anyway" made it its own reference. */
-export type DupRow = { index: number; file: string; existingId: string; title: string; action: "show" | "merge"; fills: ("note" | "sourceUrl")[]; added: boolean };
+/** `index`: its place in `report.duplicates`; `file`: the name it came with; `names`: both names with their file types, when only those tell them apart; `added`: "Add anyway" made it its own reference. */
+export type DupRow = { index: number; file: string; existingId: string; title: string; action: "show" | "merge"; fills: ("note" | "sourceUrl")[]; added: boolean; names?: [string, string] };
 /** What `getCurrentWebview()` offers; the payload's position is in physical pixels. */
 export type DropWin = { onDragDropEvent(cb: (e: { payload: DragDropEvent }) => void): Promise<() => void> };
 
@@ -53,7 +53,8 @@ export function dupRows(report: ImportReport, store: Store, meta: IntakeMeta, ag
     const fills = merging.has(id) ? [] : FIELDS.filter((k) => meta[k]?.trim() && !r[k]?.trim());
     if (fills.length) merging.add(id);
     const mine = again.get(index);
-    return [{ index, file: stem(path), existingId: id, title: r.title, action: fills.length ? "merge" : "show", fills, added: mine !== undefined && store.refs.has(mine) }];
+    const came = { title: stem(path), file: path }, name = nameAmong(came, [r]);
+    return [{ index, file: stem(path), existingId: id, title: r.title, action: fills.length ? "merge" : "show", fills, added: mine !== undefined && store.refs.has(mine), ...(name === came.title ? {} : { names: [name, nameAmong(r, [came])] as [string, string] }) }];
   });
 }
 
@@ -101,7 +102,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     const had = !!notice?.querySelector("[data-body]")?.contains(doc.activeElement);
     const similar = (report.similar ?? []).flatMap(([a, b]): [string, string][] => {
       const [x, y] = [store.refs.get(a), store.refs.get(b)];
-      return x && y ? [[x.title, y.title]] : [];
+      return x && y ? [[nameAmong(x, [y]), nameAmong(y, [x])]] : [];
     });
     deps.notice(intakeHTML(report, { dups: dupRows(report, store, meta, again), similar }, saved));
     for (const d of lists()) d.open = was.get(d.dataset.keep) ?? d.open;

@@ -24,6 +24,13 @@ export const FORMATS =
 export const fileName = (p: string) => p.split(/[\\/]/).pop() || p;
 /** The title Rust gives a file: its name without the extension. */
 export const stem = (p: string) => fileName(p).replace(/(.)\.[^.]+$/, "$1");
+type Named = { title: string; file: string };
+const typeOf = (file: string) => /.\.([^.]+)$/.exec(fileName(file))?.[1].toUpperCase();
+/** The title, with the file type where another of `others` has the same title and a different type. */
+export function nameAmong(x: Named, others: Named[]): string {
+  const type = typeOf(x.file);
+  return type && others.some((o) => o.title === x.title && typeOf(o.file) !== type) ? `${x.title} (${type})` : x.title;
+}
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 /** Files the system leaves in every folder: counted, never listed as problems (e12). */
 const SYSTEM = /^(thumbs\.db|ehthumbs\.db|desktop\.ini|\.ds_store|\._.*)$/i;
@@ -60,7 +67,7 @@ const names = (paths: string[]) => (paths.length <= 3 ? `: ${paths.map(fileName)
 function types(paths: string[]): string {
   const by = new Map<string, number>();
   for (const p of paths) {
-    const x = /.\.([^.]+)$/.exec(fileName(p))?.[1].toUpperCase() ?? "without an extension";
+    const x = typeOf(p) ?? "without an extension";
     by.set(x, (by.get(x) ?? 0) + 1);
   }
   return [...by].sort((a, b) => b[1] - a[1]).map(([x, k]) => `${k} ${x}`).join(", ");
@@ -147,7 +154,8 @@ export function intakeHTML(r: ImportReport, { dups, similar = [] }: Found, saved
   // s1: both pictures are named, and a repeated frame can stand as its own.
   const rows = dups
     .map((d) => {
-      const pair = `<i>${esc(d.file)}</i> is the same picture as <i>${esc(d.title)}</i>`;
+      const [a, b] = d.names ?? [d.file, d.title];
+      const pair = `<i>${esc(a)}</i> is the same picture as <i>${esc(b)}</i>`;
       return `<li>${d.added ? `${pair}, and is now in the Inbox on its own.` : `${pair}. <button type="button" class="text-btn" data-dup-again="${d.index}" aria-label="Add ${esc(d.file)} anyway">Add anyway</button>`} <button type="button" class="text-btn" data-dup-show="${esc(d.existingId)}" aria-label="Show ${esc(d.title)}">Show</button>${
         d.action === "merge"
           ? ` <button type="button" class="text-btn" data-dup-merge="${esc(d.existingId)}" title="Adds the ${d.fills.map((f) => (f === "note" ? "note" : "source link")).join(" and ")} it lacks">Merge</button>`

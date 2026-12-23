@@ -4,6 +4,7 @@
 import type { Api, DupGroup, Reference } from "../api";
 import { esc } from "../esc";
 import { badgeHTML, midHTML, tipOf } from "../grid/label";
+import { nameAmong } from "../importer";
 import { holdModal } from "../modal";
 import type { Store } from "../store";
 
@@ -59,10 +60,11 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
         const tiles = alive(g)
           .map((r) => {
             const boards = store.boards.filter((b) => b.referenceIds.includes(r.id)).length;
-            return `<div class="dup-pic"><label class="dup-one" title="${esc(tipOf(r))}"><span class="dup-plate"><img src="${esc(api.assetUrl(r.thumb256))}" alt="${esc(r.title)}" loading="lazy" decoding="async">${badgeHTML(r)}</span>
-              <span class="dup-name"><input type="radio" name="dup-${i}" value="${esc(r.id)}"${r.id === picked(g) ? " checked" : ""}> ${midHTML(r.title)}</span>
+            const name = nameAmong(r, alive(g));
+            return `<div class="dup-pic"><label class="dup-one" title="${esc(tipOf(r))}"><span class="dup-plate"><img src="${esc(api.assetUrl(r.thumb256))}" alt="${esc(name)}" loading="lazy" decoding="async">${badgeHTML(r)}</span>
+              <span class="dup-name"><input type="radio" name="dup-${i}" value="${esc(r.id)}"${r.id === picked(g) ? " checked" : ""}> ${midHTML(name)}</span>
               <span class="dup-line">${r.folder ? midHTML(r.folder) : ""}<span class="mono">${r.width} × ${r.height}</span> · ${s(r.tags.length, "tag")}, ${s(boards, "board")}</span></label>
-              <label class="dup-tick"><input type="checkbox" data-tick="${esc(r.id)}" aria-label="Merge this one: ${esc(r.title)}"${ticked(g).has(r.id) ? " checked" : ""}> Merge this one</label></div>`;
+              <label class="dup-tick"><input type="checkbox" data-tick="${esc(r.id)}" aria-label="Merge this one: ${esc(name)}"${ticked(g).has(r.id) ? " checked" : ""}> Merge this one</label></div>`;
           })
           .join("");
         return `<section class="dup-group" data-g="${i}" aria-label="${head}"><h2 class="dup-head">${head}</h2><p class="dup-why">${line} Choose the one to keep, and tick the ones to merge into it.</p>
@@ -73,7 +75,7 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
   }
   const count = () => {
     const n = shown().length;
-    return n ? `${s(n, "group")} to look at. Merging keeps all tags, notes, links and boards, and moves the others to the Trash.` : "Nothing left to look at.";
+    return n ? `${s(n, "group")} to look at. Merging keeps all tags, notes, links and boards, and moves the ones you merge to the Trash.` : "Nothing left to look at.";
   };
   /** The group that took the place of the one just dealt with, or Close. */
   const focusAt = (k: number) => {
