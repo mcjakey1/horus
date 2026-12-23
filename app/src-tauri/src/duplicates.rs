@@ -84,7 +84,9 @@ fn compare(a: &Print, b: &Print) -> Option<(u32, Certainty)> {
     }
     let cells = a.cells.iter().zip(&b.cells);
     let colour = cells.map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
-    if bits <= LIKELY_BITS && colour <= LIKELY_COLOUR {
+    // The thumbnail of an animation is its first frame.
+    let still = !a.r.animated && !b.r.animated;
+    if still && bits <= LIKELY_BITS && colour <= LIKELY_COLOUR {
         Some((bits, Certainty::Likely))
     } else if colour <= MAYBE_COLOUR {
         Some((bits, Certainty::Maybe))
@@ -151,7 +153,8 @@ pub fn find(root: &Path, refs: &[Reference]) -> Vec<DupGroup> {
     check.sort();
     let pixels = each(&check, DECODES, |&i| {
         let d = decode_srgb(&image_path_in(root, &prints[i].r.file).ok()?).ok()?;
-        Some((d.width, d.height, blake3::hash(d.rgba.as_raw())))
+        // Of an animation only the first frame is decoded, so nothing is the same for sure.
+        (!d.animated).then(|| (d.width, d.height, blake3::hash(d.rgba.as_raw())))
     });
     let mut first: HashMap<_, usize> = HashMap::new();
     let mut same: Vec<(usize, usize)> = vec![]; // (leader, member)
@@ -299,6 +302,23 @@ mod tests {
         let mut twice = vec![refs[0].clone(), refs[0].clone()];
         twice[1].id = "a-2".into();
         assert!(got(&dir, &twice).is_empty());
+    }
+
+    #[test]
+    fn an_animation_is_at_most_maybe_its_first_frame() {
+        let (dir, refs) = library(|src| {
+            let gif = crate::decode::tests::gif;
+            let still = crate::decode::decode(gif(2), "gif").unwrap().rgba;
+            fs::write(src.join("a.gif"), gif(2)).unwrap();
+            still.save(src.join("b.png")).unwrap();
+            fs::write(src.join("c.gif"), gif(3)).unwrap();
+            still.save(src.join("d.bmp")).unwrap();
+        });
+        let want = [
+            (ids(&["b", "d"]), Certainty::Same),
+            (ids(&["a", "b", "c"]), Certainty::Maybe),
+        ];
+        assert_eq!(got(&dir, &refs), want);
     }
 
     #[test]

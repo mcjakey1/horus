@@ -197,7 +197,7 @@ pub fn recovered_reference(
     let file = file.to_string_lossy().into_owned();
     let hash = file.split('.').next().unwrap_or_default().to_string();
     let decoded = rebuild_thumbs(root, &hash, &file)?;
-    previews::record(root, &hash, &previews::pixel_hash(&decoded.rgba));
+    previews::record(root, &hash, &previews::pixel_hash(&decoded));
     let from = pending.iter().find(|e| e.hash == hash).cloned();
     let from = from.unwrap_or_else(|| pending::Entry::nameless(&hash));
     Ok(Reference {

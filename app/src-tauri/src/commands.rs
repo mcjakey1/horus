@@ -881,7 +881,7 @@ fn rebuild<R: Runtime>(
                     if (all && n < NOTE_BATCHES) || before != thumb() {
                         hashes.push(item.hash.clone());
                     }
-                    made.push((&item.hash, previews::pixel_hash(&d.rgba)));
+                    made.push((&item.hash, previews::pixel_hash(&d)));
                 }
                 Err(integrity::RebuildError::Decode(e)) => {
                     made.push((&item.hash, previews::NO_PIXELS.into()));

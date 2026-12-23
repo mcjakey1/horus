@@ -217,7 +217,7 @@ pub(crate) fn gif(frames: usize) -> Vec<u8> {
     let mut out = vec![];
     let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
     for i in 0..frames {
-        let img = RgbaImage::from_pixel(6, 4, Rgba([i as u8 * 90, 40, 40, 255]));
+        let img = RgbaImage::from_pixel(6, 4, Rgba([(i as u8).wrapping_mul(90), 40, 40, 255]));
         enc.encode_frame(image::Frame::new(img)).unwrap();
     }
     drop(enc);

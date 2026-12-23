@@ -345,7 +345,9 @@ fn import_one(
             if let Some(id) = ids.next() {
                 report.similar.push((r.id.clone(), id.clone()));
             }
-            same.push(hash.clone());
+            if !r.animated {
+                same.push(hash.clone());
+            }
             batch.ids.insert(hash, r.id.clone());
             report.added.push(r.id.clone());
             out.sources.insert(r.id.clone(), src.to_path_buf());
@@ -442,9 +444,9 @@ fn store(
     f.seek(SeekFrom::Start(0)).map_err(unreadable)?;
     f.read_to_end(&mut bytes).map_err(unreadable)?;
     let decoded = decode::decode(bytes, &ext_of(src))?;
+    let pixels = previews::pixel_hash(&decoded);
     let warned = decoded.warnings.into_iter();
     warnings.extend(warned.map(|why| (src.to_path_buf(), why)));
-    let pixels = previews::pixel_hash(&decoded.rgba);
     let rgb = on_card(&decoded.rgba);
     drop(decoded.rgba);
 

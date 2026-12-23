@@ -147,6 +147,33 @@ fn an_older_versions_preview_is_not_shown_again() {
 // ---------- importing ----------
 
 #[test]
+fn an_animation_is_not_the_same_picture_as_its_first_frame() {
+    // Gertie: a film still, and two animations that begin with it.
+    let e = created();
+    let still = crate::decode::decode(made::gif(2), "gif").unwrap().rgba;
+    let still = |format| made::encode(still.clone(), format);
+    let files = [
+        ("a.gif", made::gif(2)),
+        ("b.png", still(ImageFormat::Png)),
+        ("c.gif", made::gif(3)),
+    ];
+    let (_d, r) = import_made(&e, &files);
+    assert_eq!((r.added.len(), r.similar.len()), (3, 0), "{:?}", r.similar);
+    // Nor in a later import; the two stills are.
+    let (_d, r2) = import_made(
+        &e,
+        &[("d.gif", made::gif(4)), ("e.tif", still(ImageFormat::Tiff))],
+    );
+    assert_eq!(r2.similar, [(r2.added[1].clone(), r.added[1].clone())]);
+    // The rebuild notes them the same way.
+    age(&e);
+    open_library(e.handle(), e.lib.clone()).unwrap();
+    until("the rebuild", || previews::current(&root_of(&e)));
+    let (_d, r) = import_made(&e, &[("f.gif", made::gif(5))]);
+    assert_eq!((r.added.len(), r.similar.len()), (1, 0));
+}
+
+#[test]
 fn same_pixels_in_another_file_are_added_and_named() {
     // p12
     let e = created();
