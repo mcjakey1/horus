@@ -30,7 +30,7 @@ The real-app column comes from runs of the Windows release build: "passed" is a 
 | p9 100% with scaling | One pixel per screen pixel | lightbox "p9" | passed |
 | p10 RAW and HEIC wording | Grouped, with advice | importer "e12 p10"; `heic_is_named_and_avif_is_not_heic`, `raw_types_by_content` | passed |
 | p11 credit several | Bulk Details | inbox/library "Details... shows several values" | passed |
-| p12 near-duplicates | Find duplicates, Merge | duplicates (UI and Rust), `same_pixels_in_another_file_are_added_and_named` | passed |
+| p12 near-duplicates | Find duplicates, Merge | duplicates (UI and Rust), `same_pixels_in_another_file_are_added_and_named` | looked at |
 | p13 rotated WebP | Upright | `a_turned_webp_or_png_is_upright_and_kept_from_the_webview` | looked at |
 | p14 TIFF note | Note matches what is shown | lightbox "p7 p14" | looked at |
 | p15 light words | Synonyms | `the_words_the_testers_typed_find_a_technique` | passed |
@@ -43,7 +43,7 @@ The real-app column comes from runs of the Windows release build: "passed" is a 
 | t7 mouse tagging | Click selects, Apply in view | picker "t7" | passed |
 | t8 exact spelling | Tolerant search | search "t8", `endings_and_spacing_are_ignored`, `close_spelling_only_when_nothing_matched_and_it_says_so` | passed |
 | t9 note | Shown and editable | reference and details "t9 d10" | passed |
-| t10 show a client | Present | present/view tests | passed |
+| t10 show a client | Present | present/view tests | looked at |
 | t11 one design | Use on its own | reference and lightbox "t11", `a_region_becomes_its_own_linked_picture` | passed |
 | t12 words | Plain labels first | picker, search and tree "t12" | passed |
 | t13 outlines on white | Two-tone outline | tile "discAt (t13)"; outline in a browser | looked at |
@@ -51,7 +51,7 @@ The real-app column comes from runs of the Windows release build: "passed" is a 
 | d2 CMYK | One decoder | `cmyk_jpeg_by_its_profile`, `cmyk_tiff_by_its_profile_and_without` | looked at |
 | d3 board scope in search | Whole board searched | search "d3", `a_board_is_searched_before_the_list_is_cut` | passed |
 | d4 white logos | Grey card, backdrop switch | lightbox "backdrop switch"; `transparent_png_on_the_card` | looked at |
-| d5 SVG and PDF | Supported, advice for the rest | importer "d5"; `svg_*`, `pdf_first_page_on_white` | looked at |
+| d5 SVG and PDF | Supported, advice for the rest | importer "d5"; `svg_*`, `pdf_first_page_on_white` | passed |
 | d6 typography, grids, colour | New techniques | `the_words_the_testers_typed_find_a_technique` | passed |
 | d7 New board | Always in view | boards "d7" | passed |
 | d8 tall pictures | Full width, scroll | lightbox "d8" | passed |
@@ -125,8 +125,14 @@ All by subagents that did not write the code. AGY was not used: paused by the us
 - The lightbox showed the region actions with no region selected, in release builds only: the CSS minifier folds a list with `:has()` into `:is()`, which outweighed the rule for `[hidden]`. One global rule now always wins.
 - A still and an animation with the same first frame were called the same picture. They no longer are.
 - Two files with one name and different types were told apart by nothing. The notice now adds the type.
-- In a zoomed Tree branch with many techniques the pictures covered the lower names. The gap now grows with the branch, and the rows of names no longer hide each other.
+- In a zoomed Tree branch with many techniques the pictures covered the lower names. The gap now grows with the branch, and at the normal window size every technique shows its name; at 960 px wide a few still hide for lack of room.
 
 ## Found only by the Linux build
 
 - Text in an SVG vanished on a computer without Arial or Times. Horus now takes a font that is there, and its own font as the last choice.
+
+## Final check
+
+- Windows, the build of GitHub run 51390831447 (ad7d28c), unpacked from its installer: every scripted check passed.
+- Tests on GitHub in the same run: Windows, Linux and macOS pass. The app itself was opened on Windows only.
+- Not checked with a real file: PSD, TGA and BMP pictures, and the RAW types CR3, RAF, ORF, RW2, PEF and SRW. Speed with 10,000 pictures was not measured.
