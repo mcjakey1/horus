@@ -36,6 +36,14 @@ describe("storeSource", () => {
     expect(src.get().version).toBe(v0 + 2);
   });
 
+  it("d11: names the board the views are scoped to", () => {
+    const store = createStore({ ...library, boards: [{ id: "h", name: "Harbour", referenceIds: ["a"] }] }, tax);
+    const src = storeSource(store);
+    expect(src.get().scopeName).toBeNull();
+    store.setScope("h");
+    expect(src.get().scopeName).toBe("Harbour");
+  });
+
   it("store_source_reset_event", () => {
     const store = createStore(library, tax);
     const src = storeSource(store);

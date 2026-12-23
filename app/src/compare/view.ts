@@ -6,11 +6,14 @@
 // (the view underneath keeps its filter and pins); a caller's onClose (the Galaxy's) goes back.
 import type { Api, Reference, Scored, Tag } from "../api";
 import { esc } from "../esc";
+import { letterOf } from "../keys";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { mountLinkEditor } from "../links/editor";
 import { opInk, opLabel } from "../ops";
+import { ANIM_HTML, type Motion, playIn } from "../reference/animated";
 import { type Box, tileBox } from "../reference/tile";
 import type { Store } from "../store";
+import { toggleValue, valueOn } from "../value";
 import { sides } from "./sides";
 
 const TILE = 420; // the N5 tile each plate letterboxes into (px)
@@ -36,11 +39,11 @@ export function mountCompare(
   let scored: Scored | null = null;
   let pending = true; // a scorePair request is out: the lists use the local intersection meanwhile
   let req = 0; // the latest request wins
-  let value = document.body.classList.contains("value"); // starts as the artist was looking (M7)
   let pointerSide: "a" | "b" = "a";
   let closed = false;
   let lightbox: { close(): void } | null = null;
   let editor: { close(): void } | null = null;
+  let motions: { a?: Motion; b?: Motion } = {}; // the animated sides
 
   const el = document.createElement("div");
   el.className = "compare";
@@ -89,8 +92,8 @@ export function mountCompare(
     const side = (key: "a" | "b", r: Reference, only: string[], partial: string[]) => `
       <section class="cmp-side" data-side="${key}">
         <h2 class="cmp-title" title="${esc(r.title)}">${esc(r.title)}</h2>
-        <button type="button" class="text-btn cmp-lb" data-lb="${key}" aria-label="Lightbox: ${esc(r.title)}">Lightbox</button>
-        <div class="cmp-tile${value ? " is-value" : ""}"><span class="cmp-plate"><img alt="${esc(r.title)}" src="${esc(api.assetUrl(r.thumb1024))}" draggable="false"></span><span class="cmp-out" hidden></span></div>
+        <button type="button" class="text-btn cmp-lb" data-lb="${key}" aria-label="Lightbox: ${esc(r.title)}">Lightbox</button>${r.animated ? ANIM_HTML : ""}
+        <div class="cmp-tile"><span class="cmp-plate"><img alt="${esc(r.title)}" src="${esc(api.assetUrl(r.thumb1024))}" draggable="false"></span><span class="cmp-out" hidden></span></div>
         ${only.length ? `<h3 class="cmp-h">Only here</h3><ul class="cmp-only">${only.map(techItem).join("")}</ul>` : ""}
         ${partial.length ? `<h3 class="cmp-h">Operation only</h3><ul class="cmp-partial">${partial.map(opItem).join("")}</ul>` : ""}
       </section>`;
@@ -100,7 +103,7 @@ export function mountCompare(
     body.innerHTML = `
       <header class="cmp-top">
         <p class="cmp-link"${link ? "" : " hidden"}>${link ? `Linked by you: “${esc(link.why)}”` : ""}</p>
-        <button type="button" class="text-btn cmp-value" aria-pressed="${value}" aria-keyshortcuts="v">Value view</button>
+        <button type="button" class="text-btn cmp-value" aria-pressed="${valueOn()}" aria-keyshortcuts="v">Value view</button>
         <button type="button" class="text-btn cmp-swap" aria-keyshortcuts="x">Swap</button>
         <button type="button" class="text-btn cmp-link-btn">${link ? "Edit link" : "Link these two"}</button>
         <button type="button" class="text-btn cmp-close">Close</button>
@@ -116,6 +119,15 @@ export function mountCompare(
       </div>`;
     // Plates and inks through the CSSOM: no inline style= (R26).
     for (const [key, r] of [["a", ra], ["b", rb]] as const) place(body.querySelector<HTMLElement>(`[data-side="${key}"] .cmp-plate`)!, tileBox(aspect(r), TILE).plate);
+    const was = motions;
+    motions = {};
+    for (const [key, r] of [["a", ra], ["b", rb]] as const) {
+      const on = was[key]?.on();
+      was[key]?.stop();
+      if (!r.animated) continue;
+      const at = body.querySelector<HTMLElement>(`[data-side="${key}"]`)!;
+      motions[key] = playIn(at.querySelector("img")!, at.querySelector(".anim")!, api.assetUrl(r.thumb1024), async () => api.assetUrl(await api.imagePath(r.id)), on);
+    }
     body.querySelectorAll<HTMLElement>("li[data-op]").forEach((li) => li.style.setProperty("--t", opInk(store.tax, li.dataset.op!).text));
     if (inside) el.focus(); // the focused control was rewritten: keep the keys in the dialog
   }
@@ -159,6 +171,7 @@ export function mountCompare(
   function swap() {
     const had = !!document.activeElement?.closest(".cmp-swap");
     [A, B] = [B, A];
+    motions = { a: motions.b, b: motions.a }; // each keeps playing or paused
     render();
     if (had) body.querySelector<HTMLElement>(".cmp-swap")?.focus(); // the re-render dropped it (design review)
   }
@@ -168,6 +181,7 @@ export function mountCompare(
     lightbox = openLightboxWithPicker(api, store, side === "a" ? A : B, {
       onClose: () => {
         lightbox = null;
+        syncValue(); // v works in the lightbox too
         if (!closed) el.focus();
       },
     });
@@ -200,11 +214,7 @@ export function mountCompare(
       (e.shiftKey ? last : first).focus();
     }
   }
-  function toggleValue() {
-    value = !value;
-    body.querySelectorAll(".cmp-tile").forEach((t) => t.classList.toggle("is-value", value));
-    body.querySelector(".cmp-value")?.setAttribute("aria-pressed", String(value));
-  }
+  const syncValue = () => body.querySelector(".cmp-value")?.setAttribute("aria-pressed", String(valueOn()));
   el.addEventListener("keydown", (e) => {
     if (e.isComposing || lightbox) return; // the lightbox over it owns the keys
     if (e.key === "Tab") return trap(e);
@@ -217,8 +227,14 @@ export function mountCompare(
       e.stopPropagation();
       return exit();
     }
-    if (e.key === "v") toggleValue();
+    if (e.key === "v") (toggleValue(), syncValue());
     else if (e.key === "x") swap();
+    else if (letterOf(e) === "p") {
+      // Both together, to compare the movement.
+      const on = !motions.a?.on() && !motions.b?.on();
+      motions.a?.set(on);
+      motions.b?.set(on);
+    }
     else if (e.key === "l" || e.key === "L") openLb();
   }, { signal });
   el.addEventListener("click", (e) => {
@@ -226,8 +242,9 @@ export function mountCompare(
     if (t.closest(".cmp-close")) exit();
     else if (t.closest(".cmp-link-btn")) openLinkEditor();
     // Design review F3: the v, x and L keys as buttons too.
-    else if (t.closest(".cmp-value")) toggleValue();
+    else if (t.closest(".cmp-value")) (toggleValue(), syncValue());
     else if (t.closest(".cmp-swap")) swap();
+    else if (t.closest(".anim-btn")) motions[t.closest<HTMLElement>(".cmp-side")!.dataset.side as "a" | "b"]?.toggle();
     else if (t.closest(".cmp-lb")) openLb(t.closest<HTMLElement>(".cmp-lb")!.dataset.lb === "b" ? "b" : "a");
   }, { signal });
   el.addEventListener("mouseover", (e) => {
@@ -265,6 +282,8 @@ export function mountCompare(
     closed = true;
     life.abort();
     docked.disconnect();
+    motions.a?.stop();
+    motions.b?.stop();
     unsubscribe();
     lightbox?.close();
     editor?.close();

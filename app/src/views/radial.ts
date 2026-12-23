@@ -193,7 +193,7 @@ export function mountRadial(
           outline: { region: v.region ?? WHOLE, color: ink, state: v.state },
         });
       } else {
-        const label = n.kind === "op" ? opLabel(s.tax, n.opId).name
+        const label = n.kind === "op" ? opLabel(s.tax, n.opId).plain
           : n.kind === "branch" ? (s.tax.domains.find((d) => d.id === n.domainId)?.name ?? n.domainId)
           : (s.tax.techniques.find((t) => t.id === n.techId)?.name ?? n.techId);
         nodes.push({ id, kind: n.kind, x, y, size: SIZE[n.kind], color: n.kind === "op" || path.has(id) ? ink : OFF, label: clipLabel(label) });

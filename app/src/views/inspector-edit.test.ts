@@ -201,7 +201,7 @@ describe("inspector editing", () => {
     expect(dlg()).toBeNull();
     expect(api.unlinkTechnique).toHaveBeenCalledWith("chiaroscuro", "sequence.feature", undefined);
     el.querySelector<HTMLElement>('[data-unlink="differentiate.feature"]')!.click(); // in use: the dialog
-    expect(dlg()!.querySelector(".tx-title")!.textContent).toBe("1 reference uses Chiaroscuro under Differentiate · Feature");
+    expect(dlg()!.querySelector(".tx-title")!.textContent).toBe("1 reference uses Chiaroscuro under Stand out · Feature");
     dlg()!.querySelector<HTMLInputElement>('input[value="partial"]')!.click();
     dlg()!.querySelector<HTMLButtonElement>(".tx-ok")!.click();
     await flush();
@@ -493,7 +493,7 @@ describe("inspector editing", () => {
       expect(el.querySelector(".insp-title")).toBe(before);
       end();
       await flush();
-      expect(el.querySelector(".insp-title")!.textContent).toBe("Infer"); // the held render applied
+      expect(el.querySelector(".insp-title")!.textContent).toBe("Make them think"); // the held render applied
     }
   });
 

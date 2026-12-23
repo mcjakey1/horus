@@ -388,7 +388,7 @@ export function mountInbox(
     if (S.mode === "trash" || !store.refs.has(id) || doc.querySelector(".lightbox")) return;
     menu?.close();
     deps.closePicker(); // it would sit behind the modal
-    modal = openLightboxWithPicker(api, store, id, { onClose: () => dock() });
+    modal = openLightboxWithPicker(api, store, id, { list: S.list, onClose: () => dock() });
   }
 
   /** After pictures left the list: the one that took the first one's place is next. */

@@ -309,7 +309,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
       const id = el.dataset.id!;
       const act = e.key === "Enter" ? () => present(id)
         : e.key === "Delete" || e.key === "Backspace" ? () => remove(id) // off this board only; it stays in the library
-        : letterOf(e) === "l" ? () => (modal = openLightboxWithPicker(api, store, id, { onClose: () => focusTile(id) }))
+        : letterOf(e) === "l" ? () => (modal = openLightboxWithPicker(api, store, id, { list: members(board()).map((r) => r.id), open: deps.openReference, onClose: () => focusTile(id) }))
         : null;
       if (act) return (e.preventDefault(), void act());
     }

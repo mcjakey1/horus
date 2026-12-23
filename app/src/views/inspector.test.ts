@@ -27,7 +27,7 @@ describe("renderInspector", () => {
     renderInspector(el, s, { kind: "tech", id: "tech:chiaroscuro" }, opts);
     expect(el.querySelectorAll(".insp-crumb .cell")).toHaveLength(4);
     expect([...el.querySelectorAll(".insp-crumb .k")].map((k) => k.textContent)).toEqual(["01 Operation", "02 Domain", "03 Technique", "04 Reference"]);
-    expect(cell("op").textContent).toBe("Differentiate");
+    expect(cell("op").textContent).toBe("Stand out");
     expect(cell("domain").textContent).toBe("Feature");
     expect(cell("tech").textContent).toBe("Chiaroscuro");
     expect(cell("ref").textContent).toBe(""); // .v:empty draws the tertiary em dash
@@ -35,7 +35,7 @@ describe("renderInspector", () => {
     renderInspector(el, s, { kind: "ref", id: "ref:chiaroscuro:b" }, opts);
     expect(cell("ref").textContent).toBe("Plate b");
     renderInspector(el, s, { kind: "op", id: "op:infer" }, opts);
-    expect(cell("op").textContent).toBe("Infer");
+    expect(cell("op").textContent).toBe("Make them think");
     expect(cell("domain").matches(":empty")).toBe(true);
   });
 

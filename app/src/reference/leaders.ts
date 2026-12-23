@@ -43,6 +43,7 @@ export function highlight(root: HTMLElement, i: number | null, color?: string): 
   lab?.style.setProperty("--hot", color);
   root.querySelector(`.box[data-i="${i}"]`)?.classList.add("is-hot");
   root.querySelector(`.call[data-i="${i}"]`)?.classList.add("is-hot");
+  root.querySelector(`.margin .pk-chip[data-i="${i}"]`)?.classList.add("is-hot");
   const path = svg?.querySelector<SVGPathElement>(`path[data-i="${i}"]`);
   if (path) {
     // jsdom has no getTotalLength

@@ -2,7 +2,7 @@
 // names and plain labels come from the taxonomy. Port of prototype renderResults/moveActive/choose.
 // Plan 5 adds option B ("Looks similar") as its own group below, from the `similar` hook or a
 // dropped image.
-import type { Api, Hit } from "./api";
+import type { Api, Hit, SearchResult } from "./api";
 import { applyCss } from "./css";
 import { esc } from "./esc";
 
@@ -12,6 +12,10 @@ export type SearchHooks = {
   referenceTitle(id: string): string | undefined;
   onTechnique(id: string): void;
   onReference(id: string): void;
+  /** The board the views are scoped to: only its pictures are searched. */
+  scope?(): { id: string; name: string } | null;
+  /** Which field of the reference holds the words ("artist: Monet"), or "" when none plainly does. */
+  matchedIn?(id: string, q: string, techniques: string[]): string;
   /** Plan 5 option B: reference ids that look like the words, best first. Absent while Find
    * similar is off (read on every keystroke, so it can come and go). */
   similar?: (q: string) => Promise<string[]>;
@@ -30,7 +34,7 @@ export type SearchHandle = {
   /** A dropped image's search starts: takes the next response slot now, so a later typed query,
    * Esc or another drop makes this one stale. Apply "Searching…", then the answer. */
   beginDrop(): (r: SimilarResults) => void;
-  /** The board scope changed: repaint from what the list already has (R15). */
+  /** The board scope changed: search again under it; otherwise repaint from what the list has (R15). */
   refresh(): void;
 };
 
@@ -40,7 +44,8 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   const box = input.closest<HTMLElement>(".search") ?? root;
   let activeId: string | null = null; // the selected option, kept across repaints
   let seq = 0; // drop stale responses when typing fast; shared by option A, option B and drops
-  let hits: Hit[] | null = null; // option A's answer, null before it arrives (and for a drop)
+  let found: SearchResult | null = null; // option A's answer, null before it arrives (and for a drop)
+  let board: string | null = null; // the scope `found` was searched under
   let similar: "pending" | SimilarResults | null = null; // option B's group, null when absent
   let dropped = false; // the group answers an image, not words: no English hint
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -50,20 +55,54 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     seq++; // any in-flight response is now stale
     clearTimeout(timer);
     similar = null;
-    hits = null;
+    found = null;
     activeId = null;
+    announce("");
     ul.hidden = true;
     ul.innerHTML = ""; // nothing stale, option B's group included, waits in the hidden listbox
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-activedescendant");
   }
 
+  /** The words that were searched: the correction, when nothing matched as typed. */
+  const searched = () => found?.corrected || input.value.trim();
+
   function row(h: Hit, k: number): string {
     if (h.kind === "technique") {
       const op = hooks.operationLabel(h.operationId);
-      return `<li role="option" id="opt-${k}" data-t="${esc(h.id)}" aria-selected="false"><span class="sw" data-css="background:${op.color}"></span><span><b class="serif">${esc(hooks.techniqueName(h.id))}</b><small>${esc(op.name)} · ${esc(op.plain)}</small></span><span class="n">${h.count}</span></li>`;
+      return `<li role="option" id="opt-${k}" data-t="${esc(h.id)}" aria-selected="false"><span class="sw" data-css="background:${op.color}"></span><span><b class="serif">${esc(hooks.techniqueName(h.id))}</b><small>${esc(op.plain)} · ${esc(op.name)}</small></span><span class="n">${h.count}</span></li>`;
     }
-    return `<li role="option" id="opt-${k}" data-r="${esc(h.id)}" aria-selected="false"><span class="sw sw-ref"></span><span><b class="serif" title="${esc(hooks.referenceTitle(h.id) ?? h.id)}">${esc(hooks.referenceTitle(h.id) ?? h.id)}</b><small>reference · matches your words</small></span><span></span></li>`;
+    const techs = found!.hits.flatMap((x) => (x.kind === "technique" ? [x.id] : []));
+    const why = hooks.matchedIn?.(h.id, searched(), techs) || "reference";
+    return `<li role="option" id="opt-${k}" data-r="${esc(h.id)}" aria-selected="false"><span class="sw sw-ref"></span><span><b class="serif" title="${esc(hooks.referenceTitle(h.id) ?? h.id)}">${esc(hooks.referenceTitle(h.id) ?? h.id)}</b><small>${esc(why)}</small></span><span></span></li>`;
+  }
+
+  const note = (text: string) => `<li class="q-note" role="presentation">${esc(text)}</li>`;
+  const pictures = (n: number) => (n === 1 ? "1 picture" : `${n} pictures`);
+
+  /** Option A: what matched, how much more there is, and a way to all of it. */
+  function answer(): string {
+    if (!found) return "";
+    const { hits, techniques, references, corrected } = found;
+    const shown = hits.filter((h) => h.kind === "technique" || hooks.referenceTitle(h.id) !== undefined);
+    if (!shown.length && !references.length) {
+      const scope = hooks.scope?.();
+      const where = scope ? `Nothing on the board “${scope.name}” matches` : "Nothing matches";
+      announce(`${where} “${input.value}”.`);
+      return `<li class="empty" role="option" aria-disabled="true">${esc(where)} “${esc(input.value)}”. ${
+        scope ? "Show all references to search the whole library, or try" : "Try"
+      } a plain word like “shadow” or “empty space”, an artist, a title or a folder name. The Tree lists every technique.</li>`;
+    }
+    const techs = shown.filter((h) => h.kind === "technique").length;
+    announce(`${corrected ? `Showing results for “${corrected}”. ` : ""}${pictures(references.length)}.`);
+    return (
+      (corrected ? note(`Showing results for “${corrected}”`) : "") +
+      shown.map(row).join("") +
+      (techniques > techs ? note(`${techs} of ${techniques} techniques shown. Type more to narrow them.`) : "") +
+      (references.length > shown.length - techs
+        ? `<li role="option" id="opt-all" data-all aria-selected="false"><span></span><span>Show all ${pictures(references.length)}</span><span></span></li>`
+        : "")
+    );
   }
 
   /** The "Looks similar" group: its own `role="group"`, after option A, no score (Global
@@ -80,13 +119,13 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
       const rows = ids.map((id, k) => `<li role="option" id="opt-s${k}" class="sim-opt" data-r="${esc(id)}" aria-selected="false"><span class="sw sw-ref"></span><span><b class="serif" title="${esc(hooks.referenceTitle(id)!)}">${esc(hooks.referenceTitle(id)!)}</b><small>reference · looks alike</small></span><span></span></li>`);
       body = rows.join("") || `<li class="sim-note" role="presentation">Nothing in this library looks like that yet.</li>`;
     }
-    announce(count === null ? "" : count === 1 ? "1 looks similar" : `${count} look similar`);
+    if (count !== null) announce(count === 1 ? "1 looks similar" : `${count} look similar`);
     // decision 3: the hint is about words, so a dropped image's group goes without it.
     const hint = dropped ? "" : `<small id="q-sim-hint">Works best in English.</small>`;
     return `<li class="sim-group" role="presentation"><ul role="group" aria-label="Looks similar"${dropped ? "" : ` aria-describedby="q-sim-hint"`}><li class="sim-head" role="presentation">Looks similar${hint}</li>${body}</ul></li>`;
   }
 
-  /** A polite live line beside the listbox: option B's rows arrive after the list opened. */
+  /** A polite live line beside the listbox: how much matched, and option B's rows, which arrive later. */
   function announce(text: string) {
     if (!live && !text) return;
     if (!live) {
@@ -99,14 +138,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   }
 
   function paint() {
-    const q = input.value;
-    const shown = (hits ?? []).filter((h) => h.kind === "technique" || hooks.referenceTitle(h.id) !== undefined);
-    const a = shown.length
-      ? shown.map(row).join("")
-      : hits
-        ? `<li class="empty" role="option" aria-disabled="true">No technique matches “${esc(q)}”. Try a plain word like “shadow” or “empty space”.</li>`
-        : "";
-    ul.innerHTML = a + group();
+    ul.innerHTML = answer() + group();
     applyCss(ul);
     // Option B can land after an arrow key: keep that option selected, else the first.
     const opts = [...ul.querySelectorAll<HTMLElement>("li[id]")];
@@ -124,7 +156,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     clearTimeout(timer);
     if (!q.trim()) return close();
     const mine = ++seq;
-    hits = null; // a new query: nothing of the last one's answer shows
+    found = null; // a new query: nothing of the last one's answer shows
     activeId = null;
     dropped = false;
     // R16: option B waits for typing to pause; the group says so meanwhile.
@@ -139,14 +171,15 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
         );
       }, SIMILAR_DEBOUNCE_MS);
     }
-    let found: Hit[] = [];
-    try {
-      found = (await api.search(q)).hits;
-    } catch {
-      found = [];
-    }
-    if (mine !== seq) return;
-    hits = found;
+    await lookUp(mine);
+  }
+
+  /** Option A under the current board; an answer for an older query or board is dropped. */
+  async function lookUp(mine: number) {
+    const under = (board = hooks.scope?.()?.id ?? null);
+    const got = await api.search(input.value, under).catch((): SearchResult => ({ hits: [], techniques: 0, references: [] }));
+    if (mine !== seq || under !== board) return;
+    found = got;
     paint();
   }
 
@@ -157,7 +190,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     clearTimeout(timer);
     return (r: SimilarResults) => {
       if (mine !== seq) return; // typed, Esc'd or dropped again meanwhile
-      hits = null;
+      found = null;
       activeId = null;
       dropped = true;
       input.value = "";
@@ -180,9 +213,12 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
 
   function choose(li: HTMLElement | null) {
     if (!li) return;
+    const all = "all" in li.dataset && { ids: found!.references, label: searched() };
     input.value = "";
     close();
-    if (li.dataset.t) hooks.onTechnique(li.dataset.t);
+    input.blur(); // the next key is a shortcut for what was opened, never more typing
+    if (all) document.dispatchEvent(new CustomEvent("horus:show-matches", { detail: all })); // the Library view opens them
+    else if (li.dataset.t) hooks.onTechnique(li.dataset.t);
     else if (li.dataset.r) hooks.onReference(li.dataset.r);
   }
 
@@ -208,9 +244,10 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   function refresh() {
     if (!hooks.similar) clearTimeout(timer); // a debounced option B never starts
     if (ul.hidden) return;
+    if (found && board !== (hooks.scope?.()?.id ?? null)) void lookUp(seq);
     if (!hooks.similar && similar) {
       similar = null;
-      if (!hits) return close(); // the list held only a dropped image's group
+      if (!found) return close(); // the list held only a dropped image's group
     }
     paint();
   }

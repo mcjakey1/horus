@@ -13,10 +13,13 @@ import { opInk, opLabel } from "../ops";
 import { mountSearch, type SearchHandle } from "../search";
 import type { Store, StoreEvent } from "../store";
 import { mountPicker } from "../tagging/picker";
+import { toggleValue } from "../value";
 import { type Filter, matchesFilter, toggle } from "./filter";
 import { drawLeaders, highlight } from "./leaders";
 import { tileHTML } from "./tile";
-import { openDetails } from "./details";
+import { ANIM_HTML, type Motion, playIn } from "./animated";
+import { cropRegion } from "./crop";
+import { isWebUrl, openDetails } from "./details";
 
 const fmt = (n: number) => n.toFixed(2);
 const stateLabel = { full: "full tag", partial: "partial", region: "region" } as const;
@@ -98,7 +101,8 @@ export function mountReference(
   const arrivalOf = (ref: Reference, via: string | null) =>
     ref.tags.find((t) => via && t.techniqueId === via) ?? ref.tags.find((t) => t.techniqueId) ?? ref.tags[0] ?? null;
 
-  function show(id: string, { push = true, via = null as string | null } = {}) {
+  /** `keepFilter`: opened from the filtered Ranked list (or Back to it), which must stay as it was. */
+  function show(id: string, { push = true, via = null as string | null, keepFilter = false } = {}) {
     const ref = store.refs.get(id);
     if (!ref) return;
     if (picker && picker.el.dataset.ref !== id) closePicker();
@@ -112,7 +116,7 @@ export function mountReference(
     S.focus = id;
     S.pinned = null;
     S.hot = null;
-    S.filter = noFilter();
+    if (!keepFilter) S.filter = noFilter();
     // The path you arrived on stays in the record header at rest.
     S.arrival = arrivalOf(ref, via);
     clearTimeout(S.paintTimer);
@@ -145,6 +149,8 @@ export function mountReference(
     if (S.plateSrc !== src) {
       $("#plate")!.innerHTML = img(ref, true);
       S.plateSrc = src;
+      motion?.stop();
+      motion = ref.animated ? playIn($<HTMLImageElement>("#plate img")!, animCtl, src, async () => api.assetUrl(await api.imagePath(ref.id))) : null;
     } else $("#plate img")?.setAttribute("alt", ref.title); // a renamed title (Task 3c)
     renderBoxes(ref);
     renderCallouts(ref);
@@ -153,6 +159,7 @@ export function mountReference(
     renderRecord(ref, S.arrival);
     readout();
     renderBoardsLine(ref);
+    renderAbout(ref);
     // Review Focus 5: a focused reference outside the scoped board stays focused, marked.
     offBoard.hidden = store.inScope(ref.id);
     spec.classList.remove("is-leaving");
@@ -185,12 +192,13 @@ export function mountReference(
     linkEditor?.close(); // nothing left to link from
     boardMenu?.close();
     details?.close();
-    boardsLine.hidden = true;
+    boardsLine.hidden = about.hidden = true;
     S.focus = S.pinned = S.hot = S.arrival = null;
     S.filter = noFilter();
     S.related = [];
     S.ranked = [];
     S.plateSrc = "";
+    motion?.stop();
     delete $("#specimen")!.dataset.refDrop;
     clearTimeout(S.paintTimer);
     S.nav++;
@@ -274,8 +282,9 @@ export function mountReference(
         return `<article class="call" data-i="${i}" data-css="--op-text:${opText(op)};--hot:${opColor(op)};--c:${opColor(op)};--on:${opOn(op)}">
         <span class="num" aria-hidden="true">${i + 1}</span>
         <div><h3><button class="pin" aria-pressed="false" aria-label="Pin callout ${i + 1}: ${esc(name)}">${esc(name)}</button><span class="state">${stateLabel[stateOf(t)]}</span></h3>
-          <div class="path"><span class="op">${esc(opName(op))}</span>${domain ? ` · ${esc(domain)}` : ""} · ${esc(opPlain(op))}</div>
+          <div class="path"><span class="op">${esc(opPlain(op))}</span> · ${esc(opName(op))}${domain ? ` · ${esc(domain)}` : ""}</div>
           ${def ? `<p class="pane-note">${esc(def)}</p>` : ""}
+          ${t.region ? `<button type="button" class="text-btn crop-it" data-crop="${esc(t.id)}">Use this region on its own</button>` : ""}
           ${t.techniqueId ? `<button class="text-btn filter-by" data-filter="${esc(t.techniqueId)}" aria-label="Filter the Ranked list by ${esc(name)}">Filter by this</button>` : ""}
           ${
             !t.techniqueId
@@ -318,7 +327,7 @@ export function mountReference(
         <ul class="chips">${f.refs ? `<li class="chip"><span>${esc(f.refsLabel ?? "")}</span><button class="chip-x" data-unrefs aria-label="Show all references again">×</button></li>` : ""}${f.techniques
           .map((id) => `<li class="chip" data-t="${esc(id)}"><span>${esc(techName(id))}</span><button class="chip-x" data-untoggle="${esc(id)}" aria-label="Remove ${esc(techName(id))} from the filter">×</button></li>`)
           .join("")}</ul>
-        <p class="pane-note">${list.length} references · <button class="settings" id="clear-filter">Clear</button></p></div>`
+        <p class="pane-note">${list.length} references · <button class="text-btn" id="clear-filter">Clear</button></p></div>`
       : `<p class="pane-note">${list.length} related · strongest first</p>${list.length ? `<p class="pane-tip">Shift-click one to compare it with this reference.</p>` : ""}`; // design judgement, heuristic 6
     // SPEC §4: links the artist drew are always shown (a filter or a board scope never hides
     // them), listed first, never mixed into the score; a linked reference appears once.
@@ -353,7 +362,10 @@ export function mountReference(
       : filtering
       ? `No reference has ${f.mode === "and" ? "all" : "any"} of these yet.`
       : "Nothing shares a technique with this reference yet.";
+    const had = pane.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.go : undefined;
     pane.innerHTML = head + mine + (list.length ? rows : `<p class="none">${empty}</p>`);
+    // The row just opened keeps the keyboard focus, so the next one is a Tab away.
+    if (had) [...pane.querySelectorAll<HTMLElement>("[data-go]")].find((b) => b.dataset.go === had)?.focus();
     pane.querySelectorAll<HTMLElement>(".chip[data-t]").forEach((c) => c.style.setProperty("--c", opColor(techOp(c.dataset.t!))));
     setTimeout(() => pane.querySelectorAll(".is-new").forEach((el) => el.classList.remove("is-new")), 2400);
   }
@@ -392,7 +404,7 @@ export function mountReference(
     $("#ref-id")!.title = ref.id;
     set("ref", ref.title);
     const cells: [string, string | undefined][] = [
-      ["op", tag ? opName(tag.operationId) : undefined],
+      ["op", tag ? opPlain(tag.operationId) : undefined], // the plain label; the callout and picker add the formal name
       ["domain", tag ? domainOf(tag.branchId) : undefined],
       ["tech", tag ? techName(tag.techniqueId) : undefined],
     ];
@@ -461,6 +473,7 @@ export function mountReference(
 
   /** Choosing a technique (search or callout) adds it; choosing it again keeps it. */
   function applyFilter(tech: string) {
+    closePanels(); // the results must not sit behind a docked panel
     selectPane("ranked");
     rerank(S.filter.techniques.includes(tech) ? S.filter : toggle(S.filter, tech));
   }
@@ -471,7 +484,19 @@ export function mountReference(
     const go = target.closest<HTMLElement>("[data-go]");
     // Shift-click (or Shift+Enter, which arrives as a shifted click) compares it with the focus (C23).
     if (go && e.shiftKey && opts.openCompare && S.focus && go.dataset.go !== S.focus) return opts.openCompare(S.focus, go.dataset.go!);
-    if (go) return show(go.dataset.go!, { via: go.dataset.via ?? null });
+    if (go) {
+      const said = go.closest<HTMLElement>("#import-notice");
+      if (said) {
+        said.hidden = true; // its one offer was taken
+        opts.onNavigate?.();
+      }
+      return show(go.dataset.go!, { via: go.dataset.via ?? null, keepFilter: !!go.closest("#pane-ranked") });
+    }
+    const crop = target.closest<HTMLButtonElement>("[data-crop]");
+    if (crop) return void cropOut(crop);
+    const restore = target.closest<HTMLElement>("[data-restore]");
+    if (restore) return void untrash(restore.dataset.restore!);
+    if (target.closest("[data-copy-source]")) return void copySource();
     if (target.closest("[data-link-new]")) return openLinkEditor();
     const edit = target.closest<HTMLElement>("[data-link-edit]");
     if (edit) return openLinkEditor({ linkId: edit.dataset.linkEdit! });
@@ -548,21 +573,27 @@ export function mountReference(
     const tab = target.closest<HTMLElement>(".m-tab");
     if (tab) selectPane(tab.dataset.pane!);
   }, { signal });
+  /** What lights a tag: its callout, its region box, its chip in the docked picker. */
+  const LIT = ".call, .box, .margin .pk-chip";
   root.addEventListener("mouseover", (e) => {
-    const el = (e.target as Element).closest<HTMLElement>(".call, .box");
+    const el = (e.target as Element).closest<HTMLElement>(LIT);
     if (el) hot(+el.dataset.i!);
   }, { signal });
   root.addEventListener("mouseout", (e) => {
-    const el = (e.target as Element).closest(".call, .box");
+    const el = (e.target as Element).closest(LIT);
     if (el && !el.contains(e.relatedTarget as Node | null)) unhot();
   }, { signal });
   root.addEventListener("focusin", (e) => {
-    const el = (e.target as Element).closest<HTMLElement>(".call");
+    const el = (e.target as Element).closest<HTMLElement>(".call, .margin .pk-chip");
     if (el) hot(+el.dataset.i!);
+  }, { signal });
+  root.addEventListener("focusout", (e) => {
+    const el = (e.target as Element).closest(".margin .pk-chip");
+    if (el && !el.contains(e.relatedTarget as Node | null)) unhot();
   }, { signal });
   $("#back")!.addEventListener("click", () => {
     const id = S.trail.pop();
-    if (id) show(id, { push: false });
+    if (id) show(id, { push: false, keepFilter: true });
   }, { signal });
   $("#theme")!.addEventListener("click", () => {
     const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -593,14 +624,10 @@ export function mountReference(
     if (document.querySelector('.compare[aria-modal="true"]')) return; // so is Compare (R24)
     // The picker, the lightbox and text fields own their keys (Plan 2 Global Constraints).
     if ((e.target as Element).closest?.(".picker, .lightbox, .link-editor, .board-menu, input, textarea, [contenteditable]")) return;
-    if (e.key === "/") {
-      e.preventDefault();
-      $<HTMLInputElement>("#q")!.focus();
-    } else if (e.key === "v") {
-      const c = $<HTMLInputElement>("#value")!;
-      c.checked = !c.checked;
-      c.dispatchEvent(new Event("change"));
-    } else if (e.key === "Escape") {
+    if (e.key === "/") $<HTMLInputElement>("#q")!.focus();
+    else if (e.key === "v") toggleValue();
+    else if (letterOf(e) === "p") motion?.toggle();
+    else if (e.key === "Escape") {
       S.pinned = null;
       hot(null);
       syncPins();
@@ -617,7 +644,8 @@ export function mountReference(
         hot(i);
         syncPins();
       }
-    }
+    } else return;
+    e.preventDefault(); // the key is spent: it never types into a field the shortcut just focused
   }, { signal });
   $("#pane-callouts")!.addEventListener("scroll", redraw, { passive: true, signal });
   const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(redraw) : null;
@@ -629,9 +657,21 @@ export function mountReference(
     operationLabel: (id) => ({ ...opLabel(store.tax, id), color: opColor(id) }),
     // Under a board scope, an out-of-board reference hit is dropped (search.ts drops undefined).
     referenceTitle: (id) => (store.inScope(id) ? store.refs.get(id)?.title : undefined),
+    scope: () => store.boards.find((b) => b.id === store.scope) ?? null,
+    matchedIn: (id, q, techniques) => {
+      const r = store.refs.get(id)!;
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const has = (v?: string) => !!v && words.some((w) => v.toLowerCase().includes(w));
+      if (has(r.title)) return "title";
+      if (has(r.creator)) return `artist: ${r.creator}`;
+      if (has(r.folder)) return `folder: ${r.folder}`;
+      const tech = r.tags.find((t) => t.techniqueId && techniques.includes(t.techniqueId))?.techniqueId;
+      return tech ? `tagged ${techName(tech)}` : "";
+    },
     // R5: search works from any view; onNavigate (the shell's select("reference")) runs first.
-    onTechnique: (id) => (opts.onNavigate?.(), applyFilter(id)),
-    onReference: (id) => (opts.onNavigate?.(), show(id)),
+    // The search box has been left (search.ts): focus lands beside the results, so the view's keys work.
+    onTechnique: (id) => (opts.onNavigate?.(), applyFilter(id), $<HTMLElement>('.m-tab[data-pane="ranked"]')?.focus()),
+    onReference: (id) => (opts.onNavigate?.(), closePanels(), show(id)),
     // Read on each keystroke: Find similar can turn on or off while the view is up.
     get similar() {
       return opts.similar?.();
@@ -647,6 +687,12 @@ export function mountReference(
   // ---------- the technique picker (Plan 2 Task 8): "Tag…" on the plate, or the t key ----------
   let picker: ReturnType<typeof mountPicker> | null = null;
   const pickerOpen = () => !!picker?.el.isConnected;
+  /** The margin's docked panels: Tag, Link and Boards. */
+  function closePanels() {
+    closePicker();
+    linkEditor?.close();
+    boardMenu?.close();
+  }
   function closePicker() {
     picker?.close();
     picker = null;
@@ -774,6 +820,31 @@ export function mountReference(
     boardsLine.querySelector("[data-v]")!.textContent = names.length ? names.join(" · ") : "On no board";
     boardsLine.hidden = false;
   }
+  // ---------- the note and the source (artist update t9 d10), under the boards ----------
+  boardsLine.insertAdjacentHTML("afterend", `<div class="ref-about" hidden></div>`);
+  const about = $<HTMLElement>(".margin .ref-about")!;
+  function renderAbout(ref: Reference) {
+    const { note, sourceUrl: from } = ref;
+    about.hidden = !note && !from;
+    // Copy link, never <a href>: a link would navigate the app's own window.
+    about.innerHTML =
+      (note ? `<p class="ref-note" tabindex="0" role="note" aria-label="Note">${esc(note)}</p>` : "") +
+      (from
+        ? `<p class="ref-source"><span class="k">Source:</span> <span class="ref-url" title="${esc(from)}">${esc(from)}</span>${isWebUrl(from) ? ` <button type="button" class="text-btn" data-copy-source>Copy link</button>` : ""} <span role="status"></span></p>`
+        : "");
+  }
+  async function copySource() {
+    const from = focusRef()?.sourceUrl;
+    if (!from) return;
+    const said = about.querySelector('[role="status"]')!;
+    try {
+      await navigator.clipboard.writeText(from);
+      said.textContent = "Copied";
+    } catch {
+      said.textContent = "Couldn't copy. Select the address and copy it.";
+    }
+  }
+  signal.addEventListener("abort", () => about.remove());
   const boardsOpen = $<HTMLButtonElement>(".lab-actions .boards-open")!;
   const offBoard = $<HTMLElement>("#lab .off-board")!;
   boardsOpen.addEventListener("click", openBoardMenu, { signal });
@@ -793,6 +864,7 @@ export function mountReference(
     // The docking helper (Plan 4 Task 7, R23) owns the docked picker; the margin one closes first.
     lightbox = openLightboxWithPicker(api, store, ref.id, {
       beforePicker: closePicker,
+      open: (id) => show(id), // it closes this lightbox
       onClose: () => void (lightbox = null),
     });
   }
@@ -817,6 +889,71 @@ export function mountReference(
   signal.addEventListener("abort", () => {
     details?.close();
     detailsOpen.remove();
+  });
+
+  // ---------- Move to Trash, and a region as its own picture (artist update t9, t11) ----------
+  actions.insertAdjacentHTML("beforeend", `<button type="button" class="trash-open">Move to Trash</button>`);
+  const trashOpen = $<HTMLButtonElement>(".lab-actions .trash-open")!;
+  const said = $<HTMLElement>("#import-notice")!;
+  async function trash() {
+    const ref = focusRef();
+    if (!ref) return;
+    const names = store.boards.filter((b) => b.referenceIds.includes(ref.id)).map((b) => `“${esc(b.name)}”`);
+    const ids = [...store.refs.keys()].filter((id) => id === ref.id || store.inScope(id));
+    const at = ids.indexOf(ref.id);
+    trashOpen.disabled = true;
+    try {
+      const c = await api.trashReferences([ref.id]);
+      // Back to where the artist came from; from nowhere, on to the next picture (or the one before).
+      if (S.focus === ref.id && !S.trail.some((id) => id !== ref.id && store.refs.has(id))) S.trail = [ids[at + 1] ?? ids[at - 1]].filter(Boolean);
+      store.apply(c);
+      const boards = names.length ? ` It is off the board${names.length > 1 ? "s" : ""} ${names.join(", ")} too.` : "";
+      notify(`<p>Moved “${esc(ref.title)}” to the Trash.${boards}</p><button type="button" class="text-btn" data-restore="${esc(ref.id)}">Undo</button>`);
+    } catch (e) {
+      notify(`<p>Couldn't move it to the Trash: ${esc(String(e))}</p>`);
+    } finally {
+      trashOpen.disabled = false;
+      if (document.activeElement === document.body) trashOpen.focus();
+    }
+  }
+  /** Not `api.undo()`: the last step may be another one by now. */
+  async function untrash(id: string) {
+    try {
+      if (!store.refs.has(id)) store.apply(await api.restoreReferences([id])); // Ctrl+Z may have done it already
+      said.hidden = true;
+      trashOpen.focus(); // Undo just went
+      show(id);
+    } catch (e) {
+      notify(`<p>Couldn't bring it back: ${esc(String(e))}</p>`);
+    }
+  }
+  async function cropOut(btn: HTMLButtonElement) {
+    const ref = focusRef();
+    const region = ref?.tags.find((t) => t.id === btn.dataset.crop)?.region;
+    if (!ref || !region) return;
+    btn.disabled = true; // a large picture takes a moment
+    try {
+      const { id, title } = await cropRegion(api, store, ref, region);
+      notify(`<p>Saved “${esc(title)}” as its own picture, linked to this one.</p>${id ? `<button type="button" class="text-btn" data-go="${esc(id)}">Open it</button>` : ""}`);
+    } catch (e) {
+      notify(`<p>Couldn't save that region: ${esc(String(e))}</p>`);
+    } finally {
+      btn.disabled = false;
+      // The new link draws the callouts again, which would drop the focus to <body>: it moves on first.
+      if ([btn, document.body].includes(document.activeElement as HTMLElement)) said.querySelector<HTMLElement>("[data-go]")?.focus();
+    }
+  }
+  trashOpen.addEventListener("click", () => void trash(), { signal });
+  signal.addEventListener("abort", () => trashOpen.remove());
+
+  // ---------- an animated picture's mark and Pause button (artist update s4) ----------
+  let motion: Motion | null = null;
+  actions.insertAdjacentHTML("beforeend", ANIM_HTML);
+  const animCtl = $<HTMLElement>(".lab-actions .anim")!;
+  animCtl.addEventListener("click", (e) => void ((e.target as Element).closest("button") && motion?.toggle()), { signal });
+  signal.addEventListener("abort", () => {
+    motion?.stop();
+    animCtl.remove();
   });
 
   // ---------- the Store ----------

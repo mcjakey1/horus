@@ -13,6 +13,8 @@ export type Snapshot = {
   taxonomyReadOnly: boolean;
   /** store.inScope: the board scope (Plan 4); true for everything when no board is chosen. */
   inScope(refId: string): boolean;
+  /** The scoped board's name, so a view can say what its counts are of. */
+  scopeName?: string | null;
 };
 /** reset = a library switch (store.reset), not a data change (C20). */
 export type SourceEvent = { reset: boolean };
@@ -31,6 +33,7 @@ export function storeSource(store: Store): DataSource {
     version,
     taxonomyReadOnly: store.taxonomyReadOnly,
     inScope: (id) => store.inScope(id),
+    scopeName: store.boards.find((b) => b.id === store.scope)?.name ?? null,
   });
   let cur = snap();
   store.subscribe(() => {

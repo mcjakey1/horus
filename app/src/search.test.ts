@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Api } from "./api";
+import type { Api, Hit, SearchResult } from "./api";
 import { mountSearch, type SearchHooks } from "./search";
 
 const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -15,6 +15,102 @@ describe("search", () => {
     api = { search: vi.fn(async () => ({ hits: [], techniques: 0, references: [] })) } as unknown as Api;
   });
   afterEach(() => life.abort());
+
+  // ---------- artist update ----------
+  const base = (): SearchHooks => ({
+    techniqueName: (id) => id,
+    operationLabel: () => ({ name: "Differentiate", plain: "Stand out", color: "" }),
+    referenceTitle: (id) => `Plate ${id}`,
+    onTechnique: () => {},
+    onReference: () => {},
+  });
+  const answer = (r: Partial<SearchResult>) =>
+    vi.mocked(api.search).mockResolvedValue({ hits: [], techniques: 0, references: [], ...r });
+  const list = () => document.querySelector<HTMLElement>("#q-results")!;
+  const box = () => document.querySelector<HTMLInputElement>("#q")!;
+  async function type(q: string) {
+    box().value = q;
+    box().dispatchEvent(new Event("input"));
+    await settle(0);
+  }
+  const press = (key: string) => box().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const refHits = (...ids: string[]): Hit[] => ids.map((id) => ({ kind: "reference", id }));
+
+  it("d3: the board scope travels with the query, and a scope change searches again", async () => {
+    let scope: { id: string; name: string } | null = { id: "b1", name: "Harbour" };
+    const h = mountSearch(document.body, api, { ...base(), scope: () => scope }, life.signal);
+    await type("logo");
+    expect(api.search).toHaveBeenLastCalledWith("logo", "b1");
+    expect(list().textContent).toContain("Nothing on the board “Harbour” matches “logo”.");
+    scope = null;
+    answer({ hits: refHits("a"), references: ["a"] });
+    h.refresh();
+    await settle(0);
+    expect(api.search).toHaveBeenLastCalledWith("logo", null);
+    expect(list().querySelector('[data-r="a"]')).not.toBeNull();
+  });
+
+  it("e7 s10: a Show all row counts every match, and opens them by arrow keys and Enter", async () => {
+    const got = vi.fn();
+    document.addEventListener("horus:show-matches", (e) => got((e as CustomEvent).detail), { signal: life.signal });
+    mountSearch(document.body, api, base(), life.signal);
+    const ids = Array.from({ length: 28 }, (_, i) => `r${i}`);
+    answer({ hits: refHits(...ids.slice(0, 4)), references: ids });
+    await type("night");
+    expect(list().querySelector("[data-all]")!.textContent).toContain("Show all 28 pictures");
+    box().focus();
+    press("ArrowUp"); // from the first option round to the last
+    expect(list().querySelector("[data-all]")!.getAttribute("aria-selected")).toBe("true");
+    expect(box().getAttribute("aria-activedescendant")).toBe("opt-all");
+    press("Enter");
+    expect(got).toHaveBeenCalledWith({ ids, label: "night" });
+    expect(list().hidden).toBe(true);
+    expect(document.activeElement).not.toBe(box());
+    // every match already listed: no row that repeats it
+    answer({ hits: refHits("a", "b"), references: ["a", "b"] });
+    await type("two");
+    expect(list().querySelector("[data-all]")).toBeNull();
+  });
+
+  it("s10: says when more techniques match than are listed", async () => {
+    mountSearch(document.body, api, base(), life.signal);
+    const hits: Hit[] = [{ kind: "technique", id: "t1", operationId: "op", count: 1 }, { kind: "technique", id: "t2", operationId: "op", count: 1 }];
+    answer({ hits, techniques: 23 });
+    await type("line");
+    expect(list().textContent).toContain("2 of 23 techniques shown. Type more to narrow them.");
+    answer({ hits, techniques: 2 });
+    await type("lines");
+    expect(list().textContent).not.toContain("techniques shown");
+  });
+
+  it("t8: says what it searched for instead, escaped and to a screen reader", async () => {
+    const got = vi.fn();
+    document.addEventListener("horus:show-matches", (e) => got((e as CustomEvent).detail.label), { signal: life.signal });
+    mountSearch(document.body, api, base(), life.signal);
+    answer({ hits: refHits("a"), references: ["a", "b"], corrected: "stipple<b>" });
+    await type("stippel");
+    expect(list().textContent).toContain("Showing results for “stipple<b>”");
+    expect(list().querySelector("li b b")).toBeNull();
+    expect(document.querySelector('.search [aria-live="polite"]')!.textContent).toBe("Showing results for “stipple<b>”. 2 pictures.");
+    list().querySelector<HTMLElement>("[data-all]")!.click();
+    expect(got).toHaveBeenCalledWith("stipple<b>"); // the words that were searched
+  });
+
+  it("d9: a reference row says where it matched", async () => {
+    mountSearch(document.body, api, { ...base(), matchedIn: (_id, q) => (q === "monet" ? "artist: Monet" : "") }, life.signal);
+    answer({ hits: refHits("a"), references: ["a"] });
+    await type("monet");
+    expect(list().querySelector('[data-r="a"] small')!.textContent).toBe("artist: Monet");
+    await type("else");
+    expect(list().querySelector('[data-r="a"] small')!.textContent).toBe("reference");
+  });
+
+  it("t12: technique rows give the plain label first", async () => {
+    mountSearch(document.body, api, base(), life.signal);
+    answer({ hits: [{ kind: "technique", id: "t1", operationId: "op", count: 1 }], techniques: 1 });
+    await type("line");
+    expect(list().querySelector("small")!.textContent).toBe("Stand out · Differentiate");
+  });
 
   it("similar_debounced_search_instant", async () => {
     const similar = vi.fn(() => new Promise<string[]>((r) => (resolve = r)));

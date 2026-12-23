@@ -36,9 +36,28 @@ beforeEach(() => {
 });
 afterEach(() => {
   document.body.innerHTML = "";
+  document.body.classList.remove("value");
 });
 
 describe("Compare", () => {
+  it("s4: animated sides play, p pauses both, and a re-render keeps them paused", async () => {
+    api.imagePath = vi.fn(async (id: string) => `C:\\${id}.gif`);
+    store.apply({ references: [{ ...A, animated: true }, { ...B, animated: true }], removed: [], canUndo: false, canRedo: false });
+    open("a", "b");
+    await tick();
+    await tick();
+    const srcs = () => [...document.querySelectorAll(".cmp-tile img")].map((i) => i.getAttribute("src"));
+    expect(srcs()).toEqual(["asset://C:\\a.gif", "asset://C:\\b.gif"]);
+    key("p", $(".compare"));
+    expect(srcs()).toEqual([`asset://${A.thumb1024}`, `asset://${B.thumb1024}`]);
+    store.apply({ references: [{ ...store.refs.get("a")! }], removed: [], canUndo: false, canRedo: false });
+    await tick();
+    expect(srcs()).toEqual([`asset://${A.thumb1024}`, `asset://${B.thumb1024}`]);
+    document.querySelector<HTMLButtonElement>('[data-side="b"] .anim-btn')!.click();
+    await tick();
+    expect(srcs()).toEqual([`asset://${A.thumb1024}`, "asset://C:\\b.gif"]);
+  });
+
   it("open_compare_from_galaxy", async () => {
     open("a", "b");
     await tick();
@@ -75,7 +94,7 @@ describe("Compare", () => {
     expect(btn(".cmp-value").getAttribute("aria-pressed")).toBe("false");
     btn(".cmp-value").click();
     expect(btn(".cmp-value").getAttribute("aria-pressed")).toBe("true");
-    expect([...document.querySelectorAll(".cmp-tile")].every((t) => t.classList.contains("is-value"))).toBe(true);
+    expect(document.body.classList.contains("value")).toBe(true);
     btn(".cmp-swap").click();
     expect($('.cmp-side[data-side="a"] .cmp-title').textContent).toBe("Plate b");
     expect(btn(".cmp-value").getAttribute("aria-pressed")).toBe("true"); // a swap keeps the value view
@@ -112,7 +131,7 @@ describe("Compare", () => {
     key("x");
     expect([title("a"), title("b")]).toEqual(["Plate b", "Plate a"]);
     key("v");
-    expect([...document.querySelectorAll(".cmp-tile")].map((t) => t.classList.contains("is-value"))).toEqual([true, true]);
+    expect(document.body.classList.contains("value")).toBe(true);
   });
 
   it("Esc closes and returns focus to the opener; a call's onClose runs after", async () => {
@@ -248,7 +267,7 @@ describe("Compare", () => {
     document.body.classList.add("value");
     open("a", "b");
     await tick();
-    expect([...document.querySelectorAll(".cmp-tile")].every((t) => t.classList.contains("is-value"))).toBe(true);
+    expect(document.body.classList.contains("value")).toBe(true);
     document.body.classList.remove("value");
   });
 

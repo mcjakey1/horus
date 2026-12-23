@@ -354,7 +354,7 @@ describe("tiles and the panel", () => {
     expect([badge("a"), badge("b"), badge("c")]).toEqual(["GIF", "Animated", undefined]);
   });
 
-  it("e13: after a click, L opens the lightbox and the focus comes back; double-click does too", () => {
+  it("e13: after a click, L opens the lightbox with Previous and Next, and the focus comes back; double-click does too", () => {
     setup(abc());
     click("b");
     expect(focus()).toBe("b");
@@ -366,6 +366,8 @@ describe("tiles and the panel", () => {
     expect($(".inbox-dock .picker")).not.toBeNull(); // the Inbox's picker is back too
     at("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect($(".lightbox").getAttribute("aria-label")).toBe("Lightbox: Plate c");
+    $<HTMLButtonElement>(".lb-prev").click();
+    expect($(".lightbox").getAttribute("aria-label")).toBe("Lightbox: Plate b");
   });
 
   it("a digit on a tile chooses the operation in the picker, which then has the keyboard", () => {

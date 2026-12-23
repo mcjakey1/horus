@@ -5,15 +5,21 @@
 // tags that region through the picker. It is modal: a dialog, focus kept inside, Esc closes, and
 // focus goes back to the opener. The original loads at full size when the webview can show it;
 // otherwise a preview, or the thumbnail, with a note saying so (never a blank pane).
-import type { Api, Region } from "../api";
+// Artist update: 100% is one picture pixel per screen pixel at any display scaling, percentages are
+// of the original, a tall picture opens at its full width, a click on a region selects it (Change,
+// Use on its own, Delete), a transparent picture gets a backdrop, and an animated one a pause.
+import type { Api, LightboxSource, NewTag, Region, Tag } from "../api";
 import { esc } from "../esc";
-import { digitOf, isTextEntry } from "../keys";
+import { digitOf, isTextEntry, letterOf } from "../keys";
 import { opInk, opLabel } from "../ops";
+import { ANIM_HTML, type Motion, playIn } from "../reference/animated";
+import { cropRegion } from "../reference/crop";
 import type { Box } from "../reference/tile";
 import type { Store } from "../store";
 import type { PickerOpts } from "../tagging/picker";
+import { toggleValue } from "../value";
 import { MIN_REGION, normRect, type Pt } from "./regions";
-import { fitView, hitRegion, panBy, plateOf, type View, zoomAt } from "./zoom";
+import { fillScale, fitView, hitRegion, MAX_ZOOM, panBy, plateOf, type View, zoomAt } from "./zoom";
 
 // Focus the stage without the ring framing the painting before the artist does anything; the
 // ring still shows on the next Tab or focus-moving key (design judgement #6). WebKit ignores it.
@@ -27,19 +33,32 @@ const pct = (v: number) => `${+(v * 100).toFixed(4)}%`;
 const PAN_STEP = 0.1; // an arrow pan, in 0..1 of the viewport
 const ZOOM_KEYS: Record<string, number> = { "+": 1.25, "=": 1.25, "-": 0.8 };
 const PREVIEW_NOTE = "Showing a preview — this format can't be shown at full size here.";
+const TALL = 3; // height ÷ width past which a picture opens at its full width (d8)
+const CLICK = 4; // px: a press that moves less is a click, never a sliver of a region
+const BACKDROPS = [["grey", "Grey"], ["white", "White"], ["black", "Black"], ["checker", "Checkerboard"]];
+/** What the picture on show really is (p7, p14); a full-size copy needs no note. */
+const noteFor = (s: LightboxSource): string =>
+  s.note === "converted" ? ""
+  : s.note === "rawPreview" ? "Camera preview, not the full RAW"
+  : s.note === "reduced" ? `Reduced copy, ${Math.max(1, Math.floor((s.width / s.originalWidth) * 100))}% of full size`
+  : s.full === true ? "" : PREVIEW_NOTE;
+
+/** What Previous and Next do; an absent one is the end of the list. */
+export type Steps = { prev?: () => void; next?: () => void };
 
 export function openLightbox(
   api: Api,
   store: Store,
   refId: string,
-  deps: { openPicker(opts: PickerOpts): void; onClose?(): void },
+  /** `open`: shows another picture (a region just saved on its own). `steps`: Previous and Next. */
+  deps: { openPicker(opts: PickerOpts): void; onClose?(): void; open?(id: string): void; steps?: Steps },
 ): { close(): void } {
   const ref = store.refs.get(refId);
   if (!ref) return { close() {} };
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const life = new AbortController();
   const signal = life.signal;
-  const imgSize = ref.width && ref.height ? { w: ref.width, h: ref.height } : { w: 3, h: 4 };
+  let imgSize = ref.width && ref.height ? { w: ref.width, h: ref.height } : { w: 3, h: 4 };
 
   const el = document.createElement("div");
   el.className = "lightbox";
@@ -47,32 +66,57 @@ export function openLightbox(
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", `Lightbox: ${ref.title}`);
   el.tabIndex = -1; // a click on blank lightbox space focuses the dialog root, never <body>; not a Tab stop
-  el.classList.toggle("is-value", document.body.classList.contains("value")); // starts as the artist was looking
   el.innerHTML = `
     <div class="lb-stage" tabindex="0" aria-label="${esc(ref.title)}. Drag a box, or press Enter and the arrow keys, to tag a region." aria-describedby="lb-hint">
       <div class="lb-plate"><img alt="${esc(ref.title)}" draggable="false"><div class="lb-boxes"></div><div class="lb-pending" hidden></div><div class="lb-draft" hidden></div></div>
-      <p class="lb-note" hidden>${PREVIEW_NOTE}</p>
+      <p class="lb-note" hidden></p>
     </div>
+    <div class="lb-over"><div class="lb-acts" role="group" hidden><b></b><button type="button" class="text-btn" data-act="change">Change…</button><button type="button" class="text-btn" data-act="own">Use on its own</button><button type="button" class="text-btn" data-act="delete" aria-keyshortcuts="Delete">Delete</button></div><div class="lb-saidrow"><p class="lb-said" role="status"></p><button type="button" class="text-btn lb-go" hidden>Open it</button></div></div>
     <aside class="lb-side" aria-label="Tag the region"></aside>
-    <div class="lb-bar"><p class="lb-hint" id="lb-hint">Drag to tag a region · v value · Esc closes</p><details class="lb-keys"><summary>Keys</summary><p>Enter, then the arrows (Shift resizes), then Enter tags a region · wheel or + − 0 1 zooms · Space+drag pans · o shows or hides the regions · v value view · Esc closes</p></details><span class="lb-zoom"></span><span class="lb-size">${ref.width} × ${ref.height}</span><button type="button" class="text-btn lb-close">Close</button></div>`;
+    <div class="lb-bar"><p class="lb-hint" id="lb-hint">Drag to tag a region · v value · Esc closes</p><details class="lb-keys"><summary>Keys</summary><p>Enter, then the arrows (Shift resizes), then Enter tags a region · a click on a region, or Tab and Enter, selects it; Delete deletes it · wheel or + − zooms; on a tall picture at full width the wheel scrolls and Ctrl+wheel zooms · 1 is 100%, 0 the whole picture, f its full width or height · Space+drag pans, and so do the arrows, Page Up and Page Down · o shows or hides the regions · v value view · p plays or pauses an animation · Esc closes</p></details><span class="lb-back" role="group" aria-label="Backdrop" hidden>${BACKDROPS.map(([k, l]) => `<button type="button" data-back="${k}" aria-label="${l}" title="${l} backdrop" aria-pressed="${k === "grey"}"></button>`).join("")}</span>${ANIM_HTML}${deps.steps ? `<button type="button" class="text-btn lb-prev"${deps.steps.prev ? "" : " disabled"}>Previous</button><button type="button" class="text-btn lb-next"${deps.steps.next ? "" : " disabled"}>Next</button>` : ""}<button type="button" class="text-btn lb-fit" aria-keyshortcuts="f">Fit width</button><button type="button" class="lb-zoom" title="Switch between 100% (1 picture pixel = 1 screen pixel) and the whole picture">100%</button><span class="lb-size">${ref.width} × ${ref.height}</span><button type="button" class="text-btn lb-close">Close</button></div>`;
   const q = <T extends HTMLElement = HTMLElement>(s: string) => el.querySelector<T>(s)!;
   const stage = q(".lb-stage"), plateEl = q(".lb-plate"), img = q<HTMLImageElement>("img");
   const boxes = q(".lb-boxes"), draftEl = q(".lb-draft"), pendingEl = q(".lb-pending");
-  const note = q(".lb-note"), zoomEl = q(".lb-zoom");
+  const note = q(".lb-note"), zoomEl = q(".lb-zoom"), fitEl = q(".lb-fit"), sizeEl = q(".lb-size");
+  const acts = q(".lb-acts"), saidEl = q(".lb-said"), goEl = q(".lb-go");
   let closed = false;
   let from: Pt | null = null; // a drag in progress
   let panFrom: Pt | null = null; // a Space+drag or middle-drag pan in progress
   let space = false; // Space is held: a left drag pans
   let draft: Region | null = null; // the box being drawn, in 0..1
+  let sel: string | null = null; // the selected region's tag
+  let motion: Motion | null = null;
 
   // ---------- geometry: one View for painting the plate and for pointer maths ----------
-  let view: View = { scale: 1, tx: 0, ty: 0 };
-  let fitted = true; // follows the stage's size until the artist zooms or pans
+  // A View's scale is CSS px per original pixel: 100% is 1 / dpr (p9).
+  let dpr = window.devicePixelRatio || 1;
+  let view: View = { scale: 0, tx: 0, ty: 0 };
+  // Follows the stage's size until the artist zooms: the whole picture, or its full width (or height).
+  let fit: "whole" | "fill" | null = imgSize.h / imgSize.w > TALL ? "fill" : "whole";
   const rect = () => stage.getBoundingClientRect();
   const vpOf = (r: DOMRect) => ({ w: r.width, h: r.height });
   const fitScale = () => fitView(imgSize, vpOf(rect())).scale;
-  /** The View now: refitted to the stage while `fitted`. */
-  const cur = () => (fitted ? (view = fitView(imgSize, vpOf(rect()))) : view);
+  /** The View now, refitted to the stage while `fit` says so. A fresh "fill" starts at the top left. */
+  const cur = () => {
+    const vp = vpOf(rect());
+    if (fit === "whole") view = fitView(imgSize, vp);
+    else if (fit === "fill") {
+      const s = fillScale(imgSize, vp);
+      view = view.scale > 0 ? zoomAt(view, s / view.scale, { x: vp.w / 2, y: vp.h / 2 }, s) : { scale: s, tx: 0, ty: 0 };
+      view = panBy(view, 0, 0, imgSize, vp);
+    }
+    return view;
+  };
+  function refit(to: "whole" | "fill") {
+    fit = to;
+    view = { scale: 0, tx: 0, ty: 0 };
+    layout();
+  }
+  /** Whether the picture runs past the stage, so there is somewhere to pan to. */
+  const overflows = () => {
+    const p = plateOf(cur(), imgSize), r = rect();
+    return p.width > r.width + 0.5 || p.height > r.height + 0.5;
+  };
   /** The plate on screen (client px), for `normRect` (C21). */
   const plateClient = (): Box => {
     const r = rect();
@@ -82,10 +126,21 @@ export function openLightbox(
   function layout() {
     const r = rect();
     if (!(r.width > 0 && r.height > 0)) return;
-    const v = fitted ? cur() : (view = panBy(view, 0, 0, imgSize, vpOf(r)));
+    const v = fit ? cur() : (view = panBy(view, 0, 0, imgSize, vpOf(r)));
     const p = plateOf(v, imgSize);
-    for (const k of ["left", "top", "width", "height"] as const) plateEl.style.setProperty(k, `${p[k]}px`);
-    zoomEl.textContent = `${Math.round(v.scale * 100)}%`;
+    // Sharp at 100% on any display scaling: the picture is laid out at its own size and scaled by a
+    // transform, on a plate moved to a whole screen pixel. Sized or placed by left/top, the browser
+    // resamples it (measured at 125, 150 and 175%).
+    const snap = (t: number, off: number) => Math.round((off + t) * dpr) / dpr - off;
+    const nw = img.naturalWidth || imgSize.w, nh = img.naturalHeight || imgSize.h;
+    plateEl.style.width = `${p.width}px`;
+    plateEl.style.height = `${p.height}px`;
+    plateEl.style.transform = `translate(${snap(p.left, r.left)}px, ${snap(p.top, r.top)}px)`;
+    img.style.width = `${nw}px`;
+    img.style.height = `${nh}px`;
+    img.style.transform = `scale(${p.width / nw}, ${p.height / nh})`;
+    zoomEl.textContent = `${Math.round(v.scale * dpr * 100)}%`;
+    fitEl.textContent = fit === "fill" ? "Fit whole" : imgSize.w / imgSize.h < r.width / r.height ? "Fit width" : "Fit height";
   }
   /** Pans so `r` (0..1 of the image) is centred, unless it is already wholly on screen. */
   function reveal(r: Region) {
@@ -96,7 +151,7 @@ export function openLightbox(
     setView(panBy(cur(), s.width / 2 - (l + w / 2), s.height / 2 - (t + h / 2), imgSize, vpOf(s)));
   }
   function setView(v: View) {
-    fitted = false;
+    if (fit === "whole" || v.scale !== view.scale) fit = null; // a pan at full width stays at full width
     view = v;
     layout();
   }
@@ -104,7 +159,26 @@ export function openLightbox(
   function zoomBy(factor: number, pt?: Pt) {
     const r = rect();
     if (!(r.width > 0 && r.height > 0)) return;
-    setView(zoomAt(cur(), factor, pt ?? { x: r.width / 2, y: r.height / 2 }, Math.min(fitScale(), 1)));
+    setView(zoomAt(cur(), factor, pt ?? { x: r.width / 2, y: r.height / 2 }, Math.min(fitScale(), 1 / dpr), MAX_ZOOM / dpr));
+  }
+  function step(to: "prev" | "next") {
+    const had = !!document.activeElement?.closest(`.lb-${to}`);
+    deps.steps?.[to]?.(); // this lightbox is closed now
+    if (had) document.querySelector<HTMLElement>(`.lightbox .lb-${to}:not([disabled])`)?.focus();
+  }
+  const at100 = () => Math.abs(cur().scale * dpr - 1) < 1e-6;
+  const to100 = () => zoomBy(1 / dpr / cur().scale);
+  // The window moved to a screen with another scaling, or the scaling changed: the same percentage, sharp again.
+  function watchDpr() {
+    if (typeof matchMedia !== "function") return;
+    matchMedia(`(resolution: ${dpr}dppx)`).addEventListener("change", () => {
+      const was = dpr;
+      dpr = window.devicePixelRatio || 1;
+      const r = rect();
+      if (!fit) view = zoomAt(view, was / dpr, { x: r.width / 2, y: r.height / 2 }, 0, Infinity);
+      layout();
+      watchDpr();
+    }, { once: true, signal });
   }
   const place = (b: HTMLElement, r: Region) => {
     b.style.left = pct(r.x);
@@ -124,11 +198,10 @@ export function openLightbox(
         const b = document.createElement("div");
         b.className = "lb-box";
         b.dataset.tag = t.id;
-        b.tabIndex = 0; // Tab names it, as hover does
-        b.setAttribute("role", "img");
+        b.tabIndex = 0; // Tab names it, as hover does; Enter selects it
+        b.setAttribute("role", "button");
         const ink = opInk(store.tax, t.operationId);
-        const plain = opLabel(store.tax, t.operationId).plain;
-        const tech = t.techniqueId ? (store.tax.techniques.find((x) => x.id === t.techniqueId)?.name ?? t.techniqueId) : null;
+        const [plain, tech] = nameOf(t);
         b.setAttribute("aria-label", tech ? `${plain} › ${tech}` : plain);
         b.innerHTML = `<span class="lb-tag"><span class="text">${esc(plain)}</span>${tech ? ` › ${esc(tech)}` : ""}</span>`;
         place(b, t.region!);
@@ -137,14 +210,88 @@ export function openLightbox(
         return b;
       }),
     );
+    select(sel); // its tag may be gone
   }
-  /** Highlights the smallest region under the pointer, with its label. */
-  function hover(e: MouseEvent) {
+  const nameOf = (t: Tag): [string, string | null] => [
+    opLabel(store.tax, t.operationId).plain,
+    t.techniqueId ? (store.tax.techniques.find((x) => x.id === t.techniqueId)?.name ?? t.techniqueId) : null,
+  ];
+  /** Lights a region's box and its chip in the docked picker (t4); null clears. */
+  function light(id: string | null) {
+    for (const b of [...boxes.children, ...el.querySelectorAll(".lb-side .pk-chip")]) b.classList.toggle("is-hot", id !== null && (b as HTMLElement).dataset.tag === id);
+  }
+  /** Selects a region: its box stays lit and its actions show. */
+  function select(id: string | null) {
+    const t = regionTags().find((x) => x.id === id);
+    sel = t?.id ?? null;
+    acts.hidden = !t;
+    for (const b of boxes.children) {
+      const on = (b as HTMLElement).dataset.tag === sel;
+      b.classList.toggle("is-on", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    if (!t) return;
+    const name = nameOf(t).filter(Boolean).join(" › ");
+    acts.querySelector("b")!.textContent = name;
+    acts.setAttribute("aria-label", `Region: ${name}`);
+  }
+  let made: string | null = null; // the picture just cropped out, for "Open it"
+  function say(text: string, open: string | null = null) {
+    if (closed) return;
+    saidEl.textContent = text;
+    made = open;
+    goEl.hidden = !(open && deps.open);
+  }
+  async function act(what: string, id = sel) {
+    const t = regionTags().find((x) => x.id === id);
+    if (!t) return;
+    say("");
+    if (what === "change") {
+      return deps.openPicker({
+        refId,
+        region: t.region,
+        title: "Change this region",
+        preset: [{ operationId: t.operationId }],
+        onApply: (tags) => void change(t.id, tags),
+      });
+    }
+    try {
+      if (what === "delete") {
+        store.apply(await api.removeTag(refId, t.id));
+        say("Region deleted. Undo brings it back.");
+        if (!closed) stage.focus(QUIET);
+      } else {
+        const own = acts.querySelector<HTMLButtonElement>('[data-act="own"]')!;
+        own.disabled = true; // a large picture takes a moment
+        try {
+          const c = await cropRegion(api, store, store.refs.get(refId)!, t.region!);
+          say(`Saved “${c.title}” as its own picture.`, c.id);
+        } finally {
+          own.disabled = false;
+          if (!closed && !el.contains(document.activeElement)) own.focus(); // disabling it may drop the focus
+        }
+      }
+    } catch (e) {
+      say(`${what === "delete" ? "Couldn't delete it" : "Couldn't save it"}: ${e}`);
+    }
+  }
+  /** The first choice replaces the tag; any others are added beside it on the same region. */
+  async function change(id: string, [first, ...more]: NewTag[]) {
+    if (!first) return;
+    try {
+      store.apply(await api.updateTag(refId, id, first));
+      if (more.length) store.apply(await api.addTags(refId, more));
+      say("Region changed.");
+    } catch (e) {
+      say(`Couldn't change it: ${e}`);
+    }
+  }
+  /** The smallest region under the pointer. */
+  function under(e: MouseEvent) {
     const r = rect();
     const regions = regionTags().map((t) => ({ tagId: t.id, region: t.region! }));
     const pt = { x: e.clientX - r.left, y: e.clientY - r.top };
-    const hot = boxes.hidden ? null : hitRegion(regions, pt, plateOf(cur(), imgSize));
-    for (const b of boxes.children) b.classList.toggle("is-hot", (b as HTMLElement).dataset.tag === hot);
+    return boxes.hidden ? null : hitRegion(regions, pt, plateOf(cur(), imgSize));
   }
   /** The committed box is a read-only marker of what the picker will save; later edits start a new draft. */
   function showPending(r: Region | null) {
@@ -181,14 +328,18 @@ export function openLightbox(
       setView(panBy(cur(), p.x - panFrom.x, p.y - panFrom.y, imgSize, vpOf(rect())));
       panFrom = p;
     } else if (from) showDraft(normRect(from, pt(e), plateClient()));
-    else hover(e);
+    else light(under(e));
   }, { signal });
   stage.addEventListener("pointerup", (e) => {
     if (panFrom) return void (panFrom = null);
     if (!from) return;
-    const r = normRect(from, pt(e), plateClient());
+    const to = pt(e), start = from;
     from = null;
-    if (r) commit(r);
+    const r = normRect(start, to, plateClient());
+    if (Math.hypot(to.x - start.x, to.y - start.y) < CLICK) {
+      showDraft(null);
+      select(under(e)); // a click on nothing clears the selection
+    } else if (r) commit(r);
     else showDraft(null);
   }, { signal });
   // A cancelled pointer, or capture lost mid-drag (window blur, a system gesture), ends the drag.
@@ -201,11 +352,20 @@ export function openLightbox(
   stage.addEventListener("pointercancel", dropDrag, { signal });
   stage.addEventListener("lostpointercapture", dropDrag, { signal });
   // The hover label goes when the pointer leaves the stage (M8).
-  stage.addEventListener("pointerleave", () => boxes.querySelectorAll(".is-hot").forEach((b) => b.classList.remove("is-hot")), { signal });
+  stage.addEventListener("pointerleave", () => light(null), { signal });
+  // A docked picker's chip lights its region too.
+  const chipOf = (e: Event) => (e.target as Element).closest<HTMLElement>(".lb-side .pk-chip");
+  for (const on of ["mouseover", "focusin"]) el.addEventListener(on, (e) => void (chipOf(e) && light(chipOf(e)!.dataset.tag!)), { signal });
+  for (const off of ["mouseout", "focusout"]) el.addEventListener(off, (e) => void (chipOf(e) && light(null)), { signal });
   // The wheel and a trackpad pinch (a ctrl+wheel) zoom at the cursor.
   stage.addEventListener("wheel", (e) => {
     e.preventDefault();
     const r = rect();
+    // At full width a tall page scrolls, as a page does (d8); a wide one at full height scrolls sideways.
+    if (fit === "fill" && !e.ctrlKey && overflows()) {
+      const across = plateOf(cur(), imgSize).width > r.width + 0.5;
+      return setView(panBy(cur(), -(e.deltaX || (across ? e.deltaY : 0)), -e.deltaY, imgSize, vpOf(r)));
+    }
     zoomBy(Math.exp(-e.deltaY * 0.0015), { x: e.clientX - r.left, y: e.clientY - r.top });
   }, { signal, passive: false });
 
@@ -230,26 +390,47 @@ export function openLightbox(
     if (t.closest(".picker")) return; // the picker owns its keys, Esc included (it closes itself)
     if (e.key === "Escape") {
       e.preventDefault();
+      if (!from && !draft && sel) {
+        const box = acts.contains(t) ? [...boxes.children].find((b) => (b as HTMLElement).dataset.tag === sel) : null;
+        select(null);
+        return void (box as HTMLElement | null)?.focus(); // back to the region it came from
+      }
       if (!from && !draft) return close();
       from = null; // a drag or a draft in progress is cancelled first
       return showDraft(null);
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+Z and friends reach the undo keys
     if (!isTextEntry(t)) {
-      if (e.key === "v") return void el.classList.toggle("is-value");
-      if (e.key === "o") return void (boxes.hidden = !boxes.hidden);
+      if (e.key === "v") return toggleValue();
+      if (letterOf(e) === "p") return motion?.toggle();
+      if (letterOf(e) === "f") return refit(fit === "fill" ? "whole" : "fill");
+      if (e.key === "o") {
+        boxes.hidden = !boxes.hidden;
+        return boxes.hidden ? select(null) : undefined;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") return void act("delete", t.dataset.tag ?? sel);
       const zoom = ZOOM_KEYS[e.key];
       if (zoom) return void zoomBy(zoom);
       // A docked picker's digits pick operations: they never zoom (Task 8 F2: tagging at 416% went to 100%).
       const picking = !!el.querySelector(".lb-side .picker");
       if (!picking && (e.key === "0" || (!e.shiftKey && e.code === "Digit0"))) { // AZERTY's unshifted "à" (M2)
-        fitted = true;
-        return layout();
+        return refit("whole");
       }
-      if (!picking && digitOf(e) === 1) return void zoomBy(1 / cur().scale); // one image pixel per CSS pixel; AZERTY "&" too (M2)
+      if (!picking && digitOf(e) === 1) return to100(); // one picture pixel per screen pixel; AZERTY "&" too (M2)
     }
     // The stage's keys work from a Tab-focused region box too (review I1).
     if (t !== stage && !t.matches(".lb-box")) return;
+    if (t !== stage && (e.key === "Enter" || e.key === " ")) { // a region is a button: its actions take the focus
+      e.preventDefault();
+      select(t.dataset.tag!);
+      return acts.querySelector("button")!.focus();
+    }
+    if (e.key === "PageDown" || e.key === "PageUp") {
+      e.preventDefault();
+      if (deps.steps && !overflows()) return step(e.key === "PageUp" ? "prev" : "next"); // nothing to pan
+      const s = rect();
+      return setView(panBy(cur(), 0, (e.key === "PageUp" ? 0.9 : -0.9) * s.height, imgSize, vpOf(s)));
+    }
     if (e.key === " ") {
       e.preventDefault();
       space = true;
@@ -263,8 +444,8 @@ export function openLightbox(
     if (!d) return;
     e.preventDefault();
     const [dx, dy] = d;
-    // R19: a draft takes the arrows; with none, zoomed in past fit they pan, and at fit they draft.
-    if (!draft && cur().scale > fitScale() + 1e-9) {
+    // R19: a draft takes the arrows; with none, they pan a picture larger than the stage, else they draft.
+    if (!draft && overflows()) {
       const s = rect();
       return setView(panBy(cur(), -dx * PAN_STEP * s.width, -dy * PAN_STEP * s.height, imgSize, vpOf(s)));
     }
@@ -291,7 +472,20 @@ export function openLightbox(
     if (r) reveal(r);
   }, { signal });
   el.addEventListener("click", (e) => {
-    if ((e.target as Element).closest(".lb-close")) close();
+    const t = e.target as Element;
+    if (t.closest(".lb-close")) return close();
+    if (t.closest(".lb-prev")) return step("prev");
+    if (t.closest(".lb-next")) return step("next");
+    if (t.closest(".lb-fit")) return refit(fit === "fill" ? "whole" : "fill");
+    if (t.closest(".lb-zoom")) return at100() ? refit("whole") : to100();
+    if (t.closest(".anim-btn")) return motion?.toggle();
+    if (t.closest(".lb-go")) return void (made && deps.open?.(made));
+    const what = t.closest<HTMLElement>("[data-act]")?.dataset.act;
+    if (what) return void act(what);
+    const back = t.closest<HTMLElement>("[data-back]");
+    if (!back) return;
+    plateEl.dataset.back = back.dataset.back;
+    el.querySelectorAll("[data-back][aria-pressed]").forEach((b) => b.setAttribute("aria-pressed", String(b === back)));
   }, { signal });
 
   // Focus never leaves the modal: not by a click behind it, and not when the picker removes itself
@@ -337,6 +531,7 @@ export function openLightbox(
     unsubscribe();
     keepFocus.disconnect();
     resize?.disconnect();
+    motion?.stop();
     el.remove();
     if (opener?.isConnected) opener.focus();
     deps.onClose?.(); // the caller closes a picker docked inside (it went with el)
@@ -346,15 +541,29 @@ export function openLightbox(
   // off-screen and swapped in only once it decodes. A preview, a refusal or a failed load keeps
   // what is shown and says so (Review Focus 3): the pane is never blank.
   img.setAttribute("src", api.assetUrl(ref.thumb1024));
-  const sayPreview = () => void (!closed && (note.hidden = false));
+  img.addEventListener("load", layout, { signal }); // each file has its own size to scale from
+  const sayNote = (text: string) => {
+    if (closed) return;
+    note.textContent = text;
+    note.hidden = !text;
+  };
+  const sayPreview = () => sayNote(PREVIEW_NOTE);
   void Promise.resolve()
     .then(() => api.lightboxSource(refId))
     .then((s) => {
       if (closed) return;
       // A missing or malformed reply is a refusal too: never a throw, never a blank pane.
       if (!s || typeof s.path !== "string" || !s.path) return sayPreview();
-      note.hidden = s.full === true;
+      sayNote(noteFor(s));
+      q(".lb-back").hidden = s.alpha !== true;
+      if (s.originalWidth > 0 && s.originalHeight > 0) {
+        if (!fit) view.scale *= imgSize.w / s.originalWidth; // the same picture on screen, counted in its true pixels
+        imgSize = { w: s.originalWidth, h: s.originalHeight };
+        sizeEl.textContent = `${imgSize.w} × ${imgSize.h}`;
+        layout();
+      }
       const url = api.assetUrl(s.path);
+      if (ref.animated) return void (motion = playIn(img, q(".anim"), api.assetUrl(ref.thumb1024), async () => url));
       const pre = new Image();
       pre.addEventListener("load", () => void (!closed && img.setAttribute("src", url)), { once: true });
       pre.addEventListener("error", sayPreview, { once: true }); // e.g. the original gone from disk
@@ -364,6 +573,7 @@ export function openLightbox(
   document.body.append(el);
   renderBoxes();
   layout();
+  watchDpr();
   stage.focus(QUIET);
   return { close };
 }

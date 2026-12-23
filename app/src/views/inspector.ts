@@ -118,6 +118,9 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
   const techId = sel?.kind === "tech" ? sel.id.slice(5) : sel?.kind === "ref" ? sel.id.split(":")[1] : null;
   const g = buildTaxGraph(s, techId ? new Set([`tech:${techId}`]) : new Set());
   const node: TaxNode | undefined = sel ? g.nodes.get(sel.id) : undefined;
+  /** A technique's pictures on the scoped board. */
+  const members = (tech: string) =>
+    (g.children.get(tech) ?? []).filter((id) => s.inScope((g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>).refId));
   if (sel && !node) sel = null; // gone since: show the operations
 
   // The path, to the depth of the selection.
@@ -126,7 +129,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
   const opId = node?.kind === "op" ? node.opId : (br?.operationId ?? (sel ? undefined : opts.centreOp));
   const refNode = node?.kind === "ref" ? node : undefined;
   const crumb = crumbHTML([
-    opId ? opLabel(tax, opId).name : undefined,
+    opId ? opLabel(tax, opId).plain : undefined,
     br ? N.domain(br.domainId)?.name : undefined,
     techId && node ? N.tech(techId)?.name : undefined,
     refNode ? s.refs.get(refNode.refId)?.title : undefined,
@@ -144,13 +147,13 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
   let body = "";
   if (!node) {
     body = `<h2 class="insp-title" tabindex="-1">Operations</h2><div class="insp-list">${tax.operations
-      .map((o) => selBtn(`op:${o.id}`, `${o.name} · ${o.plainLabel}`, (g.nodes.get(`op:${o.id}`) as { count: number }).count))
+      .map((o) => selBtn(`op:${o.id}`, [o.plainLabel, o.name].filter(Boolean).join(" · "), (g.nodes.get(`op:${o.id}`) as { count: number }).count))
       .join("")}</div>`;
     if (E) body += act("new-op", "+ New operation…", tax.operations.length >= MAX_OPS ? ` disabled title="Up to ${MAX_OPS} operations"` : "") + tail;
   } else if (node.kind === "op") {
     const op = tax.operations.find((o) => o.id === node.opId)!;
     if (!E)
-      body = `<h2 class="insp-title" tabindex="-1">${esc(op.name)}</h2><p class="insp-plain">${esc(op.plainLabel)}</p>
+      body = `<h2 class="insp-title" tabindex="-1">${esc(opLabel(tax, op.id).plain)}</h2><p class="insp-plain">${esc(op.name)}</p>
       <p class="insp-desc">${esc(op.description)}</p>`;
     else {
       // Every swatch's ink resolves through opInk: the current one, the seed ink back (I3, sent
@@ -161,7 +164,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
       if (Object.prototype.hasOwnProperty.call(SEED_INK, op.id) && inkAs(null) !== cur) swatches.push({ ink: "seed", base: inkAs(null) });
       for (const k of EXTRA_INKS)
         if (k !== op.color && !tax.operations.some((o) => o.id !== op.id && o.color === k)) swatches.push({ ink: k, base: inkAs(k) });
-      body = `<h2 class="insp-title" tabindex="-1">${edit("name", op.name)}</h2><p class="insp-plain">${edit("plainLabel", op.plainLabel)}</p>
+      body = `<h2 class="insp-title" tabindex="-1">${edit("plainLabel", op.plainLabel)}</h2><p class="insp-plain">${edit("name", op.name)}</p>
       ${area("Description", op.description)}
       <div class="insp-inks" role="group" aria-label="Ink">${swatches
         .map((w, i) => `<button class="insp-ink" data-ink="${w.ink}" aria-label="${INK_NAME[w.base] ?? "Neutral"}" aria-pressed="${i === 0}"></button>`)
@@ -187,7 +190,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
     if (E) body += act("add-tech", "+ Technique…") + act("del-domain", "Delete domain…") + tail;
   } else if (node.kind === "tech") {
     const t = N.tech(node.techId)!;
-    const tiles = (g.children.get(node.id) ?? []).map((id) => {
+    const tiles = members(node.id).map((id) => {
       const r = g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>;
       const ref = s.refs.get(r.refId)!;
       return `<button class="thumb" data-open="${esc(ref.id)}" title="${esc(ref.title)}" aria-label="Open ${esc(ref.title)}"><span class="t"><span class="tplate">${opts.assetUrl ? `<img alt="" src="${esc(opts.assetUrl(ref.thumb256))}">` : ""}</span>${r.via.region ? `<span class="treg"></span>` : ""}</span></button>`;
@@ -232,7 +235,8 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
   // The read-only note is kept across renders, so role="status" announces it once.
   const ro = s.taxonomyReadOnly && opts.apply ? (el.querySelector<HTMLElement>(":scope > .insp-ro") ?? roNote()) : null;
   rewriting.add(el);
-  el.innerHTML = `${crumb}<div class="insp-body">${body}</div>`;
+  const scope = s.scopeName ? `<p class="insp-scope">Only the board “${esc(s.scopeName)}”</p>` : "";
+  el.innerHTML = `${crumb}${scope}<div class="insp-body">${body}</div>`;
   rewriting.delete(el);
   if (ro) el.prepend(ro);
   if (active && !same) el.querySelector<HTMLElement>(".insp-title")?.focus();
@@ -241,7 +245,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
   // Inks and tile geometry, through the CSSOM.
   if (opId) el.querySelector<HTMLElement>(".insp-crumb")!.style.setProperty("--op-text", opInk(tax, opId).text);
   if (node?.kind === "tech")
-    for (const id of g.children.get(node.id) ?? []) {
+    for (const id of members(node.id)) {
       const r = g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>;
       const ref = s.refs.get(r.refId)!;
       const tile = el.querySelector<HTMLElement>(`.thumb[data-open="${CSS.escape(ref.id)}"]`)!;

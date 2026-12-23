@@ -55,7 +55,7 @@ const halo = (n: string, region = true) => ({
   id: n, operationId: branch.operationId, techniqueId: "halo", branchId: branch.id, suggested: false,
   ...(region ? { region: { x: 0.1, y: 0.2, w: 0.4, h: 0.3 } } : {}),
 });
-const X1 = ref("x1", TITLE, [halo("t1"), { id: "t2", operationId: "xop", suggested: false }], { note: NOTE, credit: CREDIT, creator: CREDIT });
+const X1 = ref("x1", TITLE, [halo("t1"), { id: "t2", operationId: "xop", suggested: false }], { note: NOTE, credit: CREDIT, creator: CREDIT, sourceUrl: `https://x/${TITLE}`, folder: CREDIT });
 const X2 = ref("x2", "Plate B", [halo("t3", false)]);
 const X3 = ref("x3", INBOX_TITLE, [], { note: NOTE });
 const links: Link[] = [{ id: "l1", fromRef: "x1", toRef: "x2", why: WHY }];
