@@ -582,6 +582,7 @@ export function mountReference(
     }
     const recover = target.closest<HTMLButtonElement>("[data-recover]");
     if (recover) {
+      const offered = Number(recover.dataset.recover);
       recover.disabled = true;
       recover.textContent = "Adding them… This can take a minute."; // the notice is a live region
       api.recoverOrphans().then(
@@ -589,7 +590,7 @@ export function mountReference(
           store.apply(c);
           notify(
             c.references.length
-              ? `<p>Added ${c.references.length} to the Inbox.</p>`
+              ? `<p>Added ${c.references.length} to the Inbox.${c.references.length < offered ? ` ${offered - c.references.length} couldn't be read.` : ""}</p>`
               : `<p>Horus couldn't read those image files, so nothing was added. If another program was using them, Horus offers them again the next time you open this library.</p>`,
           );
         },

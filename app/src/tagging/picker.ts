@@ -404,10 +404,12 @@ export function mountPicker(
       .join("")}`;
   }
 
+  let guessed = false; // the form chose the operation, not the artist
   function openForm() {
     const ops = tax().operations;
     if (store.taxonomyReadOnly || !ops.length) return;
     S.form = true;
+    guessed = !S.op;
     if (!S.op) pickOp(lastOp && hasOp(lastOp) ? lastOp : ops[0].id);
     syncApply();
     slot.innerHTML = `<form class="pk-form">
@@ -430,6 +432,14 @@ export function mountPicker(
     slot.innerHTML = "";
     if (had) search.focus();
     syncApply();
+  }
+
+  function cancelForm() {
+    closeForm();
+    if (!guessed) return;
+    S.op = null;
+    renderOps();
+    renderCards();
   }
 
   function submitForm(f: HTMLFormElement) {
@@ -481,7 +491,7 @@ export function mountPicker(
       // D1: the picker's Esc is its own, so a lightbox it is docked in stays open (and keeps an
       // unsaved region and its zoom).
       e.stopPropagation();
-      if (S.form) closeForm();
+      if (S.form) cancelForm();
       else if (S.q) setQuery("");
       else close();
       return;
@@ -567,7 +577,7 @@ export function mountPicker(
     const use = t.closest<HTMLElement>("[data-use]");
     if (use) return useExisting(use.dataset.use!);
     if (t.closest(".pk-apply")) return apply();
-    if (t.closest(".pk-cancel")) return closeForm();
+    if (t.closest(".pk-cancel")) return cancelForm();
     const chip = t.closest<HTMLElement>(".pk-chip");
     if (chip && t.closest(".pk-remove")) return removeTag(chip.dataset.tag!);
     if (chip && t.closest(".pk-confirm")) return confirmTag(chip.dataset.tag!);

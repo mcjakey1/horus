@@ -51,7 +51,7 @@ export function openLightbox(
   store: Store,
   refId: string,
   /** `open`: shows another picture (a region just saved on its own). `steps`: Previous and Next. */
-  deps: { openPicker(opts: PickerOpts): void; onClose?(): void; open?(id: string): void; steps?: Steps },
+  deps: { openPicker(opts: PickerOpts): void; closePicker?(): void; onClose?(): void; open?(id: string): void; steps?: Steps },
 ): { close(): void } {
   const ref = store.refs.get(refId);
   if (!ref) return { close() {} };
@@ -248,6 +248,7 @@ export function openLightbox(
     if (!t) return;
     say("");
     if (what === "change") {
+      showPending(null); // its picker makes room for this one
       return deps.openPicker({
         refId,
         region: t.region,
@@ -397,6 +398,13 @@ export function openLightbox(
         const box = acts.contains(t) ? [...boxes.children].find((b) => (b as HTMLElement).dataset.tag === sel) : null;
         select(null);
         return void (box as HTMLElement | null)?.focus(); // back to the region it came from
+      }
+      if (!from && !draft && !pendingEl.hidden) {
+        // Only the drawn region is let go, with the picker that would still save it.
+        showPending(null);
+        deps.closePicker?.();
+        say("");
+        return stage.focus();
       }
       if (!from && !draft) return close();
       from = null; // a drag or a draft in progress is cancelled first

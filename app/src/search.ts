@@ -141,7 +141,6 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   }
 
   function paint() {
-    stale = false;
     ul.innerHTML = answer() + group();
     applyCss(ul);
     // Option B can land after an arrow key: keep that option selected, else the first.
@@ -185,6 +184,8 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     const got = await api.search(input.value, under).catch((): SearchResult => ({ hits: [], techniques: 0, references: [] }));
     if (mine !== seq || under !== board) return;
     found = got;
+    if (stale) activeId = null; // a "Looks similar" row that came first was not chosen
+    stale = false;
     paint();
     if (asked) choose(selected());
     asked = false;
@@ -200,6 +201,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
       found = null;
       activeId = null;
       dropped = true;
+      stale = asked = false;
       input.value = "";
       similar = r;
       paint();

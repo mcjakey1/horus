@@ -270,6 +270,20 @@ describe("technique picker", () => {
     expect(document.activeElement).toBe(search(el));
   });
 
+  it("cancelling the form drops the operation it chose by itself, and keeps the artist's own", () => {
+    const pressed = (el: HTMLElement) => el.querySelectorAll('.pk-ops [aria-checked="true"], .pk-ops [aria-pressed="true"]').length;
+    const { el } = mount();
+    type(el, "Halo glow");
+    newCard(el)!.click();
+    expect(pressed(el)).toBe(1);
+    el.querySelector<HTMLButtonElement>(".pk-cancel")!.click();
+    expect(pressed(el)).toBe(0);
+    key(row(el), "1");
+    newCard(el)!.click();
+    el.querySelector<HTMLButtonElement>(".pk-cancel")!.click();
+    expect(pressed(el)).toBe(1);
+  });
+
   it("onApply: the tags go to the caller, never to addTags; title names the panel, and no one picture's chips show", async () => {
     const onApply = vi.fn(async () => true), onDone = vi.fn();
     const { el, api } = mount({ onApply, onDone, title: "Tag 3 pictures" }, { refs: [ref("r", [T1()])] });

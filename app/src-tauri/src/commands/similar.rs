@@ -666,6 +666,14 @@ pub(crate) fn forget<R: Runtime>(
     if store.is_none() && !write {
         return true;
     }
+    // `load` calls a file it can't open empty, and writing that back would lose every reading.
+    if store.is_none()
+        && has_file(root)
+        && let Err(e) = std::fs::File::open(embeddings_path(root))
+    {
+        eprintln!("Find similar: couldn't open embeddings.bin: {e}");
+        return false;
+    }
     let store = store.unwrap_or_else(|| Arc::new(Mutex::new(EmbStore::load(root, env.spec))));
     let this = Arc::downgrade(&store);
     // Not twice from the same one: it may have the new readings by now.
@@ -1871,6 +1879,19 @@ mod tests {
         fs::create_dir(&blocked).unwrap();
         assert!(!forget(&r.h(), &root, &mut old, true));
         fs::remove_dir(&blocked).unwrap();
+        #[cfg(windows)]
+        {
+            // Another program holds the file: it stays as it is, and the reading is dropped later.
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = root.join("embeddings.bin");
+            let before = fs::read(&file).unwrap();
+            let mut deny = fs::OpenOptions::new();
+            // Shares only deletion, so a replacement would go through.
+            let held = deny.read(true).share_mode(4).open(&file).unwrap();
+            assert!(!forget(&r.h(), &root, &mut old, true));
+            drop(held);
+            assert_eq!(fs::read(&file).unwrap(), before);
+        }
         assert!(forget(&r.h(), &root, &mut old, true));
         let left = EmbStore::load(&root, test_spec());
         assert!(!left.has(&hash) && left.len() == 1);

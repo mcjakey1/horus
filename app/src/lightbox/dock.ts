@@ -50,6 +50,7 @@ function dockOne(
   return openLightbox(api, store, refId, {
     open: deps.open,
     steps: deps.steps,
+    closePicker,
     openPicker: (opts) => {
       deps.beforePicker?.(); // e.g. the Reference view's margin picker closes first
       closePicker();

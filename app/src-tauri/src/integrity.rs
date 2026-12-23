@@ -171,7 +171,9 @@ pub fn rebuild_thumbs(root: &Path, hash: &str, file: &str) -> Result<Decoded, Re
     }
     let bytes = fs::read(&path).map_err(RebuildError::Io)?;
     let d = decode::decode(bytes, &ext_of(&path)).map_err(|e| match e {
-        Skip::Unreadable(why) if why == decode::BUSY => RebuildError::Io(io::Error::other(why)),
+        Skip::Unreadable(why) if decode::may_work_later(&why) => {
+            RebuildError::Io(io::Error::other(why))
+        }
         e => bad(format!("{e:?}")),
     })?;
     write_thumbs(root, hash, &on_card(&d.rgba)).map_err(RebuildError::Io)?;

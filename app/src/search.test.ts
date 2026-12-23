@@ -91,6 +91,21 @@ describe("search", () => {
     expect(list().hidden).toBe(true);
   });
 
+  it("Enter waits for the words' answer even when Looks similar answers first", async () => {
+    const opened = vi.fn();
+    mountSearch(document.body, api, { ...base(), onReference: opened, similar: async () => ["sim1"] }, life.signal);
+    let land!: (r: SearchResult) => void;
+    vi.mocked(api.search).mockReturnValue(new Promise((r) => (land = r)));
+    await type("gulls");
+    press("Enter");
+    await settle(400);
+    press("Enter");
+    expect(opened).not.toHaveBeenCalled();
+    land({ hits: refHits("match"), techniques: 0, references: ["match"] });
+    await settle(0);
+    expect(opened.mock.calls).toEqual([["match"]]);
+  });
+
   it("an Enter that waits is forgotten when more is typed", async () => {
     const opened = vi.fn();
     mountSearch(document.body, api, { ...base(), onReference: opened }, life.signal);

@@ -159,6 +159,14 @@ pub fn detect(b: &[u8], ext: &str) -> Result<Kind, Skip> {
 pub const BUSY: &str =
     "two drawings that take too long are still being worked on; try again in a few minutes";
 
+pub const TOO_SLOW: &str = "the drawing takes too long";
+const NO_THREAD: &str = "the computer is too busy to open it; try again";
+
+/// Whether a file skipped for this reason may open another time.
+pub fn may_work_later(why: &str) -> bool {
+    [BUSY, TOO_SLOW, NO_THREAD].contains(&why)
+}
+
 /// Drawings past the time limit that still run.
 type Late = Mutex<Vec<JoinHandle<()>>>;
 
@@ -189,7 +197,7 @@ fn start(
         .stack_size(STACK)
         // Nobody listens any more after the time limit, which is no error here.
         .spawn(move || send.send(work()).unwrap_or_default())
-        .map_err(|e| Skip::Unreadable(e.to_string()))?;
+        .map_err(|_| Skip::Unreadable(NO_THREAD.into()))?;
     Ok((thread, done))
 }
 
@@ -215,7 +223,7 @@ fn draw(
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(failed()),
         Err(mpsc::RecvTimeoutError::Timeout) => {
             late().push(thread);
-            Err(Skip::Unreadable("the drawing takes too long".into()))
+            Err(Skip::Unreadable(TOO_SLOW.into()))
         }
     }
 }

@@ -617,6 +617,13 @@ describe("openLightbox", () => {
     press("Enter"); // drawn, and waiting for its tag
     press("ArrowRight");
     expect([name(), $(".lightbox").textContent]).toEqual(["Lightbox: Plate s", expect.stringContaining("Tag the region you drew first")]);
+    press("Escape"); // lets go of the region only, and of its picker
+    expect([name(), $(".lb-pending").hidden, document.querySelector(".picker")]).toEqual(["Lightbox: Plate s", true, null]);
+    press("Enter");
+    press("Enter");
+    key("Enter", {}, $(".lb-box"));
+    $<HTMLButtonElement>('.lb-acts [data-act="change"]').click(); // another region's picker takes its place
+    expect([$(".lb-pending").hidden, !!document.querySelector(".picker")]).toEqual([true, true]);
     expect($(".lb-keys").textContent).toContain("← and → show the previous and next picture");
   });
 

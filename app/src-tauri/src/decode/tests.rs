@@ -819,10 +819,12 @@ fn no_new_drawing_starts_while_two_late_ones_run() {
             picture()
         };
         let got = draw(&late, Duration::from_millis(20), slow);
-        assert_eq!(why(got), "the drawing takes too long");
+        let got = why(got);
+        assert!(got == TOO_SLOW && may_work_later(&got));
     }
     let limit = Duration::from_secs(20);
     assert_eq!(why(draw(&late, limit, picture)), BUSY);
+    assert!(may_work_later(BUSY) && !may_work_later("not a picture"));
     release.wait();
     let until = std::time::Instant::now() + limit;
     while draw(&late, limit, picture).is_err() {
