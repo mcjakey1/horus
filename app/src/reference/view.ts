@@ -98,7 +98,8 @@ export function mountReference(
   const arrivalOf = (ref: Reference, via: string | null) =>
     ref.tags.find((t) => via && t.techniqueId === via) ?? ref.tags.find((t) => t.techniqueId) ?? ref.tags[0] ?? null;
 
-  function show(id: string, { push = true, via = null as string | null } = {}) {
+  /** `keepFilter`: opened from the filtered Ranked list (or Back to it), which must stay as it was. */
+  function show(id: string, { push = true, via = null as string | null, keepFilter = false } = {}) {
     const ref = store.refs.get(id);
     if (!ref) return;
     if (picker && picker.el.dataset.ref !== id) closePicker();
@@ -112,7 +113,7 @@ export function mountReference(
     S.focus = id;
     S.pinned = null;
     S.hot = null;
-    S.filter = noFilter();
+    if (!keepFilter) S.filter = noFilter();
     // The path you arrived on stays in the record header at rest.
     S.arrival = arrivalOf(ref, via);
     clearTimeout(S.paintTimer);
@@ -318,7 +319,7 @@ export function mountReference(
         <ul class="chips">${f.refs ? `<li class="chip"><span>${esc(f.refsLabel ?? "")}</span><button class="chip-x" data-unrefs aria-label="Show all references again">×</button></li>` : ""}${f.techniques
           .map((id) => `<li class="chip" data-t="${esc(id)}"><span>${esc(techName(id))}</span><button class="chip-x" data-untoggle="${esc(id)}" aria-label="Remove ${esc(techName(id))} from the filter">×</button></li>`)
           .join("")}</ul>
-        <p class="pane-note">${list.length} references · <button class="settings" id="clear-filter">Clear</button></p></div>`
+        <p class="pane-note">${list.length} references · <button class="text-btn" id="clear-filter">Clear</button></p></div>`
       : `<p class="pane-note">${list.length} related · strongest first</p>${list.length ? `<p class="pane-tip">Shift-click one to compare it with this reference.</p>` : ""}`; // design judgement, heuristic 6
     // SPEC §4: links the artist drew are always shown (a filter or a board scope never hides
     // them), listed first, never mixed into the score; a linked reference appears once.
@@ -353,7 +354,10 @@ export function mountReference(
       : filtering
       ? `No reference has ${f.mode === "and" ? "all" : "any"} of these yet.`
       : "Nothing shares a technique with this reference yet.";
+    const had = pane.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.go : undefined;
     pane.innerHTML = head + mine + (list.length ? rows : `<p class="none">${empty}</p>`);
+    // The row just opened keeps the keyboard focus, so the next one is a Tab away.
+    if (had) [...pane.querySelectorAll<HTMLElement>("[data-go]")].find((b) => b.dataset.go === had)?.focus();
     pane.querySelectorAll<HTMLElement>(".chip[data-t]").forEach((c) => c.style.setProperty("--c", opColor(techOp(c.dataset.t!))));
     setTimeout(() => pane.querySelectorAll(".is-new").forEach((el) => el.classList.remove("is-new")), 2400);
   }
@@ -461,6 +465,7 @@ export function mountReference(
 
   /** Choosing a technique (search or callout) adds it; choosing it again keeps it. */
   function applyFilter(tech: string) {
+    closePanels(); // the results must not sit behind a docked panel
     selectPane("ranked");
     rerank(S.filter.techniques.includes(tech) ? S.filter : toggle(S.filter, tech));
   }
@@ -471,7 +476,7 @@ export function mountReference(
     const go = target.closest<HTMLElement>("[data-go]");
     // Shift-click (or Shift+Enter, which arrives as a shifted click) compares it with the focus (C23).
     if (go && e.shiftKey && opts.openCompare && S.focus && go.dataset.go !== S.focus) return opts.openCompare(S.focus, go.dataset.go!);
-    if (go) return show(go.dataset.go!, { via: go.dataset.via ?? null });
+    if (go) return show(go.dataset.go!, { via: go.dataset.via ?? null, keepFilter: !!go.closest("#pane-ranked") });
     if (target.closest("[data-link-new]")) return openLinkEditor();
     const edit = target.closest<HTMLElement>("[data-link-edit]");
     if (edit) return openLinkEditor({ linkId: edit.dataset.linkEdit! });
@@ -562,7 +567,7 @@ export function mountReference(
   }, { signal });
   $("#back")!.addEventListener("click", () => {
     const id = S.trail.pop();
-    if (id) show(id, { push: false });
+    if (id) show(id, { push: false, keepFilter: true });
   }, { signal });
   $("#theme")!.addEventListener("click", () => {
     const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -593,10 +598,8 @@ export function mountReference(
     if (document.querySelector('.compare[aria-modal="true"]')) return; // so is Compare (R24)
     // The picker, the lightbox and text fields own their keys (Plan 2 Global Constraints).
     if ((e.target as Element).closest?.(".picker, .lightbox, .link-editor, .board-menu, input, textarea, [contenteditable]")) return;
-    if (e.key === "/") {
-      e.preventDefault();
-      $<HTMLInputElement>("#q")!.focus();
-    } else if (e.key === "v") {
+    if (e.key === "/") $<HTMLInputElement>("#q")!.focus();
+    else if (e.key === "v") {
       const c = $<HTMLInputElement>("#value")!;
       c.checked = !c.checked;
       c.dispatchEvent(new Event("change"));
@@ -617,7 +620,8 @@ export function mountReference(
         hot(i);
         syncPins();
       }
-    }
+    } else return;
+    e.preventDefault(); // the key is spent: it never types into a field the shortcut just focused
   }, { signal });
   $("#pane-callouts")!.addEventListener("scroll", redraw, { passive: true, signal });
   const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(redraw) : null;
@@ -630,8 +634,9 @@ export function mountReference(
     // Under a board scope, an out-of-board reference hit is dropped (search.ts drops undefined).
     referenceTitle: (id) => (store.inScope(id) ? store.refs.get(id)?.title : undefined),
     // R5: search works from any view; onNavigate (the shell's select("reference")) runs first.
-    onTechnique: (id) => (opts.onNavigate?.(), applyFilter(id)),
-    onReference: (id) => (opts.onNavigate?.(), show(id)),
+    // The search box has been left (search.ts): focus lands beside the results, so the view's keys work.
+    onTechnique: (id) => (opts.onNavigate?.(), applyFilter(id), $<HTMLElement>('.m-tab[data-pane="ranked"]')?.focus()),
+    onReference: (id) => (opts.onNavigate?.(), closePanels(), show(id)),
     // Read on each keystroke: Find similar can turn on or off while the view is up.
     get similar() {
       return opts.similar?.();
@@ -647,6 +652,12 @@ export function mountReference(
   // ---------- the technique picker (Plan 2 Task 8): "Tag…" on the plate, or the t key ----------
   let picker: ReturnType<typeof mountPicker> | null = null;
   const pickerOpen = () => !!picker?.el.isConnected;
+  /** The margin's docked panels: Tag, Link and Boards. */
+  function closePanels() {
+    closePicker();
+    linkEditor?.close();
+    boardMenu?.close();
+  }
   function closePicker() {
     picker?.close();
     picker = null;

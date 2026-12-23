@@ -182,6 +182,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     if (!li) return;
     input.value = "";
     close();
+    input.blur(); // the next key is a shortcut for what was opened, never more typing
     if (li.dataset.t) hooks.onTechnique(li.dataset.t);
     else if (li.dataset.r) hooks.onReference(li.dataset.r);
   }

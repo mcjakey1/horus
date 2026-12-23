@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../../index.html?raw";
+// @ts-expect-error type error without @types/node package (as vite.config.ts)
+import { readFileSync } from "node:fs";
 import type { Api, Hit, ImportReport, ImportResult, LibraryView, Reference, Scored, SearchResult, Tag, Taxonomy } from "../api";
 import { summaryHTML } from "../importer";
 import { createStore, type Store } from "../store";
@@ -984,6 +986,94 @@ describe("Reference view", () => {
     expect($("#pane-ranked").textContent).toContain("No reference has any of these yet.");
     $<HTMLButtonElement>('#pane-ranked [data-mode="and"]').click();
     expect($("#pane-ranked").textContent).toContain("No reference has all of these yet.");
+  });
+
+  // ---------- artist update ----------
+  const press = (k: string) => {
+    const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true });
+    (document.activeElement ?? document.body).dispatchEvent(e);
+    return e;
+  };
+  async function searchFor(q: string, hits: Hit[]) {
+    vi.mocked(api.search).mockResolvedValue(found(hits));
+    const box = $<HTMLInputElement>("#q");
+    box.focus();
+    box.value = q;
+    box.dispatchEvent(new Event("input"));
+    await settle();
+  }
+  const SIL: Hit = { kind: "technique", id: "silhouette", operationId: "differentiate", count: 2 };
+
+  it("d1 e1 t1: with the real CSS, no button in the filtered pane is a window-wide backdrop", () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync("src/styles.css", "utf8");
+    document.head.append(style);
+    byCallout("silhouette");
+    const buttons = [...document.querySelectorAll<HTMLElement>("#pane-ranked button")];
+    expect(buttons.some((b) => b.id === "clear-filter")).toBe(true);
+    expect(buttons.filter((b) => getComputedStyle(b).position === "fixed" || b.matches(".settings"))).toEqual([]);
+    style.remove();
+  });
+
+  it("d1 e1 t1: a filtered row opens its picture and the filter stays, Back included; only Clear clears", async () => {
+    byCallout("silhouette");
+    const row = $<HTMLButtonElement>('#pane-ranked .row[data-go="b"]');
+    row.focus();
+    row.click();
+    await settle();
+    expect($("#ref-id").textContent).toBe("b");
+    expect(chips()).toEqual(["Silhouette"]);
+    expect($("#pane-ranked").hidden).toBe(false);
+    expect((document.activeElement as HTMLElement).dataset.go).toBe("b"); // the keyboard stays in the list
+    $("#back").click();
+    await settle();
+    expect($("#ref-id").textContent).toBe("a");
+    expect(chips()).toEqual(["Silhouette"]);
+    $("#clear-filter").click();
+    expect(chips()).toEqual([]);
+  });
+
+  it("s3: choosing a result leaves the search box, so the next key is a shortcut", async () => {
+    await searchFor("plate b", [{ kind: "reference", id: "b" }]);
+    press("Enter");
+    await settle();
+    expect(document.activeElement).not.toBe($("#q"));
+    press("b");
+    expect(document.querySelector(".board-menu")).not.toBeNull();
+    expect($<HTMLInputElement>("#q").value).toBe("");
+    await searchFor("sil", [SIL]);
+    press("Enter");
+    expect(document.activeElement).toBe($('.m-tab[data-pane="ranked"]')); // beside the results
+    press("t");
+    expect(document.querySelector(".picker")).not.toBeNull();
+  });
+
+  it("t5: every shortcut is spent, so its letter never types into the field it opens", () => {
+    for (const k of ["k", "K", "b", "t", "/", "v", "1"]) {
+      expect([k, press(k).defaultPrevented]).toEqual([k, true]);
+      document.querySelectorAll<HTMLElement>(".le-cancel, .bm-close").forEach((b) => b.click());
+      (document.activeElement as HTMLElement).blur();
+      if (k === "t") document.querySelector(".picker")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    }
+    expect(press("l").defaultPrevented).toBe(true);
+    press("Escape");
+    expect(press("j").defaultPrevented).toBe(false); // not a shortcut: left alone
+  });
+
+  it("t6: choosing a search result closes an open Tag, Link or Boards panel", async () => {
+    for (const [k, panel] of [["t", ".picker"], ["k", ".link-editor"], ["b", ".board-menu"]]) {
+      (document.activeElement as HTMLElement).blur();
+      press(k);
+      expect(document.querySelector(panel)).not.toBeNull();
+      await searchFor("sil", [SIL]);
+      $('#q-results li[data-t="silhouette"]').click();
+      expect(document.querySelector(panel)).toBeNull();
+      expect($("#pane-ranked").hidden).toBe(false);
+      press(k);
+      await searchFor("plate a", [{ kind: "reference", id: "a" }]); // the picture already open
+      $('#q-results li[data-r="a"]').click();
+      expect(document.querySelector(panel)).toBeNull();
+    }
   });
 });
 
