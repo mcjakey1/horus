@@ -1781,7 +1781,8 @@ mod tests {
         r.wait("indexed", |s| s.phase == Phase::Ready && s.indexed == 2);
         let calls = || r.calls.load(Ordering::SeqCst);
         let (first, hash) = (calls(), refs(&r)[0].hash.clone());
-        // An older library: one thumbnail was made the wrong way, the other is as it would be.
+        // An older library whose rebuild was stopped inside its first batch: one thumbnail is
+        // new already, and Find similar still has the reading of its old one.
         let root = r.root();
         fs::remove_file(root.join("thumbs/version")).unwrap();
         fs::remove_file(root.join("thumbs/pixels-2")).unwrap();
@@ -1793,7 +1794,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         wait_embedded(&r, &hash);
-        assert_eq!(calls(), first + 1, "only the changed one");
+        r.wait("both", |s| s.phase == Phase::Ready && s.indexed == 2);
+        assert_eq!(
+            calls(),
+            first + 2,
+            "the first batch may be a stopped one: all of it"
+        );
         // With Find similar off, the old reading goes from the file as well.
         similar_disable(r.h()).unwrap();
         forget(&r.h(), &root, std::slice::from_ref(&hash));

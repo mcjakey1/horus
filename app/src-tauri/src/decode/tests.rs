@@ -874,10 +874,67 @@ fn cut_and_scrambled_files_of_every_type_only_fail() {
 fn a_huge_claim_is_refused_before_it_takes_memory() {
     let mut b = psd(&PSD, &[[1; 6]; 3]);
     b[14..22].copy_from_slice(&[0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30]); // 30,000 x 30,000
-    assert!(matches!(err(b, "psd"), Skip::TooLarge(_)));
+    let pixels = |b: Vec<u8>, ext| match err(b, ext) {
+        Skip::Unreadable(why) => assert!(why.contains("pixels"), "{ext}: {why}"),
+        e => panic!("{ext}: {e:?}"),
+    };
+    pixels(b, "psd");
     let mut b = encode(two_tone(8, 4), ImageFormat::Bmp);
     b[18..26].copy_from_slice(&[0x60, 0xea, 0, 0, 0x60, 0xea, 0, 0]);
-    assert!(matches!(err(b, "bmp"), Skip::TooLarge(_)));
+    pixels(b, "bmp");
+
+    // The others may be stopped by their own decoder's limit: it only has to be an error.
+    let big = [0x60, 0xea]; // 60,000, the low byte first
+    let two = [big, big].concat();
+    let patch = |format, at: usize, with: &[u8]| {
+        let mut b = encode(two_tone(8, 4), format);
+        b[at..at + with.len()].copy_from_slice(with);
+        b
+    };
+    err(patch(ImageFormat::Gif, 6, &two), "gif");
+    err(patch(ImageFormat::Tga, 12, &two), "tga");
+    let jpeg = |mut b: Vec<u8>| {
+        let sof = b.windows(2).rposition(|w| w == [0xff, 0xc0]).unwrap();
+        b[sof + 5..sof + 9].copy_from_slice(&[0xea, 0x60, 0xea, 0x60]);
+        b
+    };
+    err(jpeg(fixture("baseline.jpg")), "jpg");
+    err(jpeg(fake_raw(1200, 800)), "nef"); // the large preview's size
+    let strip = [
+        (256, 4, 1, 60_000),
+        (257, 4, 1, 60_000),
+        (258, 3, 1, 8),
+        (259, 3, 1, 1),
+    ];
+    let strip = [
+        &strip[..],
+        &[(262, 3, 1, 1), (273, 4, 1, 8), (279, 4, 1, 4)],
+    ]
+    .concat();
+    err(tiff_head(II, &strip, &[]), "tif");
+    let head = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 60000 +X 60000\n";
+    err(head, "hdr");
+    let mut b = encode(two_tone(8, 4), ImageFormat::WebP);
+    let body = [&[0; 4][..], &[0x5f, 0xea, 0, 0x5f, 0xea, 0]].concat();
+    b.splice(12..12, [&b"VP8X\x0a\0\0\0"[..], &body].concat());
+    let len = b.len() as u32 - 8;
+    b[4..8].copy_from_slice(&len.to_le_bytes());
+    err(b, "webp");
+    let mut b = encode(
+        DynamicImage::from(two_tone(8, 4)).into_rgb32f(),
+        ImageFormat::OpenExr,
+    );
+    let last = [&7i32.to_le_bytes()[..], &3i32.to_le_bytes()].concat(); // both windows' far corner
+    let far = [59_999i32.to_le_bytes(), 59_999i32.to_le_bytes()].concat();
+    let mut found = 0;
+    for at in 0..b.len() - 8 {
+        if b[at..at + 8] == last[..] {
+            b[at..at + 8].copy_from_slice(&far);
+            found += 1;
+        }
+    }
+    assert_eq!(found, 2);
+    err(b, "exr");
 }
 
 /// Every file of a folder: `HORUS_REAL=<folder> cargo test real_files -- --ignored --nocapture`.

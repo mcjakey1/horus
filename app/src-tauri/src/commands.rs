@@ -797,18 +797,17 @@ fn spawn_rebuild<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// How many new thumbnails the window and Find similar hear about at once.
+/// How many new thumbnails the window and Find similar hear about at once, and are then noted
+/// as done.
 const REBUILD_BATCH: usize = 64;
 
 fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
     let st = app.state::<AppState>();
     let is_open = || lock(&st.open).as_ref().is_some_and(|o| o.lib.root == root);
     let all = !previews::current(root);
-    // A rebuild that was stopped may not have told Find similar about its last pictures.
-    let resumed = all && !previews::done(root).is_empty();
     let mut complete = true;
     for (n, batch) in items.chunks(REBUILD_BATCH).enumerate() {
-        let (mut ids, mut hashes) = (vec![], vec![]);
+        let (mut ids, mut hashes, mut made) = (vec![], vec![], vec![]);
         for item in batch {
             let _gate = hold_gate(app);
             if !is_open() {
@@ -824,9 +823,12 @@ fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
             match integrity::rebuild_thumbs(root, &item.hash, &item.file) {
                 Ok(d) => {
                     ids.extend(correct(&st, root, &item.hash, &d));
-                    if (resumed && n == 0) || before != thumb() {
+                    // The first batch may be the one a stop cut short: its files are new
+                    // already, but Find similar never heard of them.
+                    if (all && n == 0) || before != thumb() {
                         hashes.push(item.hash.clone());
                     }
+                    made.push((&item.hash, previews::pixel_hash(&d.rgba)));
                 }
                 Err(integrity::RebuildError::Decode(e)) => {
                     eprintln!("Couldn't make the thumbnails of {} again: {e}", item.file);
@@ -837,10 +839,12 @@ fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
                 }
             }
         }
-        if !is_open() {
-            return;
-        }
-        st.saver.notify_one(); // `correct` may have changed sizes
+        // The new sizes are saved before the batch counts as done: a stop in between only
+        // means it is made again.
+        let saved = match lock(&st.open).as_mut().filter(|o| o.lib.root == root) {
+            Some(o) => flush_open(o),
+            None => return,
+        };
         if !ids.is_empty() {
             let _ = app.emit("library://thumbs-rebuilt", &ids);
         }
@@ -848,6 +852,15 @@ fn rebuild<R: Runtime>(app: &AppHandle<R>, root: &Path, items: Vec<Stale>) {
             similar::forget(app, root, &hashes);
             similar::retry(app, &hashes);
             similar::start_hook(app);
+        }
+        match saved {
+            Ok(()) => made
+                .iter()
+                .for_each(|(hash, pixels)| previews::record(root, hash, pixels)),
+            Err(e) => {
+                complete = false;
+                eprintln!("Couldn't save the new sizes: {e}");
+            }
         }
     }
     if all

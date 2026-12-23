@@ -310,6 +310,7 @@ fn undo_still_works_past_a_corrected_picture() {
     e.import("rotated.jpg").unwrap();
     let ids: Vec<String> = live(&e).iter().map(|r| r.id.clone()).collect();
     library_edit::trash_references(e.handle(), vec![ids[1].clone()]).unwrap();
+    undo(e.handle()).unwrap(); // so a redo step holds a copy as well
     {
         // The library and its undo steps, as an older version would have them.
         let state = st(&e);
@@ -336,6 +337,8 @@ fn undo_still_works_past_a_corrected_picture() {
         let d = &open.as_ref().unwrap().lib.data;
         (d.references.len(), d.trash.len())
     };
+    redo(e.handle()).unwrap();
+    assert_eq!(count(&e), (1, 1));
     let mut seen = vec![];
     for _ in 0..3 {
         undo(e.handle()).unwrap();
@@ -359,6 +362,10 @@ fn a_stopped_rebuild_goes_on_where_it_was() {
     open_library(e.handle(), e.lib.clone()).unwrap();
     until("the rebuild", || previews::current(&root));
     assert_eq!(thumb_size(&e, &a), (5, 5), "not made twice");
+    // `b` counts as done only once its size is saved.
+    assert!(previews::done(&root).contains(&b));
+    assert_eq!(saved(&e)["references"][1]["width"], live(&e)[1].width);
+    assert_ne!(live(&e)[1].width, 1);
     assert_ne!(thumb_size(&e, &b), (5, 5));
     // A current library is left alone, and one from a newer Horus too.
     fs::write(root.join("thumbs/version"), "3").unwrap();
@@ -373,4 +380,27 @@ fn a_trashed_pictures_missing_thumbnail_is_made_again() {
     fs::remove_file(thumb_path_in(&root, &id, 256).unwrap()).unwrap();
     open_library(e.handle(), e.lib.clone()).unwrap();
     until("the thumbnail", || integrity::has_thumbs(&root, &id));
+}
+
+#[test]
+fn a_picture_counts_as_done_only_when_its_size_is_saved() {
+    let (e, a, b) = two_refs();
+    age(&e);
+    let root = root_of(&e);
+    let blocked = root.join("library.json.tmp");
+    fs::create_dir(&blocked).unwrap(); // no save works
+    let told = Arc::new(AtomicBool::new(false));
+    let t = told.clone();
+    e.app.listen("library://thumbs-rebuilt", move |_| {
+        t.store(true, Ordering::SeqCst)
+    });
+    open_library(e.handle(), e.lib.clone()).unwrap();
+    until("the batch", || told.load(Ordering::SeqCst));
+    assert!(previews::done(&root).is_empty() && !previews::current(&root));
+    fs::remove_dir(&blocked).unwrap();
+    open_library(e.handle(), e.lib.clone()).unwrap();
+    until("the rebuild", || previews::current(&root));
+    assert_eq!(previews::done(&root), HashSet::from([a, b]));
+    let sizes = saved(&e)["references"].clone();
+    assert!(sizes.as_array().unwrap().iter().all(|r| r["width"] != 1));
 }

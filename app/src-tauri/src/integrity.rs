@@ -161,13 +161,12 @@ pub fn check(lib: &Library) -> IntegrityReport {
     r
 }
 
-/// Decodes the original `file` and writes both thumbnails of `hash`.
+/// Decodes the original `file` and writes both thumbnails of `hash`. The caller notes it as done.
 pub fn rebuild_thumbs(root: &Path, hash: &str, file: &str) -> Result<Decoded, RebuildError> {
     let bad = |e: String| RebuildError::Decode(e);
     let path = image_path_in(root, file).map_err(|e| bad(e.to_string()))?;
     let d = decode_srgb(&path).map_err(|e| bad(format!("{e:?}")))?;
     write_thumbs(root, hash, &on_card(&d.rgba)).map_err(RebuildError::Write)?;
-    previews::record(root, hash, &previews::pixel_hash(&d.rgba));
     Ok(d)
 }
 
@@ -201,6 +200,9 @@ pub fn recovered_reference(
     {
         eprintln!("Couldn't write the thumbnails of {}: {e}", orphan.display());
         return None;
+    }
+    if previews::current(root) {
+        previews::record(root, &hash, &previews::pixel_hash(&decoded.rgba));
     }
     let from = pending.iter().find(|e| e.hash == hash).cloned();
     let from = from.unwrap_or_else(|| pending::Entry {

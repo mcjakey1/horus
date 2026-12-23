@@ -200,7 +200,10 @@ fn check_size(w: u64, h: u64, pixel_bytes: u64) -> Result<(), Skip> {
     }
     let bytes = w.saturating_mul(h).saturating_mul(pixel_bytes);
     if w.saturating_mul(h) > MAX_PIXELS || bytes > MAX_UNPACKED {
-        return Err(Skip::TooLarge(bytes));
+        // Not `TooLarge`, which the window words as the size of the file.
+        return Err(Skip::Unreadable(
+            "too many pixels to open; save a smaller copy".into(),
+        ));
     }
     Ok(())
 }
