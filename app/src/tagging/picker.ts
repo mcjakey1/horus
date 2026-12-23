@@ -22,6 +22,10 @@ export type PickerOpts = {
   region?: Region;
   preset?: NewTag[];
   inbox?: boolean;
+  /** Bulk tagging: called with the chosen tags instead of `api.addTags`. */
+  onApply?(tags: NewTag[]): void;
+  /** What is being tagged, when it is not the one reference. */
+  title?: string;
   onDone?: () => void;
   /** Every close (Esc, `close()`, its reference removed), once. */
   onClose?: () => void;
@@ -261,6 +265,7 @@ export function mountPicker(
 
   function send(tags: NewTag[]) {
     if (S.busy || !tags.length) return;
+    if (opts.onApply) return opts.onApply(tags.map(withRegion));
     S.busy = true;
     void run(api.addTags(opts.refId, tags.map(withRegion)), true);
   }
