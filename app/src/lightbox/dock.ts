@@ -10,7 +10,7 @@ export function openLightboxWithPicker(
   api: Api,
   store: Store,
   refId: string,
-  deps: { beforePicker?(): void; onClose?(): void },
+  deps: { beforePicker?(): void; onClose?(): void; open?(id: string): void },
 ): { close(): void } {
   let picker: ReturnType<typeof mountPicker> | null = null;
   const closePicker = () => {
@@ -18,6 +18,7 @@ export function openLightboxWithPicker(
     picker = null;
   };
   return openLightbox(api, store, refId, {
+    open: deps.open,
     openPicker: (opts) => {
       deps.beforePicker?.(); // e.g. the Reference view's margin picker closes first
       closePicker();

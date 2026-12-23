@@ -7,7 +7,7 @@ export type View = { scale: number; tx: number; ty: number };
 type Size = { w: number; h: number };
 type Pt = { x: number; y: number };
 
-export const MAX_ZOOM = 8; // 800 %
+export const MAX_ZOOM = 8; // 800 %, in screen pixels: the lightbox divides it by the pixel ratio
 
 /** The whole image letterboxed into the viewport, centred. */
 export function fitView(img: Size, vp: Size): View {
@@ -15,9 +15,12 @@ export function fitView(img: Size, vp: Size): View {
   return { scale, tx: (vp.w - img.w * scale) / 2, ty: (vp.h - img.h * scale) / 2 };
 }
 
-/** Scales by `factor`, clamped to [min, MAX_ZOOM] (`min` wins), keeping the image point under `pt` still. */
-export function zoomAt(v: View, factor: number, pt: Pt, min: number): View {
-  const scale = Math.max(min, Math.min(MAX_ZOOM, v.scale * factor));
+/** The scale that fills the viewport: a tall image's width fits, or a wide one's height. */
+export const fillScale = (img: Size, vp: Size) => Math.max(vp.w / img.w, vp.h / img.h);
+
+/** Scales by `factor`, clamped to [min, max] (`min` wins), keeping the image point under `pt` still. */
+export function zoomAt(v: View, factor: number, pt: Pt, min: number, max = MAX_ZOOM): View {
+  const scale = Math.max(min, Math.min(max, v.scale * factor));
   const k = scale / v.scale;
   return { scale, tx: pt.x - (pt.x - v.tx) * k, ty: pt.y - (pt.y - v.ty) * k };
 }

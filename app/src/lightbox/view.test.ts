@@ -40,6 +40,12 @@ function stubStage() {
   $(".lb-stage").getBoundingClientRect = () =>
     ({ left: OX, top: OY, width: 800, height: 600, right: OX + 800, bottom: OY + 600, x: OX, y: OY, toJSON() {} }) as DOMRect;
 }
+/** The plate in stage px: its size, and the place its transform moves it to. */
+const plate = () => {
+  const s = $(".lb-plate").style;
+  const [left, top = 0] = s.transform.match(/-?[\d.]+(?:e-?\d+)?/g)!.map(Number);
+  return { left, top, width: parseFloat(s.width), height: parseFloat(s.height) };
+};
 const at = (fx: number, fy: number) => ({ clientX: OX + 175 + fx * 450, clientY: OY + fy * 600 });
 const pointer = (type: string, p: { clientX: number; clientY: number }, el = $(".lb-stage")) =>
   el.dispatchEvent(new MouseEvent(type, { ...p, button: 0, bubbles: true }));
@@ -55,7 +61,7 @@ beforeEach(() => {
   opener.focus();
   store = createStore({ root: "C:\\lib", references: [R], links: [], boards: [], warning: null, taxonomyReadOnly: false }, taxonomy);
   api = {
-    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1200, height: 1600, originalWidth: 1200, originalHeight: 1600, alpha: false })),
+    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 300, height: 400, originalWidth: 300, originalHeight: 400, alpha: false })),
     assetUrl: (p: string) => `asset://${encodeURIComponent(p)}`,
   } as unknown as Api;
   openPicker = vi.fn<(o: PickerOpts) => void>();
@@ -291,7 +297,7 @@ describe("openLightbox", () => {
     const b = boxes[0];
     expect([b.style.left, b.style.top, b.style.width, b.style.height]).toEqual(["10%", "20%", "30%", "40%"]);
     expect(b.style.getPropertyValue("--c")).toBe("var(--seq)");
-    expect(document.querySelectorAll(".lightbox [style]:not(.lb-box):not(.lb-plate)")).toHaveLength(0);
+    expect(document.querySelectorAll(".lightbox [style]:not(.lb-box):not(.lb-plate):not(.lb-plate img)")).toHaveLength(0);
   });
 
   it("full_image_from_lightboxSource_with_thumb_fallback", async () => {
@@ -388,7 +394,7 @@ describe("openLightbox", () => {
   it("toolbar_shows_zoom_and_source_size_and_1_is_100_percent", () => {
     key("0"); // refit to the stubbed stage
     expect($(".lb-zoom").textContent).toBe("150%");
-    expect($(".lb-size").textContent).toBe("300 × 400"); // the original's size (the reference), not the source's 1200 × 1600
+    expect($(".lb-size").textContent).toBe("300 × 400"); // the original's size
     key("1");
     expect($(".lb-plate").style.width).toBe("300px");
     expect($(".lb-zoom").textContent).toBe("100%");
@@ -414,9 +420,9 @@ describe("openLightbox", () => {
   it("arrow_pans_when_zoomed_in_and_drafts_at_fit", () => {
     $(".lb-stage").focus();
     key("+"); // 150% to 187.5% at the centre: the plate is 750 tall in a 600 stage
-    expect($(".lb-plate").style.top).toBe("-75px");
+    expect(plate().top).toBe(-75);
     key("ArrowUp"); // no draft: pans down by 10% of the stage
-    expect($(".lb-plate").style.top).toBe("-15px");
+    expect(plate().top).toBe(-15);
     expect($(".lb-draft").hidden).toBe(true);
     key("0");
     key("ArrowUp"); // at fit: the centred draft, as in Plan 2
@@ -428,10 +434,10 @@ describe("openLightbox", () => {
     // Off-centre, at stage (300, 150): the image point under it, (300-175)/450 and 150/600, stays put.
     const p = { x: 300, y: 150 };
     $(".lb-stage").dispatchEvent(new WheelEvent("wheel", { deltaY: -1000, clientX: OX + p.x, clientY: OY + p.y, cancelable: true, bubbles: true }));
-    const n = (k: "left" | "top" | "width" | "height") => parseFloat($(".lb-plate").style[k]);
-    expect(n("width")).toBeGreaterThan(450);
-    expect((p.x - n("left")) / n("width")).toBeCloseTo(125 / 450, 4); // the px strings are rounded
-    expect((p.y - n("top")) / n("height")).toBeCloseTo(0.25, 4);
+    const b = plate();
+    expect(b.width).toBeGreaterThan(450);
+    expect((p.x - b.left) / b.width).toBeCloseTo(125 / 450, 2); // the plate sits on a whole screen pixel
+    expect((p.y - b.top) / b.height).toBeCloseTo(0.25, 2);
   });
 
   it("drag_after_zoom_saves_the_literal_region", () => {
@@ -450,8 +456,7 @@ describe("openLightbox", () => {
     for (let i = 0; i < 5; i++) key("+"); // about 458%
     for (let i = 0; i < 12; i++) key("ArrowRight"); // pan to the right edge ...
     for (let i = 0; i < 12; i++) key("ArrowDown"); // ... and the bottom: the region (top left) is off-screen
-    const n = (k: "left" | "top" | "width" | "height") => parseFloat($(".lb-plate").style[k]);
-    const centre = () => ({ x: n("left") + 0.25 * n("width"), y: n("top") + 0.4 * n("height") }); // R's region centre
+    const centre = () => ({ x: plate().left + 0.25 * plate().width, y: plate().top + 0.4 * plate().height }); // R's region centre
     expect(centre().x).toBeLessThan(0);
     const box = $(".lb-box");
     box.focus(); // Tab lands on it
@@ -460,8 +465,217 @@ describe("openLightbox", () => {
     expect(c.x).toBeLessThanOrEqual(800);
     expect(c.y).toBeGreaterThanOrEqual(0);
     expect(c.y).toBeLessThanOrEqual(600);
-    key("Enter", {}, box); // the stage's keys still work from the box
-    expect($(".lb-draft").hidden).toBe(false);
+    const x = plate().left;
+    key("ArrowRight", {}, box); // the stage's pan keys still work from the box
+    expect(plate().left).toBeLessThan(x);
+  });
+
+  // ---------- artist update: true pixels, honest notes, tall pictures, backdrop, region actions ----------
+  const open = async (r: Reference, source: Partial<LightboxSource> = {}, deps: { open?(id: string): void } = {}) => {
+    lb.close();
+    store = createStore({ root: "C:\\lib", references: [r], links: [], boards: [], warning: null, taxonomyReadOnly: false }, taxonomy);
+    vi.mocked(api.lightboxSource).mockResolvedValueOnce({ path: "C:\\x.png", full: true, width: r.width, height: r.height, originalWidth: r.width, originalHeight: r.height, alpha: false, ...source });
+    lb = openLightbox(api, store, r.id, { openPicker, ...deps });
+    stubStage();
+    await tick();
+  };
+
+  it("p9: 100% is one picture pixel per screen pixel, on a whole pixel, and follows the display scaling", async () => {
+    const real = window.devicePixelRatio;
+    const watched: { q: string; fn: () => void }[] = [];
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, addEventListener: (_: string, fn: () => void) => watched.push({ q, fn }) }));
+    const set = (v: number) => Object.defineProperty(window, "devicePixelRatio", { value: v, configurable: true });
+    try {
+      set(1.5);
+      await open({ ...R, width: 1500, height: 2000 });
+      key("1");
+      expect($(".lb-zoom").textContent).toBe("100%");
+      expect(plate().width).toBeCloseTo(1000, 6); // 1500 picture pixels on 1500 screen pixels
+      const img = $(".lb-plate img").style;
+      expect(img.width).toBe("1500px"); // laid out at its own size, scaled by the transform
+      expect(+img.transform.match(/[\d.]+/)![0]).toBeCloseTo(1 / 1.5, 6);
+      const whole = (v: number) => expect(Math.abs(v * 1.5 - Math.round(v * 1.5))).toBeLessThan(1e-2); // the CSSOM rounds to six places
+      whole(plate().left + OX);
+      whole(plate().top + OY);
+      set(2); // dragged to another screen
+      const last = watched[watched.length - 1];
+      expect(last.q).toBe("(resolution: 1.5dppx)");
+      last.fn();
+      expect($(".lb-zoom").textContent).toBe("100%");
+      expect(plate().width).toBeCloseTo(750, 6);
+      expect(watched[watched.length - 1].q).toBe("(resolution: 2dppx)"); // and it keeps watching
+    } finally {
+      set(real);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("p7 p14: percentages are of the original, and the note says what is on show", async () => {
+    const note = () => ($(".lb-note").hidden ? null : $(".lb-note").textContent);
+    const big = { originalWidth: 10000, originalHeight: 5000 };
+    await open({ ...R, width: 4100, height: 2050 }, { full: false, width: 4100, height: 2050, ...big, note: "reduced" });
+    expect(note()).toBe("Reduced copy, 41% of full size");
+    expect($(".lb-size").textContent).toBe("10000 × 5000");
+    expect($(".lb-zoom").textContent).toBe("8%"); // 800 of 10000
+    key("1");
+    expect(plate().width).toBe(10000);
+    await open(R, { full: false, note: "rawPreview" });
+    expect(note()).toBe("Camera preview, not the full RAW");
+    await open(R, { full: false, note: "converted" }); // every pixel is there
+    expect(note()).toBeNull();
+  });
+
+  it("d8: a tall picture opens at its full width, scrolls with the wheel, and f and 0 show it whole", async () => {
+    await open({ ...R, width: 1000, height: 5000 });
+    expect(plate()).toEqual({ left: 0, top: 0, width: 800, height: 4000 });
+    expect($(".lb-fit").textContent).toBe("Fit whole");
+    const wheel = (init: WheelEventInit) => $(".lb-stage").dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init }));
+    wheel({ deltaY: 100 });
+    expect(plate()).toMatchObject({ top: -100, width: 800 });
+    key("PageDown", {}, $(".lb-stage"));
+    expect(plate().top).toBe(-640);
+    key("ArrowDown", {}, $(".lb-stage")); // pans, never draws, though it is at a fit
+    expect($(".lb-draft").hidden).toBe(true);
+    expect(plate().top).toBe(-700);
+    wheel({ deltaY: -100, ctrlKey: true });
+    expect(plate().width).toBeGreaterThan(800);
+    key("f");
+    expect(plate().width).toBe(800);
+    key("f");
+    expect(plate().height).toBe(600);
+    $(".lb-fit").click();
+    expect(plate().width).toBe(800);
+    key("0");
+    expect(plate().height).toBe(600);
+  });
+
+  it("the zoom readout is a button between 100% and the whole picture", () => {
+    key("0");
+    $(".lb-zoom").click();
+    expect($(".lb-zoom").textContent).toBe("100%");
+    $(".lb-zoom").click();
+    expect($(".lb-zoom").textContent).toBe("150%");
+  });
+
+  it("a transparent picture gets a backdrop switch, the grey card first", async () => {
+    await tick();
+    expect($(".lb-back").hidden).toBe(true);
+    await open(R, { alpha: true });
+    expect($(".lb-back").hidden).toBe(false);
+    const names = [...document.querySelectorAll(".lb-back button")].map((b) => [b.getAttribute("aria-label"), b.getAttribute("aria-pressed")]);
+    expect(names).toEqual([["Grey", "true"], ["White", "false"], ["Black", "false"], ["Checkerboard", "false"]]);
+    $('.lb-back [data-back="black"]').click();
+    expect($(".lb-plate").dataset.back).toBe("black");
+    expect($('.lb-back [data-back="black"]').getAttribute("aria-pressed")).toBe("true");
+    expect($('.lb-back [data-back="grey"]').getAttribute("aria-pressed")).toBe("false");
+  });
+
+  const click = (fx: number, fy: number) => {
+    pointer("pointerdown", at(fx, fy));
+    pointer("pointerup", at(fx, fy));
+  };
+
+  it("t4: a click on a region selects it; Delete deletes it; a click beside it lets go", async () => {
+    api.removeTag = vi.fn(async () => ({ ...none, references: [{ ...R, tags: [R.tags[1]] }] }));
+    click(0.2, 0.3);
+    expect(openPicker).not.toHaveBeenCalled();
+    expect($(".lb-acts").hidden).toBe(false);
+    expect($(".lb-acts").getAttribute("aria-label")).toBe("Region: Lead the eye");
+    expect($(".lb-box").getAttribute("aria-pressed")).toBe("true");
+    click(0.9, 0.9);
+    expect($(".lb-acts").hidden).toBe(true);
+    key("Delete", {}, $(".lb-stage")); // nothing selected
+    expect(api.removeTag).not.toHaveBeenCalled();
+    click(0.2, 0.3);
+    key("Escape", {}, $(".lb-stage")); // lets go first, the lightbox stays
+    expect($(".lb-acts").hidden).toBe(true);
+    expect(document.querySelector(".lightbox")).not.toBeNull();
+    click(0.2, 0.3);
+    key("Delete", {}, $(".lb-stage"));
+    await tick();
+    expect(api.removeTag).toHaveBeenCalledWith("r", "t1");
+    expect(document.querySelector(".lb-box")).toBeNull();
+    expect($(".lb-acts").hidden).toBe(true);
+    expect($(".lb-said").textContent).toBe("Region deleted. Undo brings it back.");
+  });
+
+  it("t4: from the keyboard, Tab to a region and Enter gives its actions; Esc goes back to it", () => {
+    const box = $(".lb-box");
+    expect(box.getAttribute("role")).toBe("button");
+    box.focus();
+    key("Enter", {}, box);
+    expect(document.activeElement).toBe($('.lb-acts [data-act="change"]'));
+    expect($(".lb-draft").hidden).toBe(true);
+    key("Escape");
+    expect(document.activeElement).toBe(box);
+    expect($(".lb-acts").hidden).toBe(true);
+  });
+
+  it("t4: Change replaces that tag and keeps its region; more choices are added beside it", async () => {
+    const region = R.tags[0].region!;
+    api.updateTag = vi.fn(async () => ({ ...none }));
+    api.addTags = vi.fn(async () => ({ ...none }));
+    click(0.2, 0.3);
+    $('.lb-acts [data-act="change"]').click();
+    const opts = openPicker.mock.calls[0][0];
+    expect(opts).toMatchObject({ refId: "r", region, title: "Change this region", preset: [{ operationId: "sequence" }] });
+    const [one, two] = [{ operationId: "group", region }, { operationId: "infer", region }];
+    opts.onApply!([one, two]);
+    await tick();
+    expect(api.updateTag).toHaveBeenCalledWith("r", "t1", one);
+    expect(api.addTags).toHaveBeenCalledWith("r", [two]);
+    vi.mocked(api.updateTag).mockRejectedValueOnce("disk full");
+    opts.onApply!([one]);
+    await tick();
+    expect($(".lb-said").textContent).toBe("Couldn't change it: disk full");
+  });
+
+  it("t11: Use on its own saves the region as a picture and offers to open it", async () => {
+    const opened = vi.fn();
+    api.cropReference = vi.fn(async () => ({ ...none, references: [ref("n", [])], created: "n" }));
+    await open(R, {}, { open: opened });
+    click(0.2, 0.3);
+    $('.lb-acts [data-act="own"]').click();
+    await tick();
+    expect(api.cropReference).toHaveBeenCalledWith("r", R.tags[0].region, "Plate r, detail");
+    expect($(".lb-said").textContent).toBe("Saved “Plate r, detail” as its own picture.");
+    $(".lb-go").click();
+    expect(opened).toHaveBeenCalledWith("n");
+  });
+
+  it("t4: a chip in the docked picker lights its region, and the region lights the chip", () => {
+    $(".lb-side").innerHTML = `<section class="picker"><span class="pk-chip" data-tag="t1" tabindex="0"></span><span class="pk-chip" data-tag="t2"></span></section>`;
+    const chip = $(".pk-chip");
+    chip.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect($(".lb-box").classList.contains("is-hot")).toBe(true);
+    chip.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    expect($(".lb-box").classList.contains("is-hot")).toBe(false);
+    pointer("pointermove", at(0.2, 0.3));
+    expect([...document.querySelectorAll(".pk-chip")].map((c) => c.classList.contains("is-hot"))).toEqual([true, false]);
+  });
+
+  it("s4: an animated picture plays its original; p and the button pause it on the still; Space still pans", async () => {
+    const src = () => $<HTMLImageElement>(".lb-plate img").getAttribute("src");
+    await open({ ...R, animated: true }, { path: "C:\\walk.gif" });
+    await tick();
+    expect(src()).toBe(api.assetUrl("C:\\walk.gif"));
+    expect($(".anim").hidden).toBe(false);
+    expect($(".anim-btn").textContent).toBe("Pause animation");
+    key(" ", {}, $(".lb-stage"));
+    expect($(".lightbox").classList.contains("is-pan")).toBe(true);
+    expect(src()).toBe(api.assetUrl("C:\\walk.gif"));
+    key("p", {}, $(".lb-stage"));
+    expect(src()).toBe(api.assetUrl(R.thumb1024));
+    expect($(".anim-btn").textContent).toBe("Play animation");
+    $(".anim-btn").click();
+    await tick();
+    expect(src()).toBe(api.assetUrl("C:\\walk.gif"));
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce"), addEventListener() {} }));
+    await open({ ...R, animated: true }, { path: "C:\\walk.gif" });
+    await tick();
+    vi.unstubAllGlobals();
+    expect(src()).toBe(api.assetUrl(R.thumb1024)); // asked for less motion: paused until Play
+    expect($(".anim-btn").textContent).toBe("Play animation");
   });
 
   it("space_is_released_by_a_window_blur_or_a_keyup_elsewhere", () => {

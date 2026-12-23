@@ -9,6 +9,7 @@ import { esc } from "../esc";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { mountLinkEditor } from "../links/editor";
 import { opInk, opLabel } from "../ops";
+import { ANIM_HTML, type Motion, playIn } from "../reference/animated";
 import { type Box, tileBox } from "../reference/tile";
 import type { Store } from "../store";
 import { toggleValue, valueOn } from "../value";
@@ -41,6 +42,7 @@ export function mountCompare(
   let closed = false;
   let lightbox: { close(): void } | null = null;
   let editor: { close(): void } | null = null;
+  let motions: { a?: Motion; b?: Motion } = {}; // the animated sides
 
   const el = document.createElement("div");
   el.className = "compare";
@@ -89,7 +91,7 @@ export function mountCompare(
     const side = (key: "a" | "b", r: Reference, only: string[], partial: string[]) => `
       <section class="cmp-side" data-side="${key}">
         <h2 class="cmp-title" title="${esc(r.title)}">${esc(r.title)}</h2>
-        <button type="button" class="text-btn cmp-lb" data-lb="${key}" aria-label="Lightbox: ${esc(r.title)}">Lightbox</button>
+        <button type="button" class="text-btn cmp-lb" data-lb="${key}" aria-label="Lightbox: ${esc(r.title)}">Lightbox</button>${r.animated ? ANIM_HTML : ""}
         <div class="cmp-tile"><span class="cmp-plate"><img alt="${esc(r.title)}" src="${esc(api.assetUrl(r.thumb1024))}" draggable="false"></span><span class="cmp-out" hidden></span></div>
         ${only.length ? `<h3 class="cmp-h">Only here</h3><ul class="cmp-only">${only.map(techItem).join("")}</ul>` : ""}
         ${partial.length ? `<h3 class="cmp-h">Operation only</h3><ul class="cmp-partial">${partial.map(opItem).join("")}</ul>` : ""}
@@ -116,6 +118,15 @@ export function mountCompare(
       </div>`;
     // Plates and inks through the CSSOM: no inline style= (R26).
     for (const [key, r] of [["a", ra], ["b", rb]] as const) place(body.querySelector<HTMLElement>(`[data-side="${key}"] .cmp-plate`)!, tileBox(aspect(r), TILE).plate);
+    const was = motions;
+    motions = {};
+    for (const [key, r] of [["a", ra], ["b", rb]] as const) {
+      const on = was[key]?.on();
+      was[key]?.stop();
+      if (!r.animated) continue;
+      const at = body.querySelector<HTMLElement>(`[data-side="${key}"]`)!;
+      motions[key] = playIn(at.querySelector("img")!, at.querySelector(".anim")!, api.assetUrl(r.thumb1024), async () => api.assetUrl(await api.imagePath(r.id)), on);
+    }
     body.querySelectorAll<HTMLElement>("li[data-op]").forEach((li) => li.style.setProperty("--t", opInk(store.tax, li.dataset.op!).text));
     if (inside) el.focus(); // the focused control was rewritten: keep the keys in the dialog
   }
@@ -159,6 +170,7 @@ export function mountCompare(
   function swap() {
     const had = !!document.activeElement?.closest(".cmp-swap");
     [A, B] = [B, A];
+    motions = { a: motions.b, b: motions.a }; // each keeps playing or paused
     render();
     if (had) body.querySelector<HTMLElement>(".cmp-swap")?.focus(); // the re-render dropped it (design review)
   }
@@ -216,6 +228,12 @@ export function mountCompare(
     }
     if (e.key === "v") (toggleValue(), syncValue());
     else if (e.key === "x") swap();
+    else if (e.key === "p") {
+      // Both together, to compare the movement.
+      const on = !motions.a?.on() && !motions.b?.on();
+      motions.a?.set(on);
+      motions.b?.set(on);
+    }
     else if (e.key === "l" || e.key === "L") openLb();
   }, { signal });
   el.addEventListener("click", (e) => {
@@ -225,6 +243,7 @@ export function mountCompare(
     // Design review F3: the v, x and L keys as buttons too.
     else if (t.closest(".cmp-value")) (toggleValue(), syncValue());
     else if (t.closest(".cmp-swap")) swap();
+    else if (t.closest(".anim-btn")) motions[t.closest<HTMLElement>(".cmp-side")!.dataset.side as "a" | "b"]?.toggle();
     else if (t.closest(".cmp-lb")) openLb(t.closest<HTMLElement>(".cmp-lb")!.dataset.lb === "b" ? "b" : "a");
   }, { signal });
   el.addEventListener("mouseover", (e) => {
@@ -262,6 +281,8 @@ export function mountCompare(
     closed = true;
     life.abort();
     docked.disconnect();
+    motions.a?.stop();
+    motions.b?.stop();
     unsubscribe();
     lightbox?.close();
     editor?.close();

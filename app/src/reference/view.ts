@@ -17,6 +17,7 @@ import { toggleValue } from "../value";
 import { type Filter, matchesFilter, toggle } from "./filter";
 import { drawLeaders, highlight } from "./leaders";
 import { tileHTML } from "./tile";
+import { ANIM_HTML, type Motion, playIn } from "./animated";
 import { cropRegion } from "./crop";
 import { isWebUrl, openDetails } from "./details";
 
@@ -148,6 +149,8 @@ export function mountReference(
     if (S.plateSrc !== src) {
       $("#plate")!.innerHTML = img(ref, true);
       S.plateSrc = src;
+      motion?.stop();
+      motion = ref.animated ? playIn($<HTMLImageElement>("#plate img")!, animCtl, src, async () => api.assetUrl(await api.imagePath(ref.id))) : null;
     } else $("#plate img")?.setAttribute("alt", ref.title); // a renamed title (Task 3c)
     renderBoxes(ref);
     renderCallouts(ref);
@@ -195,6 +198,7 @@ export function mountReference(
     S.related = [];
     S.ranked = [];
     S.plateSrc = "";
+    motion?.stop();
     delete $("#specimen")!.dataset.refDrop;
     clearTimeout(S.paintTimer);
     S.nav++;
@@ -622,6 +626,7 @@ export function mountReference(
     if ((e.target as Element).closest?.(".picker, .lightbox, .link-editor, .board-menu, input, textarea, [contenteditable]")) return;
     if (e.key === "/") $<HTMLInputElement>("#q")!.focus();
     else if (e.key === "v") toggleValue();
+    else if (e.key === "p") motion?.toggle();
     else if (e.key === "Escape") {
       S.pinned = null;
       hot(null);
@@ -859,6 +864,7 @@ export function mountReference(
     // The docking helper (Plan 4 Task 7, R23) owns the docked picker; the margin one closes first.
     lightbox = openLightboxWithPicker(api, store, ref.id, {
       beforePicker: closePicker,
+      open: (id) => show(id), // it closes this lightbox
       onClose: () => void (lightbox = null),
     });
   }
@@ -935,6 +941,16 @@ export function mountReference(
   }
   trashOpen.addEventListener("click", () => void trash(), { signal });
   signal.addEventListener("abort", () => trashOpen.remove());
+
+  // ---------- an animated picture's mark and Pause button (artist update s4) ----------
+  let motion: Motion | null = null;
+  actions.insertAdjacentHTML("beforeend", ANIM_HTML);
+  const animCtl = $<HTMLElement>(".lab-actions .anim")!;
+  animCtl.addEventListener("click", (e) => void ((e.target as Element).closest("button") && motion?.toggle()), { signal });
+  signal.addEventListener("abort", () => {
+    motion?.stop();
+    animCtl.remove();
+  });
 
   // ---------- the Store ----------
   const start = () => {

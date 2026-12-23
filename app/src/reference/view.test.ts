@@ -130,7 +130,7 @@ function fakeApi(): Api {
     cropReference: vi.fn(),
     findDuplicates: vi.fn(),
     mergeReferences: vi.fn(),
-    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1, height: 1, originalWidth: 1, originalHeight: 1, alpha: false })),
+    lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 300, height: 400, originalWidth: 300, originalHeight: 400, alpha: false })),
     intakeBusy: vi.fn(async () => {}),
     retrySave: vi.fn(async () => {}),
     exitWithoutSaving: vi.fn(async () => {}),
@@ -476,6 +476,30 @@ describe("Reference view", () => {
     expect($("#plate img").getAttribute("alt")).toBe("Renamed A");
   });
 
+  it("s4: an animated picture is marked and plays; p and its button pause it; a still one has neither", async () => {
+    store.apply({ ...none, references: [{ ...B, animated: true }] });
+    view.show("b");
+    await settle();
+    const img = () => $("#plate img").getAttribute("src");
+    const moving = api.assetUrl("C:\\lib\\images\\b.jpg"), still = api.assetUrl(B.thumb1024);
+    expect(img()).toBe(moving);
+    expect($(".lab-actions .anim").textContent).toBe("AnimatedPause animation");
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true }));
+    expect(img()).toBe(still);
+    store.apply({ ...none, references: [{ ...B, animated: true, title: "Walk" }] }); // a re-render keeps it paused
+    await settle();
+    expect(img()).toBe(still);
+    $<HTMLButtonElement>(".lab-actions .anim-btn").click();
+    await settle();
+    expect(img()).toBe(moving);
+    $("#plate img").dispatchEvent(new Event("error")); // the file is gone
+    expect(img()).toBe(still);
+    view.show("a");
+    await settle();
+    expect($<HTMLElement>(".lab-actions .anim").hidden).toBe(true);
+    expect(img()).toBe(api.assetUrl(A.thumb1024));
+  });
+
   // ---------- artist update t9 d10 t11: note and source, Move to Trash, a region on its own ----------
   it("t9 d10: the note and the source show beside the picture; only a web address can be copied", async () => {
     const about = () => $(".margin .ref-about");
@@ -633,7 +657,8 @@ describe("Reference view", () => {
   // ---------- Plan 6 Task 3b, design review F1 and F2 ----------
   it("lab_actions_one_row (F1): Tag, Link, Boards and the lightbox share one row, apart from the readout", () => {
     const row = $(".work > .lab-actions");
-    expect([...row.querySelectorAll("button")].map((b) => b.className)).toEqual(["tag-open", "link-handle", "boards-open", "lb-open", "details-open", "trash-open"]); // Task 3c adds Details…, the artist update Move to Trash
+    expect([...row.querySelectorAll("button")].map((b) => b.className)).toEqual(["tag-open", "link-handle", "boards-open", "lb-open", "details-open", "trash-open", "text-btn anim-btn"]); // Task 3c adds Details…, the artist update Move to Trash and Pause
+    expect(row.querySelector<HTMLElement>(".anim")!.hidden).toBe(true); // only for an animated picture
     expect(row.contains($("#lab-meta"))).toBe(false);
     expect($("#lab").contains(row)).toBe(false); // design judgement #7: a toolbar above the card, not on it
     expect(row.nextElementSibling).toBe($("#lab"));

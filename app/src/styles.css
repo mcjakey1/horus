@@ -807,6 +807,37 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .ref-source .text-btn { flex: none; }
 .call .crop-it { display: block; margin: 4px 0; }
 .dt-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; overflow-wrap: anywhere; }
+.anim { display: inline-flex; align-items: center; gap: 8px; }
+.anim[hidden] { display: none; }
+.anim-mark { padding: 1px 6px; border: 1px solid var(--line-2); font-size: 12px; color: var(--ink-2); }
+.lab-actions .anim { margin-left: 6px; }
+/* The plate is moved and the picture scaled by transforms, so 100% stays sharp at 125, 150 and 175% (p9). */
+.lb-plate { left: 0; top: 0; background: var(--card); }
+.lb-plate img { max-width: none; transform-origin: 0 0; }
+.lb-plate[data-back="white"], [data-back="white"] { background: #fff; }
+.lb-plate[data-back="black"], [data-back="black"] { background: #000; }
+.lb-plate[data-back="checker"], [data-back="checker"] { background: repeating-conic-gradient(#9a9a99 0 25%, #fff 0 50%) 0 0 / 16px 16px; }
+.lb-back { display: inline-flex; gap: 4px; }
+.lb-back[hidden] { display: none; }
+.lb-back button { width: 24px; height: 24px; border: 1px solid var(--line-2); }
+.lb-back button[data-back="grey"] { background: var(--card); }
+.lb-back button[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 1px; }
+.lb-bar .text-btn, .lb-bar .lb-zoom, .lb-bar .anim { flex: none; }
+.lb-zoom { min-width: 5ch; min-height: 24px; text-align: right; text-decoration: underline dotted; text-underline-offset: 3px; }
+.lb-box.is-on { border-style: solid; border-width: 3px; }
+.lb-box.is-on .lb-tag { display: block; }
+/* The selected region's actions and what they did, over the stage's lower edge. */
+.lb-stage { grid-column: 1; grid-row: 1; }
+.lb-over { grid-column: 1; grid-row: 1; align-self: end; justify-self: center; z-index: 1; max-width: calc(100% - 72px); margin: 0 36px 32px; display: grid; gap: 6px; justify-items: center; font-size: 13px; pointer-events: none; }
+.lb-acts, .lb-saidrow:has(.lb-said:not(:empty)) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 6px 12px; background: var(--panel); color: var(--ink); border: 1px solid var(--line-2); pointer-events: auto; }
+.lb-acts[hidden], .lb-go[hidden] { display: none; }
+.lb-acts b { font: 500 14px/1.3 var(--serif); }
+.lb-acts button { min-height: 24px; }
+.lb-said { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .lb-bar { flex-wrap: wrap; padding: 6px 16px; gap: 6px 14px; }
+  .lb-bar .lb-hint { flex-basis: 100%; }
+}
 .insp-scope { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
 .tree-bar { gap: 16px; }
 .pk-where { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
