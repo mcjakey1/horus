@@ -16,26 +16,26 @@ Plan: `docs/superpowers/plans/2026-12-23-horus-artist-update.md` (decisions A1 t
 | s6 shot names | Names on tiles, end kept | inbox/library and boards "s6" | open |
 | s7 mixed exports | Dated subfolder | boards "Show in folder reveals the new dated folder", export tests | open |
 | s8 drop at the end | Nearest slot and a line | windowed and boards "s8" | open |
-| s9 number order | Natural order, Sort by name | boards and inbox/library "s9"; import order open | open |
+| s9 number order | Natural order, Sort by name | boards and inbox/library "s9"; `natural_order_in_folders_and_of_loose_files` | open |
 | s10 four results | Show all | search "Show all row", `every_match_is_listed_and_only_four_are_hits` | open |
 | s11 step through a board | Present | present/view tests | open |
-| p1 wide photos cut | Card column fits | open (layout, needs a browser) | open |
-| p2 RAW thumbnails | Embedded preview | open | open |
+| p1 wide photos cut | Card column fits | real app only (layout) | open |
+| p2 RAW thumbnails | Embedded preview | `raw_shows_the_large_preview_upright`, `raw_with_only_a_small_preview_is_skipped`, `a_raw_beside_its_jpeg_is_left_out` | open |
 | p3 delete | Trash | inbox/library "the Trash", edit/trash tests | open |
-| p4 file credits | Read at import | open | open |
+| p4 file credits | Read at import | `exif_of_a_photograph`, `xmp_wins_and_damaged_metadata_is_ignored`, `metadata_fills_the_empty_fields_at_the_fields_lengths` | open |
 | p5 value view tones | True luminance | value "gives each colour its true lightness" | open |
 | p6 value view places | Every view | value and u1.css "p6" | open |
-| p7 100% over 8192 px | Percent of the original | lightbox "p7 p14"; Rust side open | open |
-| p8 grey and CMYK tones | One decoder | open | open |
+| p7 100% over 8192 px | Percent of the original | lightbox "p7 p14"; `lightbox_source_preview_for_tiff` and the reduced-size test | open |
+| p8 grey and CMYK tones | One decoder | `grey_profile_is_used_and_kept_from_the_webview`, `cmyk_jpeg_by_its_profile`, `cmyk_and_ycck_jpeg_without_a_profile_are_approximate` | open |
 | p9 100% with scaling | One pixel per screen pixel | lightbox "p9" | open |
-| p10 RAW and HEIC wording | Grouped, with advice | importer "e12 p10"; Rust side open | open |
+| p10 RAW and HEIC wording | Grouped, with advice | importer "e12 p10"; `heic_is_named_and_avif_is_not_heic`, `raw_types_by_content` | open |
 | p11 credit several | Bulk Details | inbox/library "Details... shows several values" | open |
-| p12 near-duplicates | Find duplicates, Merge | duplicates (UI and Rust) | open |
-| p13 rotated WebP | Upright | open | open |
+| p12 near-duplicates | Find duplicates, Merge | duplicates (UI and Rust), `same_pixels_in_another_file_are_added_and_named` | open |
+| p13 rotated WebP | Upright | `a_turned_webp_or_png_is_upright_and_kept_from_the_webview` | open |
 | p14 TIFF note | Note matches what is shown | lightbox "p7 p14" | open |
 | p15 light words | Synonyms | `the_words_the_testers_typed_find_a_technique` | open |
 | t1 dark window | Class renamed | reference "d1 e1 t1" | open |
-| t2 white line art | Grey card | open | open |
+| t2 white line art | Grey card | `alpha_only_when_something_is_transparent`, `transparent_png_on_the_card` | open |
 | t3 delete | as p3 | as p3 | open |
 | t4 tags on a sheet | Numbers, lit regions | reference, picker and lightbox "t4" | open |
 | t5 K types k | Shortcut is spent | reference "t5" | open |
@@ -46,12 +46,12 @@ Plan: `docs/superpowers/plans/2026-12-23-horus-artist-update.md` (decisions A1 t
 | t10 show a client | Present | present/view tests | open |
 | t11 one design | Use on its own | reference and lightbox "t11", `a_region_becomes_its_own_linked_picture` | open |
 | t12 words | Plain labels first | picker, search and tree "t12" | open |
-| t13 outlines on white | Two-tone outline | open (drawing, needs a browser) | open |
+| t13 outlines on white | Two-tone outline | tile "discAt (t13)"; outline in a browser | open |
 | d1 dark window | as t1 | as t1 | open |
-| d2 CMYK | One decoder | open | open |
+| d2 CMYK | One decoder | `cmyk_jpeg_by_its_profile`, `cmyk_tiff_by_its_profile_and_without` | open |
 | d3 board scope in search | Whole board searched | search "d3", `a_board_is_searched_before_the_list_is_cut` | open |
-| d4 white logos | Grey card, backdrop switch | lightbox "backdrop switch"; Rust side open | open |
-| d5 SVG and PDF | Supported, advice for the rest | importer "d5"; Rust side open | open |
+| d4 white logos | Grey card, backdrop switch | lightbox "backdrop switch"; `transparent_png_on_the_card` | open |
+| d5 SVG and PDF | Supported, advice for the rest | importer "d5"; `svg_*`, `pdf_first_page_on_white` | open |
 | d6 typography, grids, colour | New techniques | `the_words_the_testers_typed_find_a_technique` | open |
 | d7 New board | Always in view | boards "d7" | open |
 | d8 tall pictures | Full width, scroll | lightbox "d8" | open |
@@ -65,11 +65,11 @@ Plan: `docs/superpowers/plans/2026-12-23-horus-artist-update.md` (decisions A1 t
 | e3 names after a crash | Pending list | as e2 | open |
 | e4 delete | as p3 | as p3 | open |
 | e5 many at once | as s5 | as s5 | open |
-| e6 folders | Stored, shown, searched | inbox/library "s6 e6"; import side open | open |
+| e6 folders | Stored, shown, searched | inbox/library "s6 e6"; `each_file_keeps_its_folder` | open |
 | e7 four results | as s10 | as s10 | open |
-| e8 EXR, HDR, PSD, TGA, BMP | Supported | open | open |
+| e8 EXR, HDR, PSD, TGA, BMP | Supported | `bmp_and_tga`, `hdr_and_exr_keep_the_exposure`, `exr_shows_the_finished_layer_not_the_first`, `psd_*` | open |
 | e9 depth and atmosphere | New techniques | `the_words_the_testers_typed_find_a_technique` | open |
-| e10 cut JPEGs | Warning | importer "e10 p8"; Rust side open | open |
+| e10 cut JPEGs | Warning | importer "e10 p8"; `a_cut_off_jpeg_is_shown_with_a_warning`, `a_whole_jpeg_gives_no_false_alarm` | open |
 | e11 Dismiss hides Cancel | Progress stays | inbox/library "d5 ... (e11)" | open |
 | e12 long summary | Grouped, folded | importer, intake and u1.css "e12" | open |
 | e13 closer look | L or double-click | inbox/library "e13" | open |
@@ -89,6 +89,17 @@ Interface
 - Changing one tag to several techniques is two undo steps.
 - A source can be copied, and only an http or https address is accepted. Horus does not open it.
 
+- Tabs "Callouts" and "Ranked" are now "Tags" and "Related"; "partial tag" is "no technique chosen yet".
+- A new technique needs only a name. It goes under the operation used last and can be moved in the Tree.
+- In a group of pictures that may be alike, nothing is ticked at the start; in a group that is the same, everything is.
+- The version is 1.1.0 and the label "1.1 beta".
+
+Pictures
+- The card grey is #777776, the colour the app already used.
+- The year is filled only when the file names a camera and an exposure. A museum's photograph of an old print can therefore get the year of the photograph.
+- A RAW file's size is that of its preview. A RAW with only a small preview (640 x 424 in the tested Ricoh DNG) is skipped with advice.
+- Drawings (SVG, PDF) are given up after 60 seconds; while two of those still run, new ones are refused.
+
 Library
 - 11 new techniques (59 in all) and 67 links between them. They reuse existing glyphs until their own are drawn.
 - Emptying the Trash also deletes those pictures' lightbox previews, and saves a second time so that the backup no longer lists them.
@@ -99,4 +110,16 @@ Library
 
 ## Reviews
 
-- Trash, merge and import safety (subagent, not AGY: paused by the user): 9 findings, all fixed in 7efdf72.
+All by subagents that did not write the code. AGY was not used: paused by the user.
+
+- Trash, merge and import safety: 9 findings, all fixed in 7efdf72.
+- Picture decoding, import and rebuild: 12 findings, all fixed (652e1a2, 4fedddd, 80164eb, 267650d). The worst: "Add them to the Inbox" found nothing after any save.
+- Interface: 15 defects and 6 findings that were only partly fixed, all fixed. The worst: Delete in the tagging panel could move the picture to the Trash.
+
+## Found only in the real app
+
+- The tagging panel's search showed nothing until an operation was chosen. Typing a name is now enough.
+- After a crash, "Add them to the Inbox" worked for 25 seconds without a sign of it. It now says so.
+- The lightbox showed the region actions with no region selected, in release builds only: the CSS minifier folds a list with `:has()` into `:is()`, which outweighed the rule for `[hidden]`. One global rule now always wins.
+- A still and an animation with the same first frame were called the same picture. They no longer are.
+- Two files with one name and different types were told apart by nothing. The notice now adds the type.
