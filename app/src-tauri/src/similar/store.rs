@@ -144,6 +144,12 @@ impl EmbStore {
         }
     }
 
+    /// Drops these hashes; returns how many were there.
+    pub fn forget(&mut self, hashes: &[String]) -> usize {
+        let keys = hashes.iter().filter_map(|h| parse_hash(h));
+        keys.filter(|k| self.by_hash.remove(k).is_some()).count()
+    }
+
     /// Drops hashes no longer in the library; returns how many were dropped.
     pub fn prune(&mut self, keep: &HashSet<String>) -> usize {
         let keep: HashSet<[u8; 32]> = keep.iter().filter_map(|h| parse_hash(h)).collect();
