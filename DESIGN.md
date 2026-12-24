@@ -368,7 +368,7 @@ The primary action.
 - **Trash:** the same grid. Restore and Delete permanently replace the other actions. Only what can't be undone asks in a dialog with Cancel in focus.
 
 ### Present
-A black, grey or white ground over the whole screen, one picture at a time, with a thin panel bar for title, place, credit and controls. H hides the bar's text. The picture is never cropped.
+A black, grey or white ground over the whole screen, one picture at a time, with a thin panel bar for title, place, credit and controls. H hides the bar's text. The picture is never cropped. It grows to four times its size at most; one more than three times as high as it is wide fills the width and scrolls. A picture with see-through parts keeps Grey Card N5 behind it. The resting pointer goes after three seconds.
 
 ### Status bar
 A panel strip with a hairline top rule, 13px caption text and 16px strong-hairline separators. It holds the mono library count, the Value view checkbox (accent in ink) and the Find similar state.
