@@ -37,6 +37,8 @@ const FLAT: f32 = 4.0 * (FINE * FINE) as f32;
 const RATIO: f32 = 0.02;
 /// Full decodes at a time: each can take several hundred MB.
 const DECODES: usize = 4;
+/// Pictures that `cluster` takes at a time.
+const AT_ONCE: usize = 256;
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -144,20 +146,19 @@ fn rough(a: &Print, b: &Print) -> Option<(u32, u8)> {
     (colour <= MAYBE_COLOUR).then_some((bits, colour))
 }
 
-/// How sure it is that `a` and `b` are one picture, with the bits they differ by.
-fn compare(a: &Print, b: &Print) -> Option<(u32, Certainty)> {
+/// The bits that `a` and `b` differ by, if they are one picture and exactly that `certain`.
+fn compare(a: &Print, b: &Print, certain: Certainty) -> Option<u32> {
     let (bits, colour) = rough(a, b)?;
-    if detail(a.fine.as_ref()?, b.fine.as_ref()?) < DETAIL {
-        return None;
-    }
     // The thumbnail of an animation is its first frame.
     let still = !a.r.animated && !b.r.animated;
     let likely = still && bits <= LIKELY_BITS && colour <= LIKELY_COLOUR;
-    let certainty = match likely {
-        true => Certainty::Likely,
-        false => Certainty::Maybe,
-    };
-    Some((bits, certainty))
+    // The fine structure last: it is by far the slowest part.
+    if likely != (certain == Certainty::Likely)
+        || detail(a.fine.as_ref()?, b.fine.as_ref()?) < DETAIL
+    {
+        return None;
+    }
+    Some(bits)
 }
 
 /// `f` of every item on `threads` threads, in order. `None` also where `f` panicked: a decoder
@@ -240,9 +241,8 @@ pub fn find(root: &Path, refs: &[Reference]) -> Vec<DupGroup> {
     for (&i, fine) in rest.iter().zip(fines) {
         prints[i].fine = fine;
     }
-    let copies = copies(&prints, &rest, threads);
-    let (likely, rest) = cluster(&copies, rest, Certainty::Likely);
-    let (maybe, _) = cluster(&copies, rest, Certainty::Maybe);
+    let (likely, rest) = cluster(&prints, rest, Certainty::Likely, threads);
+    let (maybe, _) = cluster(&prints, rest, Certainty::Maybe, threads);
 
     let mut out = vec![];
     for (certainty, pairs) in [
@@ -268,44 +268,31 @@ pub fn find(root: &Path, refs: &[Reference]) -> Vec<DupGroup> {
     out
 }
 
-/// Of a picture, those before it that can be the same one: which, and what `compare` says.
-type Copies = HashMap<usize, Vec<(usize, u32, Certainty)>>;
-
-/// Compares every two of `items` once, on all threads.
-// ponytail: about 50 million comparisons at 10,000 pictures; a BK-tree if libraries grow past
-// that.
-fn copies(prints: &[Print], items: &[usize], threads: usize) -> Copies {
-    let places: Vec<usize> = (0..items.len()).collect();
-    let found = each(&places, threads, |&n| {
-        let i = items[n];
-        let with = |&k: &usize| {
-            let (bits, certainty) = compare(&prints[k], &prints[i])?;
-            Some((k, bits, certainty))
-        };
-        let before: Vec<_> = items[..n].iter().filter_map(with).collect();
-        (!before.is_empty()).then_some((i, before))
-    });
-    found.into_iter().flatten().collect()
-}
-
-/// Each picture joins the closest leader it matches, or becomes one. Members are never compared
-/// with each other's matches, so a slow pan can't chain a whole shoot into one group. `items` are
-/// in ascending order, and so are the leaders. Returns the (leader, member) pairs and the leaders.
+/// Each picture joins the closest leader it matches, or becomes one. It is compared with leaders
+/// only: a slow pan can't chain a whole shoot into one group, and 5,000 frames of one shot don't
+/// cost 12 million slow comparisons. Returns the (leader, member) pairs and the leaders.
+// ponytail: every picture against every leader, about 50 million comparisons at 10,000 pictures;
+// a BK-tree if libraries grow past that.
 fn cluster(
-    copies: &Copies,
+    prints: &[Print],
     items: Vec<usize>,
     certainty: Certainty,
+    threads: usize,
 ) -> (Vec<(usize, usize)>, Vec<usize>) {
-    debug_assert!(items.is_sorted());
     let (mut pairs, mut leaders): (Vec<(usize, usize)>, Vec<usize>) = (vec![], vec![]);
-    for i in items {
-        let before = copies.get(&i).into_iter().flatten();
-        let close = before.filter_map(|&(l, bits, c)| {
-            (c == certainty && leaders.binary_search(&l).is_ok()).then_some((bits, l))
-        });
-        match close.min() {
-            Some((_, l)) => pairs.push((l, i)),
-            None => leaders.push(i),
+    let closest = |i: usize, leaders: &[usize]| {
+        let with = |&l: &usize| Some((compare(&prints[l], &prints[i], certainty)?, l));
+        leaders.iter().filter_map(with).min()
+    };
+    // The leaders so far on all threads, then those that the block itself brings, one by one.
+    for block in items.chunks(AT_ONCE) {
+        let old = leaders.len();
+        let among_old = each(block, threads, |&i| closest(i, &leaders));
+        for (&i, close) in block.iter().zip(among_old) {
+            match close.into_iter().chain(closest(i, &leaders[old..])).min() {
+                Some((_, l)) => pairs.push((l, i)),
+                None => leaders.push(i),
+            }
         }
     }
     (pairs, leaders)
@@ -517,8 +504,18 @@ mod tests {
             ..refs_of_one()
         };
         let refs: Vec<Reference> = (0..3).map(r).collect();
-        let print = |i: usize, bits| Print {
-            r: &refs[i],
+        // 0 to 1 and 1 to 2 are 4 bits apart, 0 to 2 is 8.
+        let prints = [even(&refs[0], 0), even(&refs[1], 0xF), even(&refs[2], 0xFF)];
+        let (pairs, leaders) = cluster(&prints, vec![0, 1, 2], Certainty::Likely, 2);
+        assert_eq!((pairs, leaders.clone()), (vec![(0, 1)], vec![0, 2]));
+        let (pairs, _) = cluster(&prints, leaders, Certainty::Maybe, 2);
+        assert_eq!(pairs, [(0, 2)]);
+    }
+
+    /// A picture without detail and with that hash.
+    fn even(r: &Reference, bits: u64) -> Print<'_> {
+        Print {
+            r,
             thumb: blake3::hash(b""),
             bits,
             cells: vec![9; 216],
@@ -526,14 +523,42 @@ mod tests {
                 cells: vec![0],
                 energy: 0.0,
             }),
+        }
+    }
+
+    #[test]
+    fn a_block_at_a_time_gives_what_one_by_one_does() {
+        let one = refs_of_one();
+        // Few bits in use, so a picture often has several leaders to choose from, in its own
+        // block and in the ones before.
+        let mut n = 1u64;
+        let hash = |_| {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (n >> 40) & (n >> 20) & 0xFFFF_FFFF
         };
-        // 0 to 1 and 1 to 2 are 4 bits apart, 0 to 2 is 8.
-        let prints = [print(0, 0), print(1, 0xF), print(2, 0xFF)];
-        let copies = copies(&prints, &[0, 1, 2], 2);
-        let (pairs, leaders) = cluster(&copies, vec![0, 1, 2], Certainty::Likely);
-        assert_eq!((pairs, leaders.clone()), (vec![(0, 1)], vec![0, 2]));
-        let (pairs, _) = cluster(&copies, leaders, Certainty::Maybe);
-        assert_eq!(pairs, [(0, 2)]);
+        let hashes: Vec<u64> = (0..4 * AT_ONCE).map(hash).collect();
+        let prints: Vec<Print> = hashes.iter().map(|&bits| even(&one, bits)).collect();
+        for certainty in [Certainty::Likely, Certainty::Maybe] {
+            let (mut pairs, mut leaders): (Vec<_>, Vec<usize>) = (vec![], vec![]);
+            for i in 0..prints.len() {
+                let with = |&l: &usize| Some((compare(&prints[l], &prints[i], certainty)?, l));
+                match leaders.iter().filter_map(with).min() {
+                    Some((_, l)) => pairs.push((l, i)),
+                    None => leaders.push(i),
+                }
+            }
+            let far = pairs
+                .iter()
+                .filter(|(l, i)| l / AT_ONCE < i / AT_ONCE)
+                .count();
+            assert!(
+                far > 100 && pairs.len() - far > 100,
+                "{far} of {}",
+                pairs.len()
+            );
+            let items = (0..prints.len()).collect();
+            assert_eq!(cluster(&prints, items, certainty, 3), (pairs, leaders));
+        }
     }
 
     fn refs_of_one() -> Reference {
