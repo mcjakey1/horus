@@ -110,10 +110,21 @@ export function mountLibraryMenu(
     });
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      show(false);
+      return button.focus();
+    }
+    const all = [...items.querySelectorAll<HTMLElement>("button")], i = all.indexOf(e.target as HTMLElement);
+    const to = ({ ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 } as Record<string, number>)[e.key];
+    if (i < 0 || to === undefined) return;
     e.preventDefault();
-    show(false);
-    button.focus();
+    all[(to + all.length) % all.length].focus();
+  };
+  /** It covers the page, so it closes once the keyboard is on something else (E1-2). */
+  const onLeave = (e: FocusEvent) => {
+    const to = e.relatedTarget as Node | null;
+    if (to && to !== button && !menu.contains(to)) show(false);
   };
   const onOutside = (e: Event) => {
     if (!menu.hidden && !menu.contains(e.target as Node) && !button.contains(e.target as Node)) show(false);
@@ -123,6 +134,7 @@ export function mountLibraryMenu(
   menu.addEventListener("click", onClick);
   form.addEventListener("submit", onSubmit);
   menu.addEventListener("keydown", onKey);
+  menu.addEventListener("focusout", onLeave);
   document.addEventListener("pointerdown", onOutside);
   return {
     destroy() {

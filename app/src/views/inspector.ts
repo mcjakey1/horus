@@ -185,11 +185,12 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
       : `<h2 class="insp-title" tabindex="-1">${esc(d?.name ?? node.domainId)}</h2><p class="insp-desc">${esc(d?.description ?? "")}</p>`;
     body += `
       <div class="insp-list">${(g.children.get(node.id) ?? [])
-        .map((t) => selBtn(t, N.tech(t.slice(5))?.name ?? t, (g.nodes.get(t) as { count: number }).count))
+        .map((t) => selBtn(t, N.tech(t.slice(5))?.name ?? t, (g.nodes.get(t) as Extract<TaxNode, { kind: "tech" }>).by.get(node.branchId)))
         .join("")}</div>`;
     if (E) body += act("add-tech", "+ Technique…") + act("del-domain", "Delete domain…") + tail;
   } else if (node.kind === "tech") {
     const t = N.tech(node.techId)!;
+    const share = (b: string) => (node.parents.length > 1 ? node.by.get(b) : undefined); // its pictures there, when it has several places
     const tiles = members(node.id).map((id) => {
       const r = g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>;
       const ref = s.refs.get(r.refId)!;
@@ -203,13 +204,13 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
         .map((x, i) => `<span class="insp-chip">${esc(x)}<button class="insp-x" data-syn-del="${i}" aria-label="Remove synonym ${esc(x)}">×</button></span>`)
         .join("")}<button class="text-btn insp-add" data-syn-add>+ synonym</button></div>
       <h3 class="insp-h">Used under</h3><div class="insp-list insp-used">${node.parents
-        .map((b) => `<div class="insp-pair">${selBtn(`br:${b}`, N.branchLabel(b))}<button class="insp-x" data-unlink="${esc(b)}" aria-label="Stop using under ${esc(N.branchLabel(b))}"${
+        .map((b) => `<div class="insp-pair">${selBtn(`br:${b}`, N.branchLabel(b), share(b))}<button class="insp-x" data-unlink="${esc(b)}" aria-label="Stop using under ${esc(N.branchLabel(b))}"${
           node.parents.length < 2 ? ` disabled title="A technique needs at least one place"` : ""}>×</button></div>`)
         .join("")}</div>${act("also", "Also use under…")}
       ${refsHTML}${act("del-tech", "Delete technique…")}${tail}`
       : `<h2 class="insp-title" tabindex="-1">${esc(t.name)}</h2><p class="insp-desc">${esc(t.description)}</p>
       ${t.synonyms.length ? `<p class="insp-syn">${esc(t.synonyms.join(", "))}</p>` : ""}
-      <h3 class="insp-h">Used under</h3><div class="insp-list insp-used">${node.parents.map((b) => selBtn(`br:${b}`, N.branchLabel(b))).join("")}</div>
+      <h3 class="insp-h">Used under</h3><div class="insp-list insp-used">${node.parents.map((b) => selBtn(`br:${b}`, N.branchLabel(b), share(b))).join("")}</div>
       ${refsHTML}`;
   } else {
     const ref = s.refs.get(node.refId)!;

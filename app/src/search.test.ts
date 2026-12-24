@@ -34,7 +34,7 @@ describe("search", () => {
     await settle(0);
   }
   const press = (key: string) => box().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-  const refHits = (...ids: string[]): Hit[] => ids.map((id) => ({ kind: "reference", id }));
+  const refHits = (...ids: string[]): Hit[] => ids.map((id) => ({ kind: "reference", id, field: "title" }));
 
   it("d3: the board scope travels with the query, and a scope change searches again", async () => {
     let scope: { id: string; name: string } | null = { id: "b1", name: "Harbour" };
@@ -156,10 +156,11 @@ describe("search", () => {
   });
 
   it("d9: a reference row says where it matched", async () => {
-    mountSearch(document.body, api, { ...base(), matchedIn: (_id, q) => (q === "monet" ? "artist: Monet" : "") }, life.signal);
-    answer({ hits: refHits("a"), references: ["a"] });
+    mountSearch(document.body, api, { ...base(), matchedIn: (_id, field) => (field === "creator" ? "artist: Monet" : "") }, life.signal);
+    answer({ hits: [{ kind: "reference", id: "a", field: "creator" }], references: ["a"] });
     await type("monet");
     expect(list().querySelector('[data-r="a"] small')!.textContent).toBe("artist: Monet");
+    answer({ hits: refHits("a"), references: ["a"] });
     await type("else");
     expect(list().querySelector('[data-r="a"] small')!.textContent).toBe("reference");
   });

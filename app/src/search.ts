@@ -24,7 +24,7 @@ export type SearchHooks = {
 /** R16: option B runs the text encoder, so it waits for a pause in typing; option A never waits. */
 export const SIMILAR_DEBOUNCE_MS = 150;
 /** One letter is no search yet, save where one is a word (search.rs `MIN_QUERY_CHARS`, `unspaced`). */
-const tooShort = (q: string) => (q.match(/[\p{Alphabetic}\p{N}]/gu)?.length ?? 0) < 2 && !/[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff]/.test(q);
+export const tooShort = (q: string) => (q.match(/[\p{Alphabetic}\p{N}]/gu)?.length ?? 0) < 2 && !/[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff]/.test(q);
 /** The "Looks similar" group shows at most this many references. */
 const SIMILAR_ROWS = 4;
 const FAILED = "Looks similar couldn't search just now. Try again.";

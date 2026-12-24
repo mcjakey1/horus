@@ -47,7 +47,7 @@
 
 <main class="work">
   <section class="lab" id="lab" aria-label="Specimen">
-    <figure class="specimen" id="specimen">
+    <figure class="specimen" id="specimen" tabindex="-1">
       <div class="plate" id="plate"></div>
       <div class="boxes" id="boxes"></div>
     </figure>
@@ -82,6 +82,7 @@
   <label class="toggle"><input type="checkbox" id="value"> <span>Value view</span></label>
   <span class="sep"></span>
   <button type="button" class="text-btn sim-status" id="find-similar">Find similar: off</button>
+  <span class="did" id="did" role="status"></span>
   <span class="grow"></span>
   <span class="board-scope" id="board-scope" role="status" hidden></span>
   <span class="muted source" id="data-source"></span>

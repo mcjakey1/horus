@@ -2,8 +2,8 @@
 import { esc } from "./esc";
 import { holdModal } from "./modal";
 
-/** `final`: it can't be undone, so Cancel has the focus. Focus returns to the opener. */
-export function askFirst(o: { title: string; body: string; ok: string; final?: boolean }): Promise<boolean> {
+/** `no`: Cancel's own words. `final`: it can't be undone, so Cancel has the focus. Focus returns to the opener. */
+export function askFirst(o: { title: string; body: string; ok: string; no?: string; final?: boolean }): Promise<boolean> {
   const opener = document.activeElement as HTMLElement | null;
   const el = document.createElement("div");
   el.className = "tx-dialog";
@@ -12,7 +12,7 @@ export function askFirst(o: { title: string; body: string; ok: string; final?: b
   el.setAttribute("aria-labelledby", "ask-title");
   el.setAttribute("aria-describedby", "ask-body");
   el.innerHTML = `<div class="tx-sheet"><h2 class="tx-title" id="ask-title">${esc(o.title)}</h2><p class="ask-body" id="ask-body">${esc(o.body)}</p>
-    <div class="tx-actions"><button type="button" class="fr-btn" data-yes>${esc(o.ok)}</button><button type="button" class="text-btn" data-no>Cancel</button></div></div>`;
+    <div class="tx-actions"><button type="button" class="fr-btn" data-yes>${esc(o.ok)}</button><button type="button" class="text-btn" data-no>${esc(o.no ?? "Cancel")}</button></div></div>`;
   document.body.append(el);
   return new Promise((resolve) => {
     const release = holdModal(el, () => close(false));

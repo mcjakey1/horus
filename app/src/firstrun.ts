@@ -65,12 +65,13 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
       lib = await api.openLibrary(settings.lastLibrary);
     } catch (err) {
       // Only a library that is not there can have moved; a damaged one still stands where it was (S8-2).
-      const gone = /not a Horus library|not there|not found/i.test(String(err));
+      const gone = /not a Horus library/i.test(String(err));
       error = `Horus could not open your last library at ${settings.lastLibrary}. ${String(err)}${gone ? " If you moved it, open it from its new place." : ""}`;
     }
   }
   lib ??= await firstRun(root, api, { error, askFindSimilar: (settings?.findSimilar ?? "unset") === "unset" });
   const store = createStore(lib, await api.getTaxonomy());
+  restoreScope(store); // before any view shows a picture
   const notice = noticeIn(root);
   const unwire = wireUndoKeys(document, api, store, notice);
   // Plan 4 Task 7: the one Compare opener (R22). Closing it never navigates (review I2): from the
@@ -178,26 +179,40 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     about?.close(); // its holdModal would keep the notice inert and catch the intro's keys
     if (id === "play-intro") void playIntro(root, { reducedMotion: reducedMotion() }); // introSeen stays
     else if (id === "about") void openAbout();
-    else if (id === "verify") void verifyImageFiles(root, api, notice);
+    else if (id === "verify") void verifyImageFiles(root, api, notice, (id) => store.refs.get(id)?.title ?? id);
   }).then((u) => (destroyed ? u() : (unMenu = u)));
   // Plan 6 Task 2: a rebuilt thumbnail replaces the broken image wherever it shows.
   onRebuilt = (ids, sizes) => reloadThumbs(root, api, store, ids, sizes);
   early.forEach((e) => onRebuilt(...e));
   early = null;
+  // Last, so a library switch reaches every view before its scope does.
+  const unKeep = store.subscribe((c) => {
+    if (c.reset) restoreScope(store);
+    else if (store.scope !== null) localStorage.setItem(scopeKey(store), store.scope);
+    else if (c.scope || c.scopeCleared) localStorage.removeItem(scopeKey(store));
+  });
   return {
     ...view,
     store,
     source,
     destroy: () =>
-      (unwire(), document.removeEventListener(SHOW_MATCHES, onMatches), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
+      (unwire(), unKeep(), document.removeEventListener(SHOW_MATCHES, onMatches), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
   };
+}
+
+/** "Show only this board" stays on until Show all, a restart included, for each library: what one
+ * client sees never changes by itself (P10-3). */
+const scopeKey = (store: Store) => `only-board:${store.root}`;
+function restoreScope(store: Store) {
+  const id = localStorage.getItem(scopeKey(store));
+  if (id && store.boards.some((b) => b.id === id)) store.setScope(id);
 }
 
 /** Help > Verify image files…: progress and Cancel in the notice (D15's surface), then one line.
  * The ids it finds go to "Show them", like a missing original's. */
 let verifying = false;
 
-export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html: string) => void) {
+export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html: string) => void, title: (id: string) => string) {
   if (verifying) return; // one run: a second click would replace the live progress and Cancel
   verifying = true;
   const prog = showProgress(root, "Verifying image files", () => void api.cancelVerify().catch(() => {}));
@@ -205,12 +220,21 @@ export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html
   try {
     const r = await api.verifyImageFiles();
     prog.stop();
-    const n = r.changed.length;
+    const ids = [...r.changed, ...r.missing];
+    /** "Two hands and Harbour", "Two hands, Harbour, Gulls and 4 more". */
+    const named = (of: string[]) => {
+      const t = of.slice(0, 3).map((id) => `“${esc(title(id))}”`), rest = of.length - t.length;
+      if (rest) t.push(`${rest} more`);
+      return t.length > 1 ? `${t.slice(0, -1).join(", ")} and ${t[t.length - 1]}` : t[0];
+    };
     if (r.checked < r.total) notice(`<p>Verify stopped after ${r.checked} of ${r.total} image files.</p>`);
-    else if (!n) notice(`<p>All ${r.total} image files match the library.</p>`);
+    else if (!ids.length) notice(`<p>All ${r.total} image files match the library.</p>`);
     else
       notice(
-        `<p>${n} image ${n === 1 ? "file has" : "files have"} changed since ${n === 1 ? "it was" : "they were"} added. <button type="button" class="text-btn" data-show-refs="${esc(r.changed.join(" "))}">Show them</button></p>`,
+        `<p>${r.total - ids.length} of ${r.total} image files match the library.</p>` +
+          (r.changed.length ? `<p>Changed since ${r.changed.length === 1 ? "it was" : "they were"} added: ${named(r.changed)}.</p>` : "") +
+          (r.missing.length ? `<p>Missing, or can't be read: ${named(r.missing)}.</p>` : "") +
+          `<p>If you still have ${ids.length === 1 ? "the original, add it" : "the originals, add them"} again: Horus puts ${ids.length === 1 ? "it" : "them"} back in place. <button type="button" class="text-btn" data-show-refs="${esc(ids.join(" "))}">Show ${ids.length === 1 ? "it" : "them"}</button></p>`,
       );
   } catch (err) {
     prog.stop();
@@ -305,6 +329,7 @@ export function firstRun(
     $("#fr-demo-step").classList.toggle("is-off", S.mode === "open");
     el.querySelectorAll<HTMLButtonElement>(".fr-btn").forEach((b) => (b.disabled = S.busy));
   };
+  sync();
 
   if (askFindSimilar) {
     // R12: the download size (always the model's total), then the existing RAM line.

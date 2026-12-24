@@ -41,7 +41,17 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
   const life = new AbortController();
   const signal = life.signal;
   const say = noticeIn(document);
-  const S = { board: null as string | null, renaming: false, focusAfter: null as string | null, focusAct: null as string | null, lastDest: "" };
+  const S = {
+    board: null as string | null,
+    renaming: false,
+    focusAfter: null as string | null,
+    focusAct: null as string | null,
+    lastDest: "",
+    /** The picture the artist is on: the one Tab stop, and where Present starts (P2-1). */
+    at: null as string | null,
+    /** The only board that showed, deleted since: no other one opens by itself (P10-3). */
+    gone: null as string | null,
+  };
   root.innerHTML = `
     <div class="bd">
       <nav class="bd-list" aria-label="Boards"><div class="bd-items"></div>
@@ -55,6 +65,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
           <p class="bd-empty-hint">Name one in the list, or press <kbd>b</kbd> on any reference.</p>
         </div>
         <p class="bd-none none" hidden>Nothing on this board yet. In the Library, select pictures and press <kbd>b</kbd>.</p>
+        <p class="bd-choose none" hidden>Choose a board in the list.</p>
       </section>
     </div>`;
   const $ = <T extends Element = HTMLElement>(s: string) => root.querySelector<T>(s)!;
@@ -76,15 +87,35 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
       <span class="bd-tools"><button type="button" class="text-btn" data-act="open">Open</button><button type="button" class="text-btn" data-act="remove" aria-label="Remove ${esc(r.title)} from this board">Remove</button></span>`;
     return el;
   }
-  const grid = mountWindowedGrid<Reference>($(".bd-grid"), { items: [], tile: SIZES[size], gap: GAP, foot: FOOT, render: tile, key: (r) => r.id });
+  /** One Tab stop for all the pictures, with its own buttons; the arrows go from one to the next (P2-5). */
+  function marks(first: number) {
+    const tiles = [...root.querySelectorAll<HTMLElement>(".bd-tile")];
+    const stop = tiles.find((t) => t.dataset.id === S.at) ?? tiles.find((t) => +t.dataset.i! >= first);
+    for (const t of tiles) {
+      const at = t.dataset.id === S.at;
+      t.classList.toggle("is-at", at);
+      if (at) t.setAttribute("aria-current", "true");
+      else t.removeAttribute("aria-current");
+      for (const x of [t, ...t.querySelectorAll("button")]) x.tabIndex = t === stop ? 0 : -1;
+    }
+  }
+  const grid = mountWindowedGrid<Reference>($(".bd-grid"), { items: [], tile: SIZES[size], gap: GAP, foot: FOOT, render: tile, key: (r) => r.id, painted: marks });
+  function mark(id: string | null) {
+    if (S.at === id) return;
+    S.at = id;
+    marks(grid.first());
+  }
 
+  /** Rewrites the list; the keyboard stays on the board it was on (E1-1). */
   function renderList() {
     const nav = $(".bd-items");
+    const had = nav.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.board : undefined;
     nav.innerHTML = store.boards.length
       ? `<ul>${store.boards
           .map((b) => `<li><button type="button" class="bd-pick" data-board="${esc(b.id)}"${b.id === S.board ? ' aria-current="true"' : ""}><span>${esc(b.name)}</span> <span class="count">${members(b).length}</span></button></li>`)
           .join("")}</ul>`
       : `<p class="none">No boards yet.</p>`; // the main area says how to start one (design judgement #4)
+    if (had) nav.querySelector<HTMLElement>(`[data-board="${CSS.escape(had)}"]`)?.focus();
   }
 
   /** Rewrites the header; keyboard focus stays on the control it was on (by its data-act), or
@@ -100,10 +131,13 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
       return;
     }
     const scoped = store.scope === b.id;
-    head.innerHTML = `${S.renaming ? `<input class="bd-rename" type="text" aria-label="Board name" value="${esc(b.name)}">` : `<h2 class="bd-name">${esc(b.name)}</h2>`}
+    const typed = head.querySelector<HTMLInputElement>(".bd-rename")?.value; // a change elsewhere never drops it
+    const { renaming } = S;
+    S.renaming = false; // the old field leaves here, and that is not the artist leaving it
+    head.innerHTML = `${renaming ? `<input class="bd-rename" type="text" aria-label="Board name" value="${esc(typed ?? b.name)}">` : `<h2 class="bd-name">${esc(b.name)}</h2>`}
       <div class="bd-actions">
         <button type="button" class="text-btn bd-scope" data-act="scope" aria-pressed="${scoped}">Show only this board</button>
-        <button type="button" class="text-btn" data-act="present" aria-keyshortcuts="F5"${members(b).length ? "" : " disabled"}>Present</button>
+        <button type="button" class="text-btn" data-act="present" aria-keyshortcuts="F5" title="Full screen, from the marked picture (F5)"${members(b).length ? "" : " disabled"}>Present</button>
         <button type="button" class="text-btn" data-act="sort">Sort by name</button>
         <button type="button" class="text-btn" data-act="rename">Rename</button>
         <button type="button" class="text-btn" data-act="export">Export board to folder…</button>
@@ -113,22 +147,25 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
       <div class="bd-sizes" role="group" aria-label="Tile size">${Object.keys(SIZES)
         .map((k) => `<button type="button" class="text-btn" data-act="${k}" aria-pressed="${k === size}">${k[0].toUpperCase()}${k.slice(1)}</button>`)
         .join("")}</div>`;
-    if (S.renaming) {
+    S.renaming = renaming;
+    if (renaming) {
       const input = $<HTMLInputElement>(".bd-rename");
-      input.focus();
-      input.select();
+      if (typed === undefined || head.contains(active)) input.focus();
+      if (typed === undefined) input.select();
     } else if (want) head.querySelector<HTMLElement>(`[data-act="${want}"]`)?.focus();
   }
 
   function render() {
     const before = S.board;
-    if (!board()) S.board = store.boards[0]?.id ?? null;
-    if (S.board !== before) msg(""); // a delete prompt (or an error) belongs to the board it was for
+    if (!board()) S.board = S.gone ?? store.boards[0]?.id ?? null;
+    if (board()) S.gone = null; // chosen, or brought back by an undo
+    if (S.board !== before) (msg(""), (S.at = null)); // a delete prompt (or an error) belongs to the board it was for
     renderList();
     renderHead();
     $(".bd-empty").hidden = store.boards.length > 0;
     const refs = members(board());
     $(".bd-none").hidden = !board() || refs.length > 0;
+    $(".bd-choose").hidden = !!board() || !store.boards.length;
     const wasIn = $(".bd-grid").contains(document.activeElement);
     grid.update(refs);
     if (S.focusAfter != null) {
@@ -177,22 +214,36 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
   const remove = (id: string) => setMembers((b) => b.referenceIds.filter((x) => x !== id)); // hidden ids stay (M0a)
 
   let modal: { close(): void } | null = null;
-  /** From `id` (the first picture without one); closing goes back to the tile last shown, or to the
-   * button it was opened with. */
-  function present(id: string | null) {
+  /** From the marked picture (the first without one); closing marks the one last shown and goes to it,
+   * or back to the button it was opened with. */
+  function present() {
     const from = document.activeElement as HTMLElement | null;
     const act = from?.dataset.act; // the head may be written again meanwhile
-    modal = openPresent(api, store, members(board()).map((r) => r.id), id, (last) => {
+    modal = openPresent(api, store, members(board()).map((r) => r.id), S.at, (last) => {
+      mark(last);
       const back = act ? $(`.bd-head [data-act="${act}"]`) : null;
       if (back) back.focus();
       else focusTile(last);
     });
   }
-  // On the document: F5 works wherever the focus is in this view, and never reloads it.
+  // On the document: F5 works wherever the focus is in this view, and never reloads it. So do the
+  // arrows, unless a control has the focus: the marked picture may be scrolled out of sight.
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "F5" || e.defaultPrevented || document.body.dataset.view !== "boards") return;
+    if (e.defaultPrevented || document.body.dataset.view !== "boards") return;
+    if (e.key === "F5") {
+      e.preventDefault();
+      if (!document.querySelector('[aria-modal="true"]')) present();
+      return;
+    }
+    const t = e.target as Element;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(t === document.body || t.matches?.(".bd-tile")) || document.querySelector('[aria-modal="true"]')) return;
+    const ids = members(board()).map((r) => r.id), i = ids.indexOf(S.at ?? ""), last = ids.length - 1;
+    const page = (d: number) => Math.max(0, Math.min(last, i + d * grid.page()));
+    const to = ({ ArrowLeft: i - 1, ArrowRight: i + 1, ArrowUp: i - grid.cols(), ArrowDown: i + grid.cols(), Home: 0, End: last, PageUp: page(-1), PageDown: page(1) } as Record<string, number>)[e.key];
+    if (to === undefined) return;
     e.preventDefault();
-    if (!document.querySelector('[aria-modal="true"]')) present((document.activeElement as Element).closest<HTMLElement>(".bd-tile")?.dataset.id ?? null);
+    const id = ids[i < 0 ? 0 : to]; // the ends stay put
+    if (id) focusTile(id);
   }, { signal });
 
   async function exportBoard() {
@@ -223,16 +274,20 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     if ((e.target as Element).closest?.('#import-notice [data-act="reveal"]') && S.lastDest) void api.revealFolder(S.lastDest).catch(() => {});
   }, { signal });
 
-  function rename(name: string) {
+  /** Saves the typed name: Enter, Rename again, or leaving the field (P1-1). `act`: the button that
+   * has the keyboard after it. */
+  function keepName(act?: string) {
     const b = board();
-    if (!b) return;
+    const name = $<HTMLInputElement>(".bd-rename")?.value.trim() ?? "";
+    if (!b || !S.renaming) return;
+    const done = () => {
+      if (S.board === b.id) S.renaming = false;
+      if (act) S.focusAct = act;
+    };
+    if (name === b.name || (!name && act !== "rename")) return done(), renderHead();
     api.renameBoard(b.id, name).then(
-      (c) => {
-        S.renaming = false;
-        S.focusAct = "rename";
-        store.apply(c);
-      },
-      (err) => msg(boardErrorCopy(err, store, name)),
+      (c) => (done(), store.apply(c)),
+      (err) => msg(`${S.board === b.id ? "" : `${b.name} keeps its name. `}${boardErrorCopy(err, store, name)}`),
     );
   }
 
@@ -254,6 +309,8 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
 
   root.addEventListener("click", (e) => {
     const t = e.target as Element;
+    const wasRenaming = S.renaming;
+    if (t.closest("button")) keepName(t.closest<HTMLElement>(".bd-head [data-act]")?.dataset.act);
     if (t.closest(".bd-new")) return createEmpty();
     const pick = t.closest<HTMLElement>(".bd-pick");
     if (pick) {
@@ -268,7 +325,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     const id = t.closest<HTMLElement>(".bd-tile")?.dataset.id;
     if (act === "open" && id) deps.openReference(id);
     else if (act === "remove" && id) remove(id);
-    else if (act === "present") present(null);
+    else if (act === "present") present();
     else if (act === "sort") sortByName();
     else if (act in SIZES) {
       size = act as Size;
@@ -277,24 +334,43 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     }
     else if (act === "scope") store.setScope(store.scope === b.id ? null : b.id);
     else if (act === "rename") {
+      if (wasRenaming) return; // kept above
       S.renaming = true;
       renderHead();
     } else if (act === "export") void exportBoard();
     else if (act === "delete")
       msg(`Delete ${esc(b.name)}? You can undo this. <button type="button" class="text-btn" data-act="delete-yes" data-board="${esc(b.id)}">Delete</button> <button type="button" class="text-btn" data-act="delete-no">Cancel</button>`, true);
-    else if (act === "delete-no") msg("");
-    else if (act === "delete-yes") {
+    else if (act === "delete-no") {
+      msg("");
+      $<HTMLElement>('.bd-head [data-act="delete"]')?.focus(); // the button that was just there had the keyboard
+    } else if (act === "delete-yes") {
       msg("");
       if (t.closest<HTMLElement>("[data-board]")?.dataset.board !== b.id) return; // a stale prompt
-      api.deleteBoard(b.id).then((c) => store.apply(c), (err) => msg(boardErrorCopy(err, store, b.name)));
+      api.deleteBoard(b.id).then((c) => {
+        store.apply(c);
+        if (document.activeElement === document.body) ($<HTMLElement>(".bd-pick") ?? $<HTMLElement>(".bd-new-name")).focus();
+      }, (err) => msg(boardErrorCopy(err, store, b.name)));
     }
+  }, { signal });
+
+  // A button waits for the typed name until its click is done: writing the head again would swallow the click.
+  root.addEventListener("mousedown", (e) => {
+    if (S.renaming && (e.target as Element).closest("button")) e.preventDefault();
+  }, { signal });
+  root.addEventListener("focusout", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.classList.contains("bd-rename") && document.activeElement !== t) keepName(); // not when another window comes to the front
+  }, { signal });
+  root.addEventListener("focusin", (e) => {
+    const id = (e.target as Element).closest<HTMLElement>(".bd-tile")?.dataset.id;
+    if (id) mark(id);
   }, { signal });
 
   root.addEventListener("keydown", (e) => {
     const t = e.target as HTMLElement;
     if (t.classList.contains("bd-new-name") && e.key === "Enter" && !e.isComposing) return createEmpty();
     if (t.classList.contains("bd-rename")) {
-      if (e.key === "Enter" && !e.isComposing) rename((t as HTMLInputElement).value);
+      if (e.key === "Enter" && !e.isComposing) keepName("rename");
       else if (e.key === "Escape") {
         S.renaming = false;
         S.focusAct = "rename";
@@ -305,7 +381,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     const el = t.closest<HTMLElement>(".bd-tile");
     if (t === el && !e.altKey && !e.ctrlKey && !e.metaKey) {
       const id = el.dataset.id!;
-      const act = e.key === "Enter" ? () => present(id)
+      const act = e.key === "Enter" ? present
         : e.key === "Delete" || e.key === "Backspace" ? () => e.repeat || remove(id) // off this board only; it stays in the library. A held key takes one
         : letterOf(e) === "l" ? () => (modal = openLightboxWithPicker(api, store, id, { list: members(board()).map((r) => r.id), open: deps.openReference, onClose: focusTile }))
         : null;
@@ -319,7 +395,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
   root.addEventListener("dblclick", (e) => {
     const t = e.target as Element;
     const id = t.closest("button") ? undefined : t.closest<HTMLElement>(".bd-tile")?.dataset.id;
-    if (id) present(id);
+    if (id) (mark(id), present());
   }, { signal });
 
   // Reorder by drag: pointer events only, never HTML5 DnD (audit #2). A ghost follows the pointer,
@@ -337,6 +413,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
   };
   root.addEventListener("pointerdown", (e) => {
     const el = (e.target as Element).closest<HTMLElement>(".bd-tile");
+    if (!el && (e.target as Element).closest(".bd-grid")) mark(null); // blank space: none is marked
     if (!el || e.button !== 0 || (e.target as Element).closest("button")) return;
     el.setPointerCapture?.(e.pointerId);
     drag = { from: +el.dataset.i!, x: e.clientX, y: e.clientY, moved: false, ghost: null, line: null };
@@ -380,8 +457,9 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
   const unsubscribe = store.subscribe((c) => {
     if (c.reset) {
       modal?.close();
-      S.board = null;
+      S.board = S.at = S.gone = null;
     }
+    if (c.scopeCleared && !board()) S.gone = S.board;
     if (c.boards || c.references.length || c.removed.length || c.reset || c.scope || c.scopeCleared) render();
   });
   render();

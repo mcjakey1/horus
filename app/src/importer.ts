@@ -1,6 +1,6 @@
 // What an import says: its progress, its summary, and the notice box they stand in. Every way in
 // (drop, paste, the Inbox's and the status bar's buttons) goes through the queue in intake.ts.
-import type { Api, ImportReport, IntegrityReport, Skip } from "./api";
+import { type Api, IMAGE_EXTS, type ImportReport, type IntegrityReport, type Skip } from "./api";
 import { esc } from "./esc";
 import type { DupRow } from "./intake";
 import type { Store } from "./store";
@@ -27,8 +27,23 @@ const SYSTEM = /^(thumbs\.db|ehthumbs\.db|desktop\.ini|\.ds_store|\._.*)$/i;
 const ADVICE = /photoshop|cmyk tiff|password|too many pixels|too long|no size|no pages|no channels/i;
 const advice = (s: Skip) => ((s.kind === "unsupported" || s.kind === "unreadable") && ADVICE.test(s.detail) ? s.detail : null);
 
+/** What a skipped file is, where "not a type Horus reads" would be wrong or say too little (S6-4): an
+ * AVIF picture, a file called .jpg with something else inside (often a web page saved under that name),
+ * or a rare form of a type Horus does read. */
+type Kind = Skip["kind"] | "avif" | "misnamed" | "rare";
+function kindOf([path, s]: [string, Skip]): Kind {
+  if (s.kind !== "unsupported") return s.kind;
+  if (s.detail === "AVIF") return "avif";
+  if (!IMAGE_EXTS.includes(typeOf(path)?.toLowerCase() ?? "")) return s.kind;
+  return s.detail === "unrecognised file type" ? "misnamed" : "rare";
+}
+
 /** One file's reason, in the "Show files" list. */
-function reason(s: Skip): string {
+function reason([path, s]: [string, Skip]): string {
+  const kind = kindOf([path, s]);
+  if (kind === "avif") return "AVIF picture";
+  if (kind === "misnamed") return "holds no picture Horus can read";
+  if (kind === "rare") return advice(s) ?? "a rare form of its type";
   switch (s.kind) {
     case "tooLarge":
       return "larger than 500 MB";
@@ -61,12 +76,15 @@ function types(paths: string[]): string {
   return [...by].sort((a, b) => b[1] - a[1]).map(([x, k]) => `${k} ${x}`).join(", ");
 }
 /** One line per reason, with the way round it (p10). What needs attention comes first. */
-const SKIPPED: [Skip["kind"], (paths: string[]) => string][] = [
+const SKIPPED: [Kind, (paths: string[]) => string][] = [
   ["writeFailed", (p) => `${n(p.length, "file")} could not be saved in the library${names(p)}. Check that the disk has space and that the library folder can be written to.`],
   ["unreadable", (p) => `${n(p.length, "file")} could not be read${names(p)}. ${p.length === 1 ? "It" : "They"} may be damaged or only partly downloaded.`],
   ["tooLarge", (p) => `${n(p.length, "file is", "files are")} larger than 500 MB${names(p)}. Save a smaller copy and add that.`],
   ["raw", (p) => `${n(p.length, "camera RAW file has", "camera RAW files have")} no preview Horus can show (${types(p)}). Export JPEG or TIFF and add that.`],
   ["heic", (p) => `${n(p.length, "HEIC photo")} skipped. Horus can't read HEIC: export JPEG and add that.`],
+  ["avif", (p) => `${n(p.length, "AVIF picture")} skipped. Horus can't read AVIF: export JPEG or PNG and add that.`],
+  ["misnamed", (p) => `${n(p.length, "file is", "files are")} called ${[...new Set(p.map((x) => `.${typeOf(x)!.toLowerCase()}`))].join(" or ")} but ${p.length === 1 ? "holds" : "hold"} no picture Horus can read${names(p)}. Download ${p.length === 1 ? "it" : "them"} again.`],
+  ["rare", (p) => `${n(p.length, "file has", "files have")} a rare form that Horus can't read (${types(p)})${names(p)}. Export PNG or JPEG and add that.`],
   ["unsupported", (p) => `${n(p.length, "file is", "files are")} not a type Horus reads (${types(p)}). For a picture, export PNG or JPEG and add that. ${FORMATS}`],
   ["rawPaired", (p) => `${n(p.length, "RAW file was", "RAW files were")} left out, because the JPEG of the same shot was added.`],
   ["insideLibrary", (p) => `${n(p.length, "item is", "items are")} already inside the library folder${names(p)}.`],
@@ -95,24 +113,24 @@ export function summaryHTML(r: ImportReport): string {
     had ? `${n(had, "file was", "files were")} already in the library` : "",
     skipped.length ? `${n(skipped.length, "file")} skipped` : "",
   ].filter(Boolean);
-  if (r.cancelled) parts.push("Cancelled: the rest was not imported"); // Plan 6 D15
+  if (r.cancelled && r.left !== 0) parts.push(`Cancelled: ${r.left ? n(r.left, "file was", "files were") : "the rest was"} not imported`); // Plan 6 D15
   const lines: string[] = [];
   if (restored) lines.push(`${n(restored, "picture was", "pictures were")} in the Trash and ${restored === 1 ? "is" : "are"} back, with tags, notes and board places.`);
   for (const [kind, line] of SKIPPED) {
-    const paths = skipped.filter(([, s]) => s.kind === kind && !advice(s)).map(([p]) => p);
+    const paths = skipped.filter((f) => kindOf(f) === kind && !advice(f[1])).map(([p]) => p);
     if (paths.length) lines.push(line(paths));
   }
   for (const why of new Set(skipped.flatMap(([, s]) => advice(s) ?? []))) {
     const paths = skipped.filter(([, s]) => advice(s) === why).map(([p]) => p);
     lines.push(`${n(paths.length, "file")} skipped${names(paths)} (${why}).`);
   }
-  const files = skipped.map(([p, why]): [string, string] => [p, reason(why)]);
+  const files = skipped.map((f): [string, string] => [f[0], reason(f)]);
   const rest = new Map<string, string[]>(); // a warning this copy has no words for keeps its own
   const warned = WARNED.map(() => [] as string[]);
   let mended = 0;
   for (const [p, why] of r.warnings ?? []) {
     if (/back in place/.test(why)) {
-      mended++; // a duplicate whose stored file was gone: good news, not a fault of this file
+      mended++; // a duplicate whose stored file was gone or changed: good news, not a fault of this file
       continue;
     }
     const k = WARNED.findIndex(([re]) => re.test(why));
@@ -122,7 +140,7 @@ export function summaryHTML(r: ImportReport): string {
   }
   warned.forEach((paths, k) => paths.length && lines.push(WARNED[k][1](paths)));
   for (const [why, paths] of rest) lines.push(`${n(paths.length, "picture")} added with a warning${names(paths)} (${why}).`);
-  if (mended) lines.push(`${n(mended, "picture")} in the library had lost ${mended === 1 ? "its" : "their"} image file. It is back.`);
+  if (mended) lines.push(`${n(mended, "picture")} in the library had a missing or changed image file. ${mended === 1 ? "It is" : "They are"} right again.`);
   const line = parts.length ? parts.join(" · ") : restored ? "" : "Nothing to import.";
   return (
     (line ? `<p>${esc(line)}</p>` : "") +
@@ -143,7 +161,7 @@ export function intakeHTML(r: ImportReport, { dups, similar = [] }: Found, saved
     savedNote != null
       ? `<p class="intake-saved">Note saved: “${esc(savedNote)}”</p>`
       : r.added.length
-        ? `<form class="intake-note" data-intake-note><input name="note" type="text" maxlength="200" autocomplete="off" aria-label="Note for the new references" placeholder="Add a short note (optional)"><button type="submit" class="text-btn">Save note</button></form>`
+        ? `<form class="intake-note" data-intake-note><input name="note" type="text" autocomplete="off" aria-label="Note for the new references" placeholder="Add a short note (optional)"><button type="submit" class="text-btn">Save note</button></form>`
         : "";
   // s1: both pictures are named, and a repeated frame can stand as its own.
   const rows = dups
@@ -278,10 +296,19 @@ export function importProgress(root: ParentNode, api: Api): { readonly cancelled
   };
 }
 
-/** Wires the notice's Dismiss; returns `say`. */
+/** Wires the notice's Dismiss, which gives the keyboard back to where it came from; returns `say`. */
 export function mountNotice(root: HTMLElement, signal?: AbortSignal): (html: string) => void {
+  const notice = root.querySelector<HTMLElement>("#import-notice")!;
+  let from: HTMLElement | null = null;
+  notice.addEventListener("focusin", (e) => {
+    const t = e.relatedTarget as HTMLElement | null;
+    if (t && !notice.contains(t)) from = t;
+  }, { signal });
   root.addEventListener("click", (e) => {
-    if ((e.target as Element).closest("#import-dismiss")) root.querySelector<HTMLElement>("#import-notice")!.hidden = true;
+    if (!(e.target as Element).closest("#import-dismiss")) return;
+    const had = notice.contains(document.activeElement);
+    notice.hidden = true;
+    if (had) (from?.isConnected ? from : root.querySelector<HTMLElement>(".tab.is-on"))?.focus();
   }, { signal });
   return noticeIn(root);
 }

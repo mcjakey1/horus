@@ -33,6 +33,8 @@ export type PickerOpts = {
    * says whether they were saved: a refusal keeps the panel as it is. */
   onApply?(tags: NewTag[]): Promise<boolean>;
   onDone?: () => void;
+  /** Ctrl+Enter: the picture is tagged, and the next one wanted (O1-1). Instead of `onDone`. */
+  onNext?: () => void;
   /** Every close (Esc, `close()`, its reference removed), once. */
   onClose?: () => void;
 };
@@ -65,7 +67,7 @@ export function mountPicker(
     <div class="pk-grid"></div>
     <div class="pk-form-slot"></div>
     <div class="pk-bar"><div class="pk-domainrow" hidden></div>
-    <div class="pk-foot"><p class="pk-msg" role="status"></p><button type="button" class="pk-apply">Apply</button></div></div>
+    <div class="pk-foot"><p class="pk-msg" role="status"></p>${opts.onNext ? `<p class="pk-tip">Ctrl+Enter also goes to the next picture</p>` : ""}<button type="button" class="pk-apply" aria-keyshortcuts="Enter${opts.onNext ? " Control+Enter" : ""}">Apply</button></div></div>
     <div class="pk-chips" role="group" aria-label="Tags on this reference"></div>`;
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => el.querySelector<T>(s)!;
   const opsEl = $(".pk-ops"), search = $<HTMLInputElement>(".pk-search"), grid = $(".pk-grid"), domainRow = $(".pk-domainrow");
@@ -82,6 +84,7 @@ export function mountPicker(
     branch: new Map<string, string>(), // operation and technique (`keyOf`) → the domain branch picked when asked
     form: false,
     busy: false, // an addTags or addTechnique is in flight
+    next: false, // go on when it is saved
     demo: [] as DemoExample[],
     closed: false,
   };
@@ -144,7 +147,7 @@ export function mountPicker(
   }
 
   function exampleHTML(t: Technique) {
-    return examplesFor(store.refs.values(), t.id, 2, S.demo)
+    return examplesFor([...store.refs.values()].filter((r) => store.inScope(r.id)), t.id, 2, S.demo)
       .map((x) =>
         x.kind === "library"
           ? `<span class="pk-ex"><img src="${esc(api.assetUrl(x.ref.thumb256))}" alt="${esc(x.ref.title)}" loading="lazy"></span>`
@@ -264,7 +267,7 @@ export function mountPicker(
     setQuery("");
     // In the Inbox the next key is usually →: take focus off the search so it reaches the Inbox.
     if (had) focusOps();
-    opts.onDone?.();
+    (S.next ? opts.onNext : opts.onDone)?.();
   }
 
   /** Applies a command's Change, then `after`. `done`: it was the tagging itself. */
@@ -291,8 +294,9 @@ export function mountPicker(
     else say(`Couldn't save: ${err}`);
   }
 
-  function send(tags: NewTag[]) {
+  function send(tags: NewTag[], next = false) {
     if (S.busy || !tags.length) return;
+    S.next = next;
     lastOp = tags[tags.length - 1].operationId;
     if (opts.onApply) {
       S.busy = true;
@@ -312,17 +316,17 @@ export function mountPicker(
   }
 
   /** Enter: the ticked set, else the highlighted card, else a partial tag for the operation. */
-  function apply() {
+  function apply(next = false) {
     if (S.form) return;
-    if (S.ticks.length) return send(S.ticks);
+    if (S.ticks.length) return send(S.ticks, next);
     const vis = visible();
     const h = hiIndex();
     if (h >= 0 && h < vis.length) {
       const t = tagFor(vis[h]);
-      return t ? send([t]) : say("Choose a domain first.");
+      return t ? send([t], next) : say("Choose a domain first.");
     }
     if (h >= 0 && showNew()) return openForm();
-    if (S.op) send([{ operationId: S.op }]);
+    if (S.op) send([{ operationId: S.op }], next);
   }
 
   /** A double click: this card, with anything ticked. */
@@ -413,8 +417,8 @@ export function mountPicker(
     if (!S.op) pickOp(lastOp && hasOp(lastOp) ? lastOp : ops[0].id);
     syncApply();
     slot.innerHTML = `<form class="pk-form">
-      <label>Name <input name="name" type="text" required maxlength="80" autocomplete="off" value="${esc(S.q.trim())}"></label>
-      <label>One-line description <input name="description" type="text" maxlength="200" autocomplete="off"></label>
+      <label>Name <input name="name" type="text" required autocomplete="off" value="${esc(S.q.trim())}"></label>
+      <label>One-line description <input name="description" type="text" autocomplete="off"></label>
       <p class="pk-later">Only a name is needed. You can move it later in the Tree.</p>
       <fieldset class="pk-where"><legend>What does it do?</legend>${ops
         .map((o) => `<label><input type="radio" name="operation" value="${esc(o.id)}"${o.id === S.op ? " checked" : ""}><span>${esc(opLabel(tax(), o.id).plain)}<small>${esc(o.description)}</small></span></label>`)
@@ -448,7 +452,10 @@ export function mountPicker(
     const domainId = val("domain");
     if (!techName || S.busy || !S.op) return;
     if (!domainId) return say("This operation has no domains yet.");
+    if (techName.length > 80) return say("That name is too long: 80 characters at most."); // said, never cut (O4-2)
+    if (val("description").length > 200) return say("That description is too long: 200 characters at most.");
     S.busy = true;
+    S.next = false;
     const operationId = S.op;
     const made = { name: techName, description: val("description"), operationId, domainId };
     if (!opts.onApply) return void run(api.addTechnique(made, withRegion({ refId: opts.refId })), true);
@@ -483,7 +490,8 @@ export function mountPicker(
 
   el.addEventListener("keydown", (e) => {
     pointer = false;
-    if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+Z and the IME pass through
+    const next = (e.ctrlKey || e.metaKey) && e.key === "Enter" && !!opts.onNext;
+    if (e.isComposing || ((e.ctrlKey || e.metaKey) && !next) || e.altKey) return; // Ctrl+Z and the IME pass through
     const t = e.target as HTMLElement;
     const text = isTextEntry(t);
     if (e.key === "Escape") {
@@ -516,7 +524,7 @@ export function mountPicker(
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      return apply();
+      return apply(next);
     }
     if (e.key === " " && !text) {
       if (t.matches('input[type="radio"]')) return; // Space picks the domain radio

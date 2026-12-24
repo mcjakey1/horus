@@ -20,7 +20,7 @@ function setup() {
   const store = createStore(view("D:/A"), tax);
   const reset = vi.spyOn(store, "reset");
   const notice = vi.fn();
-  const btn = document.getElementById("library-menu")!;
+  const btn = document.querySelector<HTMLButtonElement>("#library-menu")!;
   const menu = mountLibraryMenu(btn, api, store, notice);
   const item = (k: string) => document.querySelector<HTMLButtonElement>(`[data-lib="${k}"]`)!;
   return { api, store, reset, notice, btn, menu, item };
@@ -121,8 +121,8 @@ describe("Library menu", () => {
     const store = createStore(view("D:/A"), tax);
     const notice = noticeIn(document.body);
     const intake = wireIntake(null, document, { api, store, notice, openPicker: () => {} });
-    const btn = document.getElementById("library-menu")!;
-    mountLibraryMenu(btn, api, store, notice, intake.idle);
+    const btn = document.querySelector<HTMLButtonElement>("#library-menu")!;
+    mountLibraryMenu(btn, api, store, notice, intake);
     const png = (n: string) => new File([new Uint8Array([1])], n, { type: "image/png" });
     for (const n of ["one.png", "two.png"]) {
       const e = new Event("paste", { bubbles: true, cancelable: true });

@@ -2,7 +2,7 @@
 // matches; one selection and one set of actions for all of them. The Inbox part (SPEC §5) is the
 // references with no tags, derived from the store and never stored, tagged one by one with the
 // picker docked beside the grid. A just-tagged item stays, marked "tagged", until the artist moves
-// on (Review Focus 3); ← and → move, and never wrap.
+// on (Review Focus 3); ← and → move, and never wrap. "Show only this board" limits every part but the Trash.
 import type { Api, Change, NewTag, Reference, Tag } from "../api";
 import { mountBoardMenu } from "../boards/menu";
 import { askFirst } from "../confirm";
@@ -32,6 +32,12 @@ const EMPTY: Record<Mode, string> = {
   all: "No pictures yet. Drop, paste or open a folder to add references.",
   trash: "The Trash is empty.",
   matches: "None of these pictures are in the library now.",
+};
+/** The same while only one board shows (P10-2). */
+const ONLY = {
+  inbox: (board: string) => `No picture on the board “${board}” is without a tag.`,
+  all: (board: string) => `The board “${board}” has no pictures yet.`,
+  matches: (board: string) => `None of these pictures are on the board “${board}”.`,
 };
 /** What each part of the switch lists, and what "in order" means there. */
 const LABEL: Record<Mode, [grid: string, order: string]> = {
@@ -91,7 +97,7 @@ export type Library = {
   focus(i: number): void;
   /** The Inbox, at this reference. */
   focusId(id: string): void;
-  /** The view is shown again: the Inbox starts at its first item, the rest stay as they were. */
+  /** The view is shown again, where the artist left it. */
   enter(): void;
   /** A search's matches, best first; `label` is what was searched. */
   showMatches(ids: string[], label: string): void;
@@ -106,12 +112,12 @@ export function mountInbox(
 ): Library {
   const doc = root.ownerDocument;
   const seg = (m: Mode, name: string) =>
-    `<button type="button" class="lib-seg" data-mode="${m}" aria-pressed="false">${name} <span class="count" data-n></span></button>`;
+    `<button type="button" class="lib-seg" data-mode="${m}" aria-pressed="false"><span class="lib-segname">${name}</span> <span class="count" data-n></span></button>`;
   const act = (k: string, name: string, keys = "") =>
     `<button type="button" class="text-btn" data-act="${k}"${keys ? ` aria-keyshortcuts="${keys}"` : ""}>${name}</button>`;
   root.innerHTML = `<header class="inbox-head">
       <h2 class="inbox-title">Library</h2>
-      <div class="lib-segs" role="group" aria-label="Show">${seg("inbox", "Inbox")}${seg("all", "All")}${seg("trash", "Trash")}${seg("matches", "Matches")}</div>
+      <div class="lib-segs" role="group" aria-label="Show">${seg("inbox", "Inbox")}${seg("all", "All")}${seg("trash", "Trash")}${seg("matches", "Matches")}<button type="button" class="text-btn lib-unmatch" data-act="unmatch" aria-label="Take the matches away" title="Take the matches away" hidden>×</button></div>
       <label class="lib-sort">Sort by <select data-sort><option value="date"></option><option value="name">Name</option><option value="folder">Folder</option></select></label>
       <div class="inbox-actions">${act("dups", "Find duplicates…")}<button type="button" class="text-btn" data-intake="files">Add images…</button><button type="button" class="text-btn" data-intake="folder" title="${esc(FORMATS)}">Add folder…</button></div>
     </header>
@@ -147,17 +153,19 @@ export function mountInbox(
 
   // ---------- the list ----------
   let binned = new Map<string, Reference>();
-  const item = (id: string): Reference | undefined => (S.mode === "trash" ? binned.get(id) : store.refs.get(id));
+  const here = (id: string): Reference | undefined => (store.inScope(id) ? store.refs.get(id) : undefined);
+  const item = (id: string): Reference | undefined => (S.mode === "trash" ? binned.get(id) : here(id));
+  const everyone = () => [...store.refs.values()].filter((r) => store.inScope(r.id));
 
   function derive() {
     binned = new Map(store.trash.map((t) => [t.reference.id, t.reference]));
-    S.sel = prune(S.sel, (id) => !!item(id)); // undone away, trashed or restored
+    S.sel = prune(S.sel, (id) => !!item(id)); // undone away, trashed, restored or off the scoped board
     let refs: Reference[];
     if (S.mode === "trash") refs = [...binned.values()];
-    else if (S.mode === "matches") refs = (S.matches?.ids ?? []).flatMap((id) => store.refs.get(id) ?? []);
-    else if (S.mode === "all") refs = [...store.refs.values()];
+    else if (S.mode === "matches") refs = (S.matches?.ids ?? []).flatMap((id) => here(id) ?? []);
+    else if (S.mode === "all") refs = everyone();
     // The current and selected items keep their place while they are tagged.
-    else refs = [...store.refs.values()].filter((r) => !r.tags.length || r.id === S.sel.cur || S.sel.ids.has(r.id));
+    else refs = everyone().filter((r) => !r.tags.length || r.id === S.sel.cur || S.sel.ids.has(r.id));
     if (S.sort !== "date") refs.sort(S.sort === "name" ? byName : byFolder);
     S.list = refs.map((r) => r.id);
     return refs;
@@ -170,7 +178,12 @@ export function mountInbox(
     b.classList.toggle("is-sel", on);
     b.classList.toggle("is-cur", on && id === S.sel.cur);
     b.setAttribute("aria-selected", String(on));
-    b.tabIndex = id === (S.sel.cur ?? S.list[0]) ? 0 : -1;
+  }
+  /** One Tab stop: the current picture, or the first in sight while there is none there. */
+  function stop(first: number) {
+    const tiles = [...gridEl.querySelectorAll<HTMLElement>(".inbox-tile")];
+    const at = tiles.find((b) => b.dataset.id === S.sel.cur) ?? tiles.find((b) => b.dataset.id === S.list[first]);
+    for (const b of tiles) b.tabIndex = b === at ? 0 : -1;
   }
   function tile(r: Reference): HTMLElement {
     const b = document.createElement("button");
@@ -188,7 +201,7 @@ export function mountInbox(
     paintTile(b);
     return b;
   }
-  const grid = mountWindowedGrid<Reference>(gridEl, { items: [], tile: TILE, gap: GAP, foot: FOOT, render: tile, key: (r) => r.id });
+  const grid = mountWindowedGrid<Reference>(gridEl, { items: [], tile: TILE, gap: GAP, foot: FOOT, render: tile, key: (r) => r.id, painted: stop });
   let painted: Reference[] = [];
   let paintedMode: Mode = "inbox";
 
@@ -196,28 +209,32 @@ export function mountInbox(
   function render() {
     const refs = derive();
     if (S.mode === paintedMode && refs.length === painted.length && refs.every((r, i) => r === painted[i]))
-      gridEl.querySelectorAll<HTMLElement>(".inbox-tile").forEach(paintTile);
+      (gridEl.querySelectorAll<HTMLElement>(".inbox-tile").forEach(paintTile), stop(grid.first()));
     else {
       painted = refs;
       paintedMode = S.mode;
       grid.update(refs);
     }
     const inbox = store.inbox().length;
-    const counts: Record<Mode, number> = { inbox, all: store.refs.size, trash: store.trash.length, matches: S.matches?.ids.filter((id) => store.refs.has(id)).length ?? 0 };
+    const counts: Record<Mode, number> = { inbox, all: store.scope === null ? store.refs.size : everyone().length, trash: store.trash.length, matches: S.matches?.ids.filter(here).length ?? 0 };
     root.querySelectorAll<HTMLElement>("[data-mode]").forEach((b) => {
       const m = b.dataset.mode as Mode;
       b.setAttribute("aria-pressed", String(m === S.mode));
       b.hidden = m === "matches" && !S.matches;
       b.querySelector("[data-n]")!.textContent = String(counts[m]);
-      if (m === "matches") b.title = S.matches ? `Matches for “${S.matches.label}”` : "";
+      if (m === "matches") b.querySelector(".lib-segname")!.textContent = b.title = S.matches ? `Matches for “${S.matches.label}”` : "Matches";
     });
+    $(".lib-unmatch").hidden = !S.matches;
     const badge = doc.getElementById("inbox-count");
     if (badge) badge.textContent = String(inbox);
     const [label, order] = LABEL[S.mode];
     gridEl.setAttribute("aria-label", S.mode === "matches" ? `${label} for ${S.matches!.label}` : label);
     $("[data-sort] option").textContent = order;
     const empty = !S.list.length;
-    $(".inbox-empty").textContent = EMPTY[S.mode];
+    const only = S.mode === "trash" ? undefined : store.boards.find((b) => b.id === store.scope);
+    $(".inbox-empty").innerHTML = only
+      ? `${esc(ONLY[S.mode as keyof typeof ONLY](only.name))} <button type="button" class="text-btn" data-scope-clear>Show all pictures</button>`
+      : esc(EMPTY[S.mode]);
     $(".inbox-empty").hidden = $(".inbox-void").hidden = !empty;
     $(".inbox-formats").hidden = S.mode === "trash" || S.mode === "matches";
     gridEl.hidden = empty;
@@ -276,9 +293,9 @@ export function mountInbox(
 
   // ---------- selecting ----------
   const tileOf = (id: string | null) => (id ? gridEl.querySelector<HTMLElement>(`.inbox-tile[data-id="${CSS.escape(id)}"]`) : null);
-  /** The current tile, or the switch when there is none: never `<body>`. */
+  /** The current tile, else the first in sight, or the switch when there is none: never `<body>`. */
   function focusTile() {
-    const id = S.sel.cur ?? S.list[0];
+    const id = S.sel.cur ?? S.list[grid.first()];
     if (id) grid.scrollTo(S.list.indexOf(id));
     (tileOf(id ?? null) ?? $(`[data-mode="${S.mode}"]`)).focus({ preventScroll: true });
   }
@@ -289,11 +306,13 @@ export function mountInbox(
   function dock(focus: () => void = focusTile) {
     menu?.close();
     if (S.mode === "inbox" && S.sel.ids.size === 1) {
-      deps.openPicker({ refId: [...S.sel.ids][0], inbox: true });
+      deps.openPicker({ refId: [...S.sel.ids][0], inbox: true, onNext });
       if (dockEl.querySelector(".pk-card.is-ticked")) return;
     } else deps.closePicker();
     focus();
   }
+
+  const onNext = () => step(1, "select"); // Ctrl+Enter in the picker (O1-1)
 
   function choose(sel: Sel) {
     S.sel = sel;
@@ -302,11 +321,19 @@ export function mountInbox(
     dock();
   }
 
+  /** Home, End, Page Up and Page Down: a picture is chosen there, as by the arrows (E1-3). */
+  function jump(key: string, how: "select" | "extend" | "look") {
+    const last = S.list.length - 1, i = S.sel.cur ? S.list.indexOf(S.sel.cur) : -1, from = i < 0 ? grid.first() : i;
+    const to = Math.max(0, Math.min(last, key === "Home" ? 0 : key === "End" ? last : from + (key === "PageDown" ? grid.page() : -grid.page())));
+    if (last < 0) return;
+    if (i < 0) choose(only(S.list[to]));
+    else if (to !== i) step(to - i, how);
+  }
   /** `d` steps from the current item; the ends stay put. */
   function step(d: number, how: "select" | "extend" | "look") {
     const i = S.sel.cur ? S.list.indexOf(S.sel.cur) : -1;
     const j = i + d;
-    if (i < 0 && S.list.length) return choose(only(S.list[0])); // nothing current yet: start at the first
+    if (i < 0 && S.list.length) return choose(only(S.list[grid.first()])); // nothing current yet: start with what is in sight
     if (i < 0 || j < 0 || j >= S.list.length) return;
     const id = S.list[j];
     if (how === "look") {
@@ -326,7 +353,7 @@ export function mountInbox(
     const ids = S.list.filter((id) => kept.has(id)); // what both parts show stays selected
     S.sel = ids.length ? { ids: new Set(ids), cur: ids[0], anchor: ids[0] } : NONE;
     noteTags();
-    gridEl.scrollTop = 0;
+    grid.scrollTo(0);
     render();
   }
 
@@ -359,7 +386,7 @@ export function mountInbox(
     const ids = live().map((r) => r.id);
     if (!ids.length) return;
     menu?.close();
-    if (ids.length === 1) return deps.openPicker({ refId: ids[0], ...(S.mode === "inbox" ? { inbox: true } : {}) });
+    if (ids.length === 1) return deps.openPicker({ refId: ids[0], ...(S.mode === "inbox" ? { inbox: true, onNext } : {}) });
     deps.openPicker({
       refId: ids[0],
       title: `Tag ${pics(ids.length)}`,
@@ -477,6 +504,12 @@ export function mountInbox(
     clear: () => choose({ ...S.sel, ids: new Set() }),
     open: () => S.sel.cur && deps.openReference?.([...S.sel.ids][0]),
     lightbox: () => openLb([...S.sel.ids][0]),
+    unmatch: () => {
+      if (S.mode === "matches") setMode("all"); // what was selected stays selected
+      S.matches = null;
+      render();
+      dock();
+    },
     dups: () => {
       menu?.close();
       modal = openDuplicates(api, store);
@@ -533,6 +566,7 @@ export function mountInbox(
     if (mod && (e.shiftKey || !onGrid)) return;
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") return take(() => step(e.key === "ArrowRight" ? 1 : -1, how));
     if (onGrid && (e.key === "ArrowDown" || e.key === "ArrowUp")) return take(() => step(e.key === "ArrowDown" ? grid.cols() : -grid.cols(), how));
+    if (onGrid && /^(Home|End|Page(Up|Down))$/.test(e.key)) return take(() => jump(e.key, how));
     if (onGrid && mod && e.key === " " && S.sel.cur) return take(() => choose(toggle(S.sel, S.sel.cur!)));
     if (mod) return;
     if (e.key === "Escape" && S.sel.ids.size) return take(ACTS.clear);
@@ -562,6 +596,10 @@ export function mountInbox(
     if (c.trash) hideTrashNotice();
     render();
     noteTags();
+    if (!c.scope && !c.scopeCleared) return;
+    if (doc.body.dataset.view === "inbox") return enter(); // the button that did it may be gone
+    menu?.close();
+    deps.closePicker(); // its picture may be off the board now
   });
   render();
 
@@ -576,17 +614,25 @@ export function mountInbox(
     deps.closePicker();
   }
   const focus = (i: number) => inboxAt(() => S.list[Math.max(0, Math.min(S.list.length - 1, i))]);
+  /** By id, not index: a retained tagged item shifts indexes (fix round 1, I1). */
+  const focusId = (id: string) => inboxAt(() => (S.list.includes(id) ? id : S.list[0]));
+  function enter() {
+    if (S.mode !== "inbox" || S.sel.ids.size > 1) return render(), focusTile();
+    // The Inbox goes on where it was (O9-1), or with the next picture if that one was tagged meanwhile.
+    const next = S.list.slice(Math.max(0, S.list.indexOf(S.sel.cur ?? ""))).find((id) => !store.refs.get(id)?.tags.length);
+    if (next) focusId(next);
+    else focus(0);
+  }
 
   return {
     focus,
-    /** By id, not index: a retained tagged item shifts indexes (fix round 1, I1). */
-    focusId: (id) => inboxAt(() => (S.list.includes(id) ? id : S.list[0])),
-    enter() {
-      if (S.mode === "inbox") return focus(0);
-      render();
-      focusTile();
+    focusId(id) {
+      if (!store.inScope(id)) store.setScope(null); // asked for by name: it must show
+      focusId(id);
     },
+    enter,
     showMatches(ids, label) {
+      if (ids.some((id) => store.refs.has(id) && !store.inScope(id))) store.setScope(null);
       S.matches = { ids: [...new Set(ids)], label };
       if (S.mode === "matches") S.sel = NONE;
       setMode("matches");

@@ -29,12 +29,18 @@ export function digitOf(e: KeyboardEvent): number | null {
   return m ? +m[1] : null;
 }
 
+/** Ctrl+Z may change something in a view that is not showing: `#did`, in the status bar, says what (O8-1). */
 export function wireUndoKeys(doc: Document, api: Api, store: Store, notice: (html: string) => void): () => void {
   // M4: a refusal is said in plain words, but never over a save-failed notice.
   const refused = (what: string) => (err: unknown) => {
     if (doc.querySelector("#import-notice:not([hidden]) [data-save-failed]")) return; // a dismissed one may go
     notice(`<p>Couldn't ${what}: ${esc(String(err).replace(/\.$/, ""))}.</p>`);
   };
+  const say = (text: string) => {
+    const did = doc.querySelector("#did");
+    if (did) did.textContent = text;
+  };
+  const off = store.subscribe(() => say("")); // true only until the next change
   const onKey = (e: KeyboardEvent) => {
     if (e.isComposing) return; // the IME owns the keys mid-composition
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -45,8 +51,14 @@ export function wireUndoKeys(doc: Document, api: Api, store: Store, notice: (htm
     if (doc.querySelector('[role="alertdialog"]')) return; // the save dialog is up: nothing changes behind it
     e.preventDefault();
     // "Nothing to undo" is an empty Change, not a refusal: only real errors reach `refused`.
-    (redo ? api.redo() : api.undo()).then((c) => store.apply(c), refused(redo ? "redo" : "undo"));
+    (redo ? api.redo() : api.undo()).then((c) => {
+      store.apply(c);
+      say(c.step ? `${redo ? "Redone" : "Undone"}: ${c.step}` : `Nothing to ${redo ? "redo" : "undo"}.`);
+    }, refused(redo ? "redo" : "undo"));
   };
   doc.addEventListener("keydown", onKey);
-  return () => doc.removeEventListener("keydown", onKey);
+  return () => {
+    off();
+    doc.removeEventListener("keydown", onKey);
+  };
 }

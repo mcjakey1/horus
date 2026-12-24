@@ -128,6 +128,8 @@ function fakeApi(): Api {
     emptyTrash: vi.fn(),
     addRepeats: vi.fn(),
     cropReference: vi.fn(),
+    moveRegion: vi.fn(),
+    showMenu: vi.fn(async () => {}),
     findDuplicates: vi.fn(),
     mergeReferences: vi.fn(),
     lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 300, height: 400, originalWidth: 300, originalHeight: 400, alpha: false })),
@@ -153,7 +155,7 @@ function fakeApi(): Api {
     appVersion: vi.fn(async () => "1.0.0"),
     noticesPath: vi.fn(async () => "C:/Horus/THIRD_PARTY_NOTICES.md"),
     openPath: vi.fn(async () => {}),
-    verifyImageFiles: vi.fn(async () => ({ changed: [], checked: 0, total: 0 })),
+    verifyImageFiles: vi.fn(async () => ({ changed: [], missing: [], checked: 0, total: 0 })),
     cancelVerify: vi.fn(async () => {}),
     onVerifyProgress: vi.fn(async () => () => {}),
     onImportProgress: vi.fn(async () => () => {}),
@@ -1036,7 +1038,7 @@ describe("Reference view", () => {
     await settle();
     vi.mocked(api.related).mockClear();
     const q = $<HTMLInputElement>("#q");
-    vi.mocked(api.search).mockResolvedValue(found([{ kind: "reference", id: "b" }]));
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "reference", id: "b", field: "title" }]));
     q.value = "plate b";
     q.dispatchEvent(new Event("input"));
     await settle();
@@ -1200,7 +1202,7 @@ describe("Reference view", () => {
   });
 
   it("s3: choosing a result leaves the search box, so the next key is a shortcut", async () => {
-    await searchFor("plate b", [{ kind: "reference", id: "b" }]);
+    await searchFor("plate b", [{ kind: "reference", id: "b", field: "title" }]);
     press("Enter");
     await settle();
     expect(document.activeElement).not.toBe($("#q"));
@@ -1227,18 +1229,18 @@ describe("Reference view", () => {
   });
 
   it("d3 d9: the Reference view gives search its board, and says which field matched", async () => {
-    store.apply({ ...none, references: [{ ...B, creator: "Claude Monet", folder: "Harbour/night" }], boards: [{ id: "bd", name: "Night", referenceIds: ["b"] }] });
+    store.apply({ ...none, references: [{ ...B, creator: "Claude Monet", folder: "Harbour/night", note: "Gulls at dusk" }], boards: [{ id: "bd", name: "Night", referenceIds: ["b"] }] });
     store.setScope("bd");
-    await searchFor("monet", [{ kind: "reference", id: "b" }]);
+    await searchFor("monet", [{ kind: "reference", id: "b", field: "creator" }]);
     expect(api.search).toHaveBeenLastCalledWith("monet", "bd");
     const why = () => $('#q-results li[data-r="b"] small').textContent;
     expect(why()).toBe("artist: Claude Monet");
-    await searchFor("harbour", [{ kind: "reference", id: "b" }]);
+    await searchFor("harbour", [{ kind: "reference", id: "b", field: "folder" }]);
     expect(why()).toBe("folder: Harbour/night");
-    await searchFor("plate b", [{ kind: "reference", id: "b" }]);
+    await searchFor("plate b", [{ kind: "reference", id: "b", field: "title" }]);
     expect(why()).toBe("title");
-    await searchFor("sil", [SIL, { kind: "reference", id: "b" }]);
-    expect(why()).toBe("tagged Silhouette");
+    await searchFor("gulls", [SIL, { kind: "reference", id: "b", field: "note" }]);
+    expect(why()).toBe("note: Gulls at dusk");
   });
 
   it("t4: a tag chip and its region box light each other", () => {
@@ -1268,7 +1270,7 @@ describe("Reference view", () => {
       expect(document.querySelector(panel)).toBeNull();
       expect($("#pane-ranked").hidden).toBe(false);
       press(k);
-      await searchFor("plate a", [{ kind: "reference", id: "a" }]); // the picture already open
+      await searchFor("plate a", [{ kind: "reference", id: "a", field: "title" }]); // the picture already open
       $('#q-results li[data-r="a"]').click();
       expect(document.querySelector(panel)).toBeNull();
     }
@@ -1598,7 +1600,7 @@ describe("board scope in the Reference view", () => {
 
   it("search reference hits keep only members", async () => {
     await scope(["a"]);
-    vi.mocked(api.search).mockResolvedValueOnce(found([{ kind: "reference", id: "b" }, { kind: "reference", id: "a" }]));
+    vi.mocked(api.search).mockResolvedValueOnce(found([{ kind: "reference", id: "b", field: "title" }, { kind: "reference", id: "a", field: "title" }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "plate";
     q.dispatchEvent(new Event("input"));

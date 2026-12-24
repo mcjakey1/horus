@@ -9,8 +9,8 @@ import { clipLabel, mountCanvasOrFallback, type Scene, type SceneEdge, type Scen
 import { blockTech, labelRows, layoutTree, type Placed } from "../graph/layout-tree";
 import { canvasKeys, move } from "../graph/navigate";
 import { createScene } from "../graph/scene";
-import { buildTaxGraph, type TaxGraph, type TaxNode } from "../graph/taxgraph";
-import { opInk, opLabel } from "../ops";
+import { buildTaxGraph, nameOf, type TaxGraph, type TaxNode } from "../graph/taxgraph";
+import { opInk } from "../ops";
 import type { ViewHandle } from "../views";
 import { renderInspector, sayError, selectionOf } from "./inspector";
 
@@ -49,17 +49,23 @@ function layoutBranch(g: TaxGraph): Placed {
   return p;
 }
 
-/** One branch on its own: its operation, its techniques, and their pictures on the scoped board. */
+/** One branch on its own: its operation, its techniques, and the pictures tagged under it on the
+ * scoped board, each with the region it has here. A technique may be under other branches too (F8-1). */
 function oneBranch(g: TaxGraph, branch: string, inScope: (refId: string) => boolean): TaxGraph {
   const b = g.nodes.get(branch) as Extract<TaxNode, { kind: "branch" }>;
   const out: TaxGraph = { nodes: new Map(), children: new Map() };
-  const add = (id: string, kids: string[]) => out.nodes.set(id, g.nodes.get(id)!) && out.children.set(id, kids);
-  add(`op:${b.opId}`, [branch]);
+  const add = (n: TaxNode, kids: string[]) => out.nodes.set(n.id, n) && out.children.set(n.id, kids);
+  add(g.nodes.get(`op:${b.opId}`)!, [branch]);
   const techs = g.children.get(branch) ?? [];
-  add(branch, techs);
-  for (const t of techs) {
-    const refs = (g.children.get(t) ?? []).filter((id) => inScope((g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>).refId)).slice(0, ZOOM_REFS);
-    add(t, refs);
+  add(b, techs);
+  for (const id of techs) {
+    const t = g.nodes.get(id) as Extract<TaxNode, { kind: "tech" }>;
+    const refs = (g.children.get(id) ?? []).flatMap((r): TaxNode[] => {
+      const n = g.nodes.get(r) as Extract<TaxNode, { kind: "ref" }>;
+      const via = n.vias.find((v) => v.branchId === b.branchId);
+      return via && inScope(n.refId) ? [{ ...n, via }] : [];
+    }).slice(0, ZOOM_REFS);
+    add({ ...t, parents: [b.branchId], count: t.by.get(b.branchId) ?? 0 }, refs.map((r) => r.id));
     refs.forEach((r) => add(r, []));
   }
   return out;
@@ -102,10 +108,12 @@ export function mountTree(
   host.innerHTML = `<div class="tree-main">
     <div class="tree-bar"><button class="text-btn tree-whole">Whole tree</button><button class="text-btn tree-all" aria-pressed="${showAllSession}">Show all references</button></div>
     <div class="tree-stage"></div>
+    <p class="sr-only" aria-live="polite" data-live></p>
   </div><aside class="insp" aria-label="Inspector"></aside>`;
   const stage = host.querySelector<HTMLElement>(".tree-stage")!;
   const insp = host.querySelector<HTMLElement>(".insp")!;
   const allBtn = host.querySelector<HTMLButtonElement>(".tree-all")!;
+  const live = host.querySelector<HTMLElement>("[data-live]")!; // the drawing itself says nothing to a screen reader (E2-2)
   const life = new AbortController();
   let scene: Scene | null = null;
   let dead = false;
@@ -160,7 +168,7 @@ export function mountTree(
     const view = (drawn = zoomed && g.nodes.has(zoomed) ? oneBranch(g, zoomed, s.inScope) : g);
     const placed = view === g ? layoutTree(g) : layoutBranch(view);
     const rows = labelRows(view, placed); // labels on 3 staggered rows in each band (I1)
-    const path = pathOf(g, sel);
+    const path = pathOf(sel && view.nodes.has(sel) ? view : g, sel);
     const ink = path.op ? opInk(s.tax, path.op).base : HAIR;
     const colorOf = (id: string) => (path.op && path.ids.has(id) ? ink : OFF); // a technique with no branch has no path ink
     const opOfBranch = (b: string) => s.tax.branches.find((x) => x.id === b)?.operationId ?? "";
@@ -178,11 +186,8 @@ export function mountTree(
           outline: { region: n.via.region ?? WHOLE, color: opInk(s.tax, opOfBranch(n.via.branchId)).base, state: n.via.state },
         });
       } else {
-        const label = n.kind === "op" ? opLabel(s.tax, n.opId).plain
-          : n.kind === "branch" ? (s.tax.domains.find((d) => d.id === n.domainId)?.name ?? n.domainId)
-          : (s.tax.techniques.find((t) => t.id === n.techId)?.name ?? n.techId);
         nodes.push({
-          id: n.id, kind: n.kind, x, y, size: SIZE[n.kind], color: n.kind === "op" ? opInk(s.tax, n.opId).base : colorOf(n.id), label: clipLabel(label) + more(n),
+          id: n.id, kind: n.kind, x, y, size: SIZE[n.kind], color: n.kind === "op" ? opInk(s.tax, n.opId).base : colorOf(n.id), label: clipLabel(nameOf(s, n)) + more(n),
           labelRow: rows.get(n.id)! * (view === g ? 1 : ZOOM_ROWS),
         });
       }
@@ -257,6 +262,7 @@ export function mountTree(
     }
     sel = id;
     render();
+    live.textContent = sel ? nameOf(data.get(), g.nodes.get(sel)!) : "";
   }
 
   function zoomTo(id: string) {

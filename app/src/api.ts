@@ -84,8 +84,9 @@ export type LibraryView = {
   integrity?: IntegrityReport | null;
 };
 
-/** Plan 6 Task 4: Help > Verify image files… `changed`: reference ids whose file no longer matches. */
-export type VerifyReport = { changed: string[]; checked: number; total: number };
+/** Help > Verify image files…, as reference ids. `changed`: the file isn't the one that was added;
+ * `missing`: it is gone or can't be read. */
+export type VerifyReport = { changed: string[]; missing: string[]; checked: number; total: number };
 
 /** Plan 6 Task 4: the Help menu's items, as Rust emits them on `menu://action`. */
 export type MenuId = "play-intro" | "about" | "verify";
@@ -163,6 +164,8 @@ export type Change = {
   trash?: TrashItem[] | null;
   /** Every reference in library order, set only when one came back before the end of it. */
   order?: string[] | null;
+  /** What an undo or redo was about, such as "tags on 12 pictures"; null when there was nothing to do. */
+  step?: string | null;
   canUndo: boolean;
   canRedo: boolean;
 };
@@ -198,6 +201,8 @@ export type ImportReport = {
   warnings?: [string, string][];
   /** Plan 6 D15: Cancel stopped it between files; what was imported before stays. */
   cancelled?: boolean;
+  /** How many files it had not reached then. */
+  left?: number;
   /** Were in the Trash: brought back with their tags. */
   restored?: string[];
   /** [new id, existing id]: a different file with the same pixels. Both are kept. */
@@ -312,6 +317,8 @@ export interface Api {
   emptyTrash(ids: string[]): Promise<Change>;
   /** The same picture again as a reference of its own (a repeated frame), one undo step. */
   addRepeats(items: { refId: string; title: string; folder?: string }[]): Promise<Change>;
+  /** These tags' region, moved or resized: one undo step. */
+  moveRegion(refId: string, tagIds: string[], region: Region): Promise<Change>;
   /** Saves the region as a new picture linked to its source; `Change.created` is its id. */
   cropReference(refId: string, region: Region, title: string): Promise<Change>;
   /** Compares every picture; changes nothing. */
@@ -364,6 +371,8 @@ export interface Api {
   /** Any two visible references, with no minimum-score cut. */
   scorePair(a: string, b: string): Promise<Scored>;
   lightboxSource(refId: string): Promise<LightboxSource>;
+  /** The window's own menu bar, which Windows keeps over a full screen: off while presenting. */
+  showMenu(on: boolean): Promise<void>;
   /** The intake queue went busy or drained: a close waits while it is busy (R2). */
   intakeBusy(busy: boolean): Promise<void>;
   /** The save-failure dialog's "Try again"; on success Rust closes the window. */
@@ -395,7 +404,7 @@ export interface Api {
 }
 
 /** What the picker offers; `import.rs` decides by content. */
-const IMAGE_EXTS = [
+export const IMAGE_EXTS = [
   "jpg", "jpeg", "png", "webp", "tif", "tiff", "gif", "bmp", "tga", "hdr", "exr", "psd", "psb", "svg", "pdf",
   "nef", "dng", "cr2", "cr3", "arw", "raf", "orf", "rw2", "pef", "srw",
 ];
@@ -431,6 +440,7 @@ export const tauriApi: Api = {
   restoreReferences: (ids) => invoke("restore_references", { ids }),
   emptyTrash: (ids) => invoke("empty_trash", { ids }),
   addRepeats: (items) => invoke("add_repeats", { items }),
+  moveRegion: (refId, tagIds, region) => invoke("move_region", { refId, tagIds, region }),
   cropReference: (refId, region, title) => invoke("crop_reference", { refId, region, title }),
   findDuplicates: () => invoke("find_duplicates"),
   mergeReferences: (keepId, dropIds) => invoke("merge_references", { keepId, dropIds }),
@@ -464,6 +474,7 @@ export const tauriApi: Api = {
   exportBoard: (boardId, dest) => invoke("export_board", { boardId, dest }),
   scorePair: (a, b) => invoke("score_pair", { a, b }),
   lightboxSource: (refId) => invoke("lightbox_source", { refId }),
+  showMenu: (on) => invoke("show_menu", { on }),
   intakeBusy: (busy) => invoke("intake_busy", { busy }),
   retrySave: () => invoke("retry_save"),
   exitWithoutSaving: () => invoke("exit_without_saving"),

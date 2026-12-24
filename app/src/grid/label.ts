@@ -4,9 +4,13 @@ import type { Reference } from "../api";
 import { esc } from "../esc";
 
 const TAIL = 8;
+/** Hebrew, Arabic and their neighbours: the end of the text stands on the left. */
+const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
 
-/** Two spans: the first gives way to an ellipsis (CSS), the last `TAIL` characters never do. */
+/** Two spans: the first gives way to an ellipsis (CSS), the last `TAIL` characters never do. Side by
+ * side they would scramble right-to-left text (S6-1): that stays whole, and its end gives way. */
 export function midHTML(text: string): string {
+  if (RTL.test(text)) return `<span class="mid"><bdi class="mid-a">${esc(text)}</bdi></span>`;
   const c = [...text];
   const cut = c.length > TAIL * 2 ? c.length - TAIL : c.length;
   const tail = c.slice(cut).join("");

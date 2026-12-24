@@ -2,9 +2,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../index.html?raw";
 import type { Api, Change, ImportReport, ImportResult, Skip } from "./api";
-import { clearOnUndo, integrityHTML, markImport, mountImport, noticeIn, summaryHTML } from "./importer";
+import { clearOnUndo, integrityHTML, markImport, mountNotice, noticeIn, summaryHTML } from "./importer";
+import { wireIntake } from "./intake";
 import { createStore } from "./store";
 
+const tax = { operations: [], domains: [], branches: [], techniques: [], branchTechniques: [] };
+const lib = { root: "C:\\lib", references: [], links: [], boards: [], warning: null, taxonomyReadOnly: false };
 const text = (h: string) => {
   const d = document.createElement("div");
   d.innerHTML = h;
@@ -121,17 +124,20 @@ describe("importer", () => {
       pickImages: vi.fn(async () => ["C:/in/x.jpg"]),
       importPaths: vi.fn(async () => result),
       openLibrary: vi.fn(),
+      intakeBusy: vi.fn(async () => {}),
       onImportProgress: vi.fn(async () => () => {}),
     } as unknown as Api;
-    const onChange = vi.fn();
-    mountImport(document.body, api, { libraryRoot: () => "C:\\lib", onChange });
+    const store = createStore(lib, tax);
+    const onChange = vi.spyOn(store, "apply");
+    const off = wireIntake(null, document, { api, store, notice: mountNotice(document.body), openPicker: () => {} });
     // Design review F9: "Add", as in the Inbox.
     expect([...document.querySelectorAll("[data-import]")].map((b) => b.textContent)).toEqual(["Add images…", "Add folder…"]);
     document.querySelector<HTMLButtonElement>('[data-import="files"]')!.click();
     await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(change));
     expect(api.importPaths).toHaveBeenCalledWith(["C:/in/x.jpg"]);
     expect(api.openLibrary).not.toHaveBeenCalled();
-    expect(document.querySelector("#import-notice")!.textContent).toContain("Added 1 to the Inbox");
+    await vi.waitFor(() => expect(document.querySelector("#import-notice")!.textContent).toContain("Added 1 to the Inbox"));
+    off();
   });
 
   it("shows Importing N of M with a Cancel button, and says what a cancel left out (D15)", async () => {
@@ -143,8 +149,9 @@ describe("importer", () => {
       importPaths: vi.fn(() => new Promise<ImportResult>((r) => (finish = r))),
       onImportProgress: vi.fn(async (cb: typeof progress) => ((progress = cb), unlisten)),
       cancelImport: vi.fn(async () => {}),
+      intakeBusy: vi.fn(async () => {}),
     } as unknown as Api;
-    mountImport(document.body, api, { libraryRoot: () => "C:\\lib", onChange: vi.fn() });
+    const off = wireIntake(null, document, { api, store: createStore(lib, tax), notice: mountNotice(document.body), openPicker: () => {} });
     document.querySelector<HTMLButtonElement>('[data-import="files"]')!.click();
     const notice = document.querySelector<HTMLElement>("#import-notice")!;
     await vi.waitFor(() => expect(api.importPaths).toHaveBeenCalled());
@@ -163,12 +170,13 @@ describe("importer", () => {
     cancel.click();
     expect(api.cancelImport).toHaveBeenCalledTimes(1);
     expect(cancel.disabled).toBe(true);
-    finish({ report: { added: ["a", "b"], duplicates: [], skipped: [], cancelled: true }, change: { references: [], removed: [], canUndo: true, canRedo: false } });
+    finish({ report: { added: ["a", "b"], duplicates: [], skipped: [], cancelled: true, left: 3 }, change: { references: [], removed: [], canUndo: true, canRedo: false } });
     await vi.waitFor(() => expect(notice.textContent).toContain("Added 2 to the Inbox"));
-    expect(notice.textContent).toContain("Cancelled: the rest was not imported");
+    expect(notice.textContent).toContain("Cancelled: 3 files were not imported");
     expect(notice.querySelector("[data-cancel]")).toBeNull();
     expect(slot.childNodes).toHaveLength(0);
     expect(unlisten).toHaveBeenCalled();
+    off();
   });
 });
 
@@ -176,8 +184,6 @@ describe("an import notice after an undo (D9)", () => {
   beforeEach(() => {
     document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
   });
-  const tax = { operations: [], domains: [], branches: [], techniques: [], branchTechniques: [] };
-  const lib = { root: "C:\lib", references: [], links: [], boards: [], warning: null, taxonomyReadOnly: false };
   const undo = (removed: string[]) => ({ references: [], removed, canUndo: false, canRedo: true });
 
   it("goes when an undo removes what it reported, and stays for anything else", () => {

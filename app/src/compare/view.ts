@@ -227,15 +227,15 @@ export function mountCompare(
       e.stopPropagation();
       return exit();
     }
-    if (e.key === "v") (toggleValue(), syncValue());
-    else if (e.key === "x") swap();
+    if (letterOf(e) === "v") (toggleValue(), syncValue());
+    else if (letterOf(e) === "x") swap();
     else if (letterOf(e) === "p") {
       // Both together, to compare the movement.
       const on = !motions.a?.on() && !motions.b?.on();
       motions.a?.set(on);
       motions.b?.set(on);
     }
-    else if (e.key === "l" || e.key === "L") openLb();
+    else if (letterOf(e) === "l") openLb();
   }, { signal });
   el.addEventListener("click", (e) => {
     const t = e.target as Element;

@@ -1,5 +1,6 @@
 // Plan 4 Task 5: the board scope in the footer (#board-scope). "Show only this board" is view
 // state; when a change removes the scoped board, the store clears the scope and this says so.
+// Every `[data-scope-clear]` button, wherever it is, shows everything again.
 import { esc } from "../esc";
 import type { Store } from "../store";
 
@@ -15,9 +16,9 @@ export function mountScopeStatus(el: HTMLElement, store: Store): () => void {
     el.hidden = !el.textContent;
   }
   const onClick = (e: Event) => {
-    if ((e.target as Element).closest("[data-scope-clear]")) store.setScope(null);
+    if ((e.target as Element).closest?.("[data-scope-clear]")) store.setScope(null);
   };
-  el.addEventListener("click", onClick);
+  document.addEventListener("click", onClick);
   const unsubscribe = store.subscribe((c) => {
     if (c.scopeCleared) removed = scoped;
     else if (c.scope || c.reset) removed = null;
@@ -29,6 +30,6 @@ export function mountScopeStatus(el: HTMLElement, store: Store): () => void {
   render();
   return () => {
     unsubscribe();
-    el.removeEventListener("click", onClick);
+    document.removeEventListener("click", onClick);
   };
 }

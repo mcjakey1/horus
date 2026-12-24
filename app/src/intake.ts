@@ -113,7 +113,12 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
       const [x, y] = [store.refs.get(a), store.refs.get(b)];
       return x && y ? [[nameAmong(x, [y]), nameAmong(y, [x])]] : [];
     });
-    deps.notice(intakeHTML(report, { dups: dupRows(report, store, meta, again), similar }, saved));
+    // New pictures are on no board yet, so under "Show only this board" the Library doesn't show them.
+    const only = report.added.some((id) => !store.inScope(id)) && store.boards.find((b) => b.id === store.scope);
+    deps.notice(
+      intakeHTML(report, { dups: dupRows(report, store, meta, again), similar }, saved) +
+        (only ? `<p>Horus shows only the board “${esc(only.name)}” now. <button type="button" class="text-btn" data-scope-clear>Show all</button></p>` : ""),
+    );
     for (const d of lists()) d.open = was.get(d.dataset.keep) ?? d.open;
     if (had) (notice!.querySelector<HTMLElement>("[data-dup-again]") ?? notice!.querySelector<HTMLElement>("#import-dismiss"))?.focus();
     markImport(doc, report.added); // an undo of this import clears it (D9)
@@ -151,7 +156,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     const progress = importProgress(doc, api); // "Importing N of M" and Cancel (Plan 6 D15)
     const all: ImportReport = { added: [], duplicates: [], skipped: [], warnings: [], restored: [], similar: [] };
     try {
-      for (const step of steps) {
+      for (const [k, step] of steps.entries()) {
         const r = await step();
         store.apply(r.change);
         all.added.push(...r.report.added);
@@ -162,6 +167,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
         all.similar!.push(...(r.report.similar ?? []));
         if (r.report.cancelled || progress.cancelled) {
           all.cancelled = true; // the rest of this intake stays out too
+          if (r.report.left !== undefined) all.left = r.report.left + steps.length - 1 - k; // one picture a step
           break;
         }
       }
@@ -282,9 +288,10 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
 
   const unsubscribe = store.subscribe((c) => {
     if (c.reset) last = null; // the old library's ids mean nothing now
-    // An undone "Add anyway" can be offered again, while its summary is on show.
+    // While its summary is on show: an undone "Add anyway" can be offered again, and the scope is what it says.
     const notice = doc.querySelector<HTMLElement>("#import-notice");
-    if (last && notice?.dataset.kind === "import" && !notice.hidden && [...last.again.values()].some((id) => c.removed.includes(id))) render();
+    const undone = last && [...last.again.values()].some((id) => c.removed.includes(id));
+    if (last && notice?.dataset.kind === "import" && !notice.hidden && (undone || c.scope || c.scopeCleared)) render();
   });
 
   async function thenSwitch(job: () => Promise<void>) {

@@ -622,6 +622,18 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     })
     : null;
   resize?.observe(host);
+  // The window went to a sharper screen, or the scaling changed (E6-1): draw at its resolution, names too.
+  const watchDpr = () => {
+    if (typeof matchMedia !== "function") return;
+    matchMedia(`(resolution: ${globalThis.devicePixelRatio || 1}dppx)`).addEventListener("change", () => {
+      app.renderer.resolution = globalThis.devicePixelRatio || 1;
+      app.resize();
+      clearObjs();
+      redraw();
+      watchDpr();
+    }, { once: true, signal });
+  };
+  watchDpr();
   // I1: a lost context shows the fallback sentence over this view only; a restore rebuilds.
   const unwireContext = wireContextLoss(canvas, host, {
     lost: () => {

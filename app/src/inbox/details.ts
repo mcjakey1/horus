@@ -4,15 +4,14 @@
 import type { Api, FieldPatch, Reference } from "../api";
 import { esc } from "../esc";
 import { holdModal } from "../modal";
-import { isWebUrl } from "../reference/details";
+import { dropTyped, isWebUrl } from "../reference/details";
 import type { Store } from "../store";
 
 type Key = "creator" | "year" | "credit" | "sourceUrl" | "note";
-/** Label, and the cap Rust enforces (`Field::cap` in edit.rs). */
-const FIELDS: [Key, string, number?][] = [
-  ["creator", "Creator", 120],
-  ["year", "Year", 40],
-  ["credit", "Credit", 400],
+const FIELDS: [Key, string][] = [
+  ["creator", "Creator"],
+  ["year", "Year"],
+  ["credit", "Credit"],
   ["sourceUrl", "Source link"],
   ["note", "Note"],
 ];
@@ -36,8 +35,8 @@ export function openBulkDetails(refs: Reference[], api: Api, store: Pick<Store, 
     <div class="st-head"><h1 class="st-title" id="bd-heading">${many ? `Details of ${refs.length} pictures` : `Details of ${esc(refs[0].title)}`}</h1></div>
     <div class="st-section dt-body">
       ${many ? `<p class="dt-hint">Only the fields you change are saved, on all ${refs.length}.</p>` : ""}
-      ${FIELDS.map(([k, label, max]) => {
-        const attrs = `id="bd-${k}" name="${k}"${max ? ` maxlength="${max}"` : ""}${was[k] === null ? ` placeholder="Several values"` : ""}`;
+      ${FIELDS.map(([k, label]) => {
+        const attrs = `id="bd-${k}" name="${k}"${was[k] === null ? ` placeholder="Several values"` : ""}`;
         const input = k === "note" || k === "credit" ? `<textarea ${attrs} rows="3">${esc(was[k] ?? "")}</textarea>` : `<input ${attrs} type="text" value="${esc(was[k] ?? "")}">`;
         const clear = was[k] === null ? `<button type="button" class="text-btn dt-clear" data-clear="${k}" aria-pressed="false" aria-label="Clear ${label} on all ${refs.length}">Clear on all ${refs.length}</button>` : "";
         return `<div class="dt-row"><label for="bd-${k}">${label}</label>${input}${clear}</div>`;
@@ -67,14 +66,18 @@ export function openBulkDetails(refs: Reference[], api: Api, store: Pick<Store, 
     el.remove();
     onClose();
   };
-  const release = holdModal(el, close);
+  const changed = (k: Key) => field(k).value !== start[k] || cleared(k); // a mixed field left empty is not a change
+  const leave = async () => {
+    if (!FIELDS.some(([k]) => changed(k)) || (await dropTyped())) close();
+  };
+  const release = holdModal(el, () => void leave());
 
   async function save() {
     if (saving) return;
     const patch: FieldPatch = {};
     for (const [k] of FIELDS) {
       const v = field(k).value;
-      if (v !== start[k] || cleared(k)) patch[k] = v.trim() ? v : null; // a mixed field left empty is not a change
+      if (changed(k)) patch[k] = v.trim() ? v : null;
     }
     if (patch.sourceUrl && !isWebUrl(patch.sourceUrl)) {
       err.textContent = "A source is a web address, starting with https or http.";
@@ -98,7 +101,7 @@ export function openBulkDetails(refs: Reference[], api: Api, store: Pick<Store, 
   el.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (e.isComposing) return;
-    if (e.key === "Escape") return (e.preventDefault(), close());
+    if (e.key === "Escape") return (e.preventDefault(), void leave());
     if (e.key === "Enter" && (e.target as Element).tagName === "INPUT") return (e.preventDefault(), void save());
   });
   el.addEventListener("input", (e) => {

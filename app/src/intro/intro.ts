@@ -15,7 +15,8 @@ export function playIntro(root: HTMLElement, opts: { reducedMotion: boolean }): 
   const el = document.createElement("div");
   el.className = opts.reducedMotion ? "intro is-still" : "intro";
   el.setAttribute("role", "img");
-  el.setAttribute("aria-label", "Horus. Your references, and why they connect.");
+  const go = opts.reducedMotion ? "Press a key or click to go on." : ""; // it stays until then (E5-1)
+  el.setAttribute("aria-label", `Horus. Your references, and why they connect. ${go}`.trim());
   // "The first specimen" (DESIGN.md "Intro card"; Task 4 design pass, pending the user's
   // approval). Every ink, place and delay is keyed off data-op in styles.css (no style=: CSP).
   el.innerHTML = `<div class="intro-frame">
@@ -30,7 +31,8 @@ export function playIntro(root: HTMLElement, opts: { reducedMotion: boolean }): 
     <ul class="intro-ops">
       <li data-op="diff">Stand out</li><li data-op="group">Hold together</li><li data-op="seq">Lead the eye</li><li data-op="infer">Make them think</li>
     </ul>
-    <p class="intro-note">A starting set. Rename them or add your own.</p>
+    <p class="intro-note">A starting set. Rename them or add your own.</p>${go && `
+    <p class="intro-go">${go}</p>`}
   </div>`;
   root.append(el);
   return new Promise((resolve) => {

@@ -101,8 +101,9 @@ export function mountReference(
   const arrivalOf = (ref: Reference, via: string | null) =>
     ref.tags.find((t) => via && t.techniqueId === via) ?? ref.tags.find((t) => t.techniqueId) ?? ref.tags[0] ?? null;
 
-  /** `keepFilter`: opened from the filtered Ranked list (or Back to it), which must stay as it was. */
-  function show(id: string, { push = true, via = null as string | null, keepFilter = false } = {}) {
+  /** `keepFilter`: opened from the filtered Ranked list (or Back to it), which must stay as it was.
+   * `take`: opened from elsewhere, so the picture gets the keyboard. */
+  function show(id: string, { push = true, via = null as string | null, keepFilter = false, take = false } = {}) {
     const ref = store.refs.get(id);
     if (!ref) return;
     if (picker && picker.el.dataset.ref !== id) closePicker();
@@ -126,7 +127,7 @@ export function mountReference(
       const list = await related;
       if (mine !== S.nav) return;
       S.related = list;
-      paintFocus(ref);
+      paintFocus(ref, take);
     };
     if (first) void paint();
     else {
@@ -138,8 +139,9 @@ export function mountReference(
     opts.onShow?.(id);
   }
 
-  function paintFocus(ref: Reference) {
+  function paintFocus(ref: Reference, take = false) {
     const spec = $("#specimen")!;
+    const held = take || (document.activeElement !== document.body && root.contains(document.activeElement));
     spec.style.setProperty("--ar", String(aspect(ref)));
     // A drop here is "Tag like this" for this reference (Task 9). On #specimen, not #plate: the
     // region boxes lie over the plate, so the drop's hit-test lands on a .box (Task 12 item 4).
@@ -163,6 +165,7 @@ export function mountReference(
     // Review Focus 5: a focused reference outside the scoped board stays focused, marked.
     offBoard.hidden = store.inScope(ref.id);
     spec.classList.remove("is-leaving");
+    if (held && document.activeElement === document.body) spec.focus({ preventScroll: true }); // the button that opened it was drawn anew (E1-1)
     redraw();
   }
 
@@ -212,10 +215,12 @@ export function mountReference(
     redraw();
   }
 
+  /** Where Back goes: never to a picture off the scoped board (P10-4). */
+  const before = () => S.trail.filter((id) => store.refs.has(id) && store.inScope(id)).pop();
   function renderBack() {
     const back = $<HTMLButtonElement>("#back")!;
-    const last = S.trail[S.trail.length - 1];
-    back.disabled = !S.trail.length;
+    const last = before();
+    back.disabled = !last;
     $("#back-label")!.textContent = last ? `Back to ${store.refs.get(last)?.title ?? ""}` : "Back";
   }
 
@@ -348,8 +353,7 @@ export function mountReference(
         linked
           .map(({ link, other, score }) => {
             const r = store.refs.get(other)!;
-            const sc = score === undefined ? `<small>not related by technique</small>` : fmt(score);
-            return `<button class="row linked" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}"><span class="t">${rowPic(r)}</span><span><b title="${esc(r.title)}">${esc(r.title)}</b><small>“${esc(link.why)}”</small>${store.inScope(r.id) ? "" : `<small class="off-board-note">Not on this board</small>`}</span><span class="sc">${sc}</span></button>`;
+            return `<button class="row linked" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}"><span class="t">${rowPic(r)}</span><span><b title="${esc(r.title)}">${esc(r.title)}</b><small>“${esc(link.why)}”</small>${score === undefined ? `<small>not related by technique</small>` : ""}${store.inScope(r.id) ? "" : `<small class="off-board-note">Not on this board</small>`}</span><span class="sc">${score === undefined ? "" : fmt(score)}</span></button>`;
           })
           .join("")
       : "";
@@ -585,7 +589,7 @@ export function mountReference(
       const ids = (showRefs.dataset.showRefs ?? "").split(" ").filter((id) => store.refs.has(id));
       opts.onNavigate?.();
       selectPane("ranked");
-      return rerank({ ...noFilter(), refs: ids, refsLabel: "Changed since added" }, () => $('.m-tab[data-pane="ranked"]'));
+      return rerank({ ...noFilter(), refs: ids, refsLabel: "Changed or missing image files" }, () => $('.m-tab[data-pane="ranked"]'));
     }
     const recover = target.closest<HTMLButtonElement>("[data-recover]");
     if (recover) {
@@ -627,8 +631,10 @@ export function mountReference(
     if (el && !el.contains(e.relatedTarget as Node | null)) unhot();
   }, { signal });
   $("#back")!.addEventListener("click", () => {
-    const id = S.trail.pop();
-    if (id) show(id, { push: false, keepFilter: true });
+    const id = before();
+    if (!id) return;
+    S.trail = S.trail.slice(0, S.trail.lastIndexOf(id));
+    show(id, { push: false, keepFilter: true });
   }, { signal });
   $("#theme")!.addEventListener("click", () => {
     const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -720,7 +726,7 @@ export function mountReference(
     // R5: search works from any view; onNavigate (the shell's select("reference")) runs first.
     // The search box has been left (search.ts): focus lands beside the results, so the view's keys work.
     onTechnique: (id) => (opts.onNavigate?.(), applyFilter(id), $<HTMLElement>('.m-tab[data-pane="ranked"]')?.focus()),
-    onReference: (id) => (opts.onNavigate?.(), closePanels(), show(id)),
+    onReference: (id) => (opts.onNavigate?.(), closePanels(), show(id, { take: true })),
     // Read on each keystroke: Find similar can turn on or off while the view is up.
     get similar() {
       return opts.similar?.();
@@ -742,6 +748,8 @@ export function mountReference(
     picker?.close();
     picker = null;
   }
+  /** A panel gives the keyboard back to what had it: with nothing, to the button that opens it (E1-1). */
+  const lend = (b: HTMLElement) => document.activeElement === document.body && b.focus({ preventScroll: true });
   function openPicker() {
     const ref = focusRef();
     if (!ref) return;
@@ -752,6 +760,7 @@ export function mountReference(
     closePicker();
     linkEditor?.close();
     boardMenu?.close();
+    lend(tagOpen);
     // Docked in the margin, for the whole image: an already-tagged reference can gain a tag too.
     const mine = mountPicker($(".margin")!, api, store, {
       refId: ref.id,
@@ -781,6 +790,7 @@ export function mountReference(
     linkEditor?.close();
     boardMenu?.close();
     closePicker(); // one docked panel in the margin at a time
+    lend(handle);
     const mine = mountLinkEditor($(".margin")!, api, store, { fromRef: ref.id, ...o });
     linkEditor = mine;
   }
@@ -853,6 +863,7 @@ export function mountReference(
     boardMenu?.close();
     linkEditor?.close();
     closePicker(); // one docked panel in the margin at a time
+    lend($(".boards-open")!);
     boardMenu = mountBoardMenu($(".margin")!, api, store, ref.id);
   }
   actions.insertAdjacentHTML("beforeend", `<button type="button" class="boards-open" aria-keyshortcuts="b">Boards…</button>`);
@@ -950,7 +961,7 @@ export function mountReference(
     try {
       const c = await api.trashReferences([ref.id]);
       // Back to where the artist came from; from nowhere, on to the next picture (or the one before).
-      if (S.focus === ref.id && !S.trail.some((id) => id !== ref.id && store.refs.has(id))) S.trail = [ids[at + 1] ?? ids[at - 1]].filter(Boolean);
+      if (S.focus === ref.id && !S.trail.some((id) => id !== ref.id && store.refs.has(id) && store.inScope(id))) S.trail = [ids[at + 1] ?? ids[at - 1]].filter(Boolean);
       store.apply(c);
       const boards = names.length ? ` It is off the board${names.length > 1 ? "s" : ""} ${names.join(", ")} too.` : "";
       if (!said.querySelector("[data-save-failed]") || said.hidden) // never over a save-failure notice (the Library's check)
@@ -1004,6 +1015,8 @@ export function mountReference(
 
   // ---------- the Store ----------
   const start = () => {
+    const only = store.boards.find((b) => b.id === store.scope)?.referenceIds.find((id) => store.refs.has(id));
+    if (only) return store.refs.get(only); // "Show only this board": its first picture (P10-4)
     const refs = allRefs();
     return refs.find((r) => r.tags.length >= 3) ?? refs.find((r) => r.tags.length) ?? refs[0];
   };
@@ -1039,13 +1052,17 @@ export function mountReference(
       if (html) notify(html);
       else $<HTMLElement>("#import-notice")!.hidden = true; // the old library's notice is stale
     }
-    if (S.focus && store.refs.has(S.focus)) {
+    const first = c.scope && S.focus && !store.inScope(S.focus) ? start()?.id : undefined;
+    if (first && first !== S.focus && store.inScope(first)) show(first); // another client's picture never stays on show
+    else if (S.focus && store.refs.has(S.focus)) {
       if (touchesFocus(c)) refresh();
       else if (c.boards) renderBoardsLine(focusRef()!); // membership only: no refetch
     }
     else {
       // The focus was removed: back along the trail, then the first reference, then empty.
-      const id = c.reset ? start()?.id : (S.trail.pop() ?? store.refs.keys().next().value);
+      const back = c.reset ? undefined : before();
+      if (back) S.trail = S.trail.slice(0, S.trail.lastIndexOf(back));
+      const id = c.reset || store.scope !== null ? (back ?? start()?.id) : (back ?? store.refs.keys().next().value);
       if (id) show(id, { push: false });
       else renderEmpty();
     }

@@ -3,16 +3,25 @@
 // whenever `version` changes; the Snapshot's Map is live, so never cache on identity.
 import type { Region, Tag } from "../api";
 import type { Snapshot } from "../data";
+import { opLabel } from "../ops";
 
 export type TaxNode =
   | { id: string; kind: "op"; opId: string; count: number }
   | { id: string; kind: "branch"; branchId: string; opId: string; domainId: string; count: number }
-  | { id: string; kind: "tech"; techId: string; parents: string[] /* branch ids, taxonomy order */; count: number }
+  | { id: string; kind: "tech"; techId: string; parents: string[] /* branch ids, taxonomy order */; count: number; by: Map<string, number> /* of them, under each branch */ }
   | { id: string; kind: "ref"; refId: string; via: Via; vias: Via[] };
 /** One tag of a reference on a technique. `vias` holds one per branch, in tag order; `via` is the first. */
 export type Via = { techId: string; branchId: string; region?: Region; state: "full" | "region" };
 /** op→branches, branch→techs, tech→refs. Every node has an entry, possibly empty. */
 export type TaxGraph = { nodes: Map<string, TaxNode>; children: Map<string, string[]> };
+
+/** What the artist calls it: an operation by its plain words, a picture by its title. */
+export function nameOf({ tax, refs }: Snapshot, n: TaxNode): string {
+  if (n.kind === "op") return opLabel(tax, n.opId).plain;
+  if (n.kind === "branch") return tax.domains.find((d) => d.id === n.domainId)?.name ?? n.domainId;
+  if (n.kind === "tech") return tax.techniques.find((t) => t.id === n.techId)?.name ?? n.techId;
+  return refs.get(n.refId)?.title ?? n.refId;
+}
 
 /**
  * Counts are distinct references: tagged with the technique, under the branch, or under the
@@ -59,7 +68,8 @@ export function buildTaxGraph(s: Snapshot, expanded: Set<string> | "all" = new S
     const parents = [...new Set(parentsOf.get(t.id) ?? [])].sort((a, b) => branchOrder.get(a)! - branchOrder.get(b)!);
     const id = `tech:${t.id}`;
     const byRef = techTags.get(t.id)!;
-    add({ id, kind: "tech", techId: t.id, parents, count: counted(byRef.keys()) }, parents.map((b) => `br:${b}`));
+    const under = (b: string) => counted([...byRef].filter(([, tags]) => tags.some((x) => x.branchId === b)).map(([refId]) => refId));
+    add({ id, kind: "tech", techId: t.id, parents, count: counted(byRef.keys()), by: new Map(parents.map((b) => [b, under(b)])) }, parents.map((b) => `br:${b}`));
     if (expanded !== "all" && !expanded.has(id)) continue;
     for (const [refId, tags] of byRef) {
       const vias = tags.map((tag): Via => ({ techId: t.id, branchId: tag.branchId ?? "", region: tag.region, state: tag.region ? "region" : "full" }));

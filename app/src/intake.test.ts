@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Api, Change, DupGroup, ImportReport, ImportResult, Reference, Tag, Taxonomy } from "./api";
-import { IMPORTED, noticeIn } from "./importer";
+import { noticeIn } from "./importer";
 import { dupRows, folderOf, wireIntake } from "./intake";
 import { createStore, type Store } from "./store";
 import { presetFrom } from "./tagging/model";
@@ -276,8 +276,12 @@ describe("intake", () => {
     expect(body().textContent).toContain("Note saved");
   });
 
-  it("the importer's route (status bar) gets the same note field", () => {
-    document.dispatchEvent(new CustomEvent(IMPORTED, { detail: result({ added: ["n1"] }) }));
+  it("the status bar's buttons go through the same queue and get the same note field", async () => {
+    document.body.insertAdjacentHTML("beforeend", `<button data-import="files">Add images…</button>`);
+    document.querySelector<HTMLButtonElement>('[data-import="files"]')!.click();
+    await flush();
+    await flush();
+    expect(api.importPaths).toHaveBeenCalledWith(["C:/in/a.jpg", "C:/in/b.jpg"]);
     expect(body().querySelector("form[data-intake-note]")).not.toBeNull();
   });
 
