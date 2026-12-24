@@ -19,8 +19,17 @@ const MAYBE_BITS: u32 = 8;
 /// The hash knows where a picture gets lighter, not by how much, so two different logos on
 /// white can share one. No cell of the 9 x 8 reduction may differ by more than this in any
 /// channel (0 to 255).
-const LIKELY_COLOUR: u8 = 40;
+const LIKELY_COLOUR: u8 = 25;
 const MAYBE_COLOUR: u8 = 80;
+/// Pages of one book, or frames of one shoot, share all of the above. So the fine structure
+/// must agree too: the thumbnail as `FINE` x `FINE` greys, each less the mean of its 2 x 2
+/// block. `DETAIL` is how alike two of these are, 1 for the same. `FLAT` is the energy of what
+/// JPEG adds to an even surface, so that two such surfaces count as alike.
+/// Measured on 2,002 pictures and 1,235 copies of them: a copy down to a third at JPEG quality
+/// 40 is at 0.91 or more, a wrong pair that passed for very likely at 0.89 or less.
+const FINE: u32 = 64;
+const DETAIL: f32 = 0.9;
+const FLAT: f32 = 4.0 * (FINE * FINE) as f32;
 /// How far the ratio of width to height may differ: what rounding does to a small copy.
 const RATIO: f32 = 0.02;
 /// Full decodes at a time: each can take several hundred MB.
@@ -49,6 +58,9 @@ struct Print<'a> {
     thumb: blake3::Hash,
     bits: u64,
     cells: Vec<u8>,
+    fine: Vec<i8>,
+    /// The sum of the squares of `fine`.
+    energy: f32,
 }
 
 /// `None` when the thumbnail is missing or damaged: the picture is left out of the scan.
@@ -64,12 +76,33 @@ fn print<'a>(root: &Path, r: &'a Reference) -> Option<Print<'a>> {
             bits = bits << 1 | u64::from(lighter);
         }
     }
+    let grey = grayscale(&thumbnail(&img, FINE, FINE));
+    let at = |x: u32, y: u32| i32::from(grey.get_pixel(x, y)[0]);
+    let mut fine = Vec::with_capacity((FINE * FINE) as usize);
+    for y in 0..FINE {
+        for x in 0..FINE {
+            let (a, b) = (x & !1, y & !1);
+            let block = at(a, b) + at(a + 1, b) + at(a, b + 1) + at(a + 1, b + 1);
+            fine.push(((4 * at(x, y) - block) / 4).clamp(-127, 127) as i8);
+        }
+    }
     Some(Print {
         r,
         thumb: blake3::hash(&bytes),
         bits,
         cells: cells.into_raw(),
+        energy: dot(&fine, &fine),
+        fine,
     })
+}
+
+fn dot(a: &[i8], b: &[i8]) -> f32 {
+    let products = a.iter().zip(b).map(|(x, y)| i32::from(*x) * i32::from(*y));
+    products.sum::<i32>() as f32
+}
+
+fn detail(a: &Print, b: &Print) -> f32 {
+    (dot(&a.fine, &b.fine) + FLAT) / ((a.energy + FLAT) * (b.energy + FLAT)).sqrt()
 }
 
 /// How sure it is that `a` and `b` are one picture, with the bits they differ by.
@@ -84,15 +117,17 @@ fn compare(a: &Print, b: &Print) -> Option<(u32, Certainty)> {
     }
     let cells = a.cells.iter().zip(&b.cells);
     let colour = cells.map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+    if colour > MAYBE_COLOUR || detail(a, b) < DETAIL {
+        return None;
+    }
     // The thumbnail of an animation is its first frame.
     let still = !a.r.animated && !b.r.animated;
-    if still && bits <= LIKELY_BITS && colour <= LIKELY_COLOUR {
-        Some((bits, Certainty::Likely))
-    } else if colour <= MAYBE_COLOUR {
-        Some((bits, Certainty::Maybe))
-    } else {
-        None
-    }
+    let likely = still && bits <= LIKELY_BITS && colour <= LIKELY_COLOUR;
+    let certainty = match likely {
+        true => Certainty::Likely,
+        false => Certainty::Maybe,
+    };
+    Some((bits, certainty))
 }
 
 /// `f` of every item on `threads` threads, in order. `None` also where `f` panicked: a decoder
@@ -334,6 +369,36 @@ mod tests {
     }
 
     #[test]
+    fn pages_of_one_book_are_not_duplicates_but_a_small_copy_of_one_is() {
+        // O6-1: folio 26 and folio 31 were "very likely the same picture".
+        let page = |seed: u32| {
+            RgbImage::from_fn(600, 800, |x, y| {
+                let (word, line) = (x / 10, y / 20);
+                let mut n = seed.wrapping_mul(374_761_393);
+                n ^= word.wrapping_mul(668_265_263) ^ line.wrapping_mul(2_246_822_519);
+                n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+                let ink = y % 20 < 11 && !(n ^ (n >> 16)).is_multiple_of(3);
+                Rgb([(120 + 120 * x / 600 - if ink { 60 } else { 0 }) as u8; 3])
+            })
+        };
+        let (dir, refs) = library(|src| {
+            page(1).save(src.join("a.png")).unwrap();
+            page(2).save(src.join("b.png")).unwrap();
+            page(3).save(src.join("c.png")).unwrap();
+            let small = imageops::thumbnail(&page(2), 300, 400);
+            jpeg(&src.join("d.jpg"), &small, 40);
+        });
+        let root = dir.path().join("library");
+        let prints: Vec<Print> = refs.iter().map(|r| print(&root, r).unwrap()).collect();
+        assert_eq!(
+            prints[0].bits, prints[1].bits,
+            "the test needs a pair like that"
+        );
+        let want = [(ids(&["b", "d"]), Certainty::Likely)];
+        assert_eq!(got(&dir, &refs), want);
+    }
+
+    #[test]
     fn different_marks_on_white_are_not_duplicates() {
         let (dir, refs) = library(|src| {
             let white = || RgbImage::from_pixel(600, 600, Rgb([255; 3]));
@@ -397,6 +462,8 @@ mod tests {
             thumb: blake3::hash(b""),
             bits,
             cells: vec![9; 216],
+            fine: vec![0; 4096],
+            energy: 0.0,
         };
         // 0 to 1 and 1 to 2 are 4 bits apart, 0 to 2 is 8.
         let prints = [print(0, 0), print(1, 0xF), print(2, 0xFF)];

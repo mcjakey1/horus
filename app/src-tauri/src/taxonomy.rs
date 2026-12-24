@@ -848,6 +848,31 @@ mod tests {
     }
 
     #[test]
+    fn a_v2_gains_only_what_is_new_in_v3() {
+        let mut t = v1();
+        assert!(t.upgrade(&seed()));
+        // As version 2 left it, with one of its techniques deleted since.
+        t.extra.insert("version".into(), Value::from(2));
+        for gone in ["rule-of-thirds", "dotwork"] {
+            t.techniques.retain(|x| x.id != gone);
+            t.branch_techniques.retain(|l| l.technique_id != gone);
+        }
+        for (_, id, new) in ADDED_SYNONYMS.iter().filter(|a| a.0 == 3) {
+            let own = t.techniques.iter_mut().find(|x| x.id == *id).unwrap();
+            own.synonyms.retain(|s| !new.contains(&s.as_str()));
+        }
+        assert!(t.upgrade(&seed()));
+        assert_eq!(t.validate(), Ok(()));
+        assert!(technique(&t, "dotwork").is_none(), "deleted stays deleted");
+        for new in seed().techniques.iter().filter(|x| x.id != "dotwork") {
+            assert_eq!(technique(&t, &new.id), Some(new));
+        }
+        let again = t.clone();
+        assert!(!t.upgrade(&seed()));
+        assert_eq!(t, again);
+    }
+
+    #[test]
     fn upgrade_changes_nothing_the_artist_did() {
         let mut t = v1();
         // edited, deleted, and two of their own with the new names (e9, t8)

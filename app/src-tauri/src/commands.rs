@@ -5,13 +5,14 @@ use crate::correlate::{Edge, Index, Scored};
 use crate::demo::{self, DemoExample};
 use crate::edit::{self, Edit, EditError, Field, Touched, new_id};
 use crate::export::{self, ExportReport};
-use crate::history::History;
+use crate::history::{self, History};
 use crate::hooks;
 use crate::import::{self, ImportReport};
 use crate::integrity::{self, IntegrityReport};
 use crate::library::{Library, LibraryError, SUBFOLDER, thumb_path_in};
 use crate::model::{Board, LibraryData, Link, Reference, Region, Tag, Trashed};
 use crate::pending::{self, Pending};
+use crate::place::Place;
 use crate::previews;
 use crate::saver::{self, Debounce, SAVE_DEBOUNCE_MS};
 use crate::search::{self, SearchResult};
@@ -32,6 +33,8 @@ pub mod library_edit;
 #[cfg(test)]
 mod pictures_tests;
 pub mod similar;
+#[cfg(test)]
+mod story_tests;
 pub mod taxonomy_edit;
 
 /// The open library and everything that lives and dies with it.
@@ -57,6 +60,13 @@ pub struct AppState {
     close_owed: AtomicBool,
     /// The UI's intake queue has work Rust has not seen yet: a close waits for it to drain (R2).
     intake_busy: AtomicBool,
+    /// Text stands in a field and is saved nowhere: a close waits until the window has saved it
+    /// or asked about it.
+    typing: AtomicBool,
+    /// Exports that are copying: a close waits, so that no folder is left half full.
+    exporting: AtomicUsize,
+    /// Where the window was last (`place`).
+    pub place: Mutex<Option<Place>>,
     /// Plan 6 D15: Cancel on the import notice; the running import stops before its next file.
     import_cancel: AtomicBool,
     /// Imports queue here for their whole run: thumbnail temp names are fixed per hash.
@@ -98,6 +108,9 @@ impl AppState {
             skip_close_flush: AtomicBool::new(false),
             close_owed: AtomicBool::new(false),
             intake_busy: AtomicBool::new(false),
+            typing: AtomicBool::new(false),
+            exporting: AtomicUsize::new(0),
+            place: Mutex::new(None),
             import_cancel: AtomicBool::new(false),
             import_gate: Mutex::new(()),
             gate_waiting: AtomicUsize::new(0),
@@ -113,6 +126,13 @@ impl AppState {
             verify_running: AtomicBool::new(false),
             verify_cancel: AtomicBool::new(false),
         }
+    }
+
+    /// What a close waits for, apart from the import gate.
+    fn busy(&self) -> bool {
+        self.intake_busy.load(Ordering::SeqCst)
+            || self.typing.load(Ordering::SeqCst)
+            || self.exporting.load(Ordering::SeqCst) > 0
     }
 }
 
@@ -206,6 +226,8 @@ pub struct Change {
     pub boards: Option<Vec<Board>>,
     /// The full Trash, only when it changed (or a board it names did).
     pub trash: Option<Vec<TrashItem>>,
+    /// What an undo took back or a redo did again, for the footer (`history::name`).
+    pub step: Option<String>,
     pub can_undo: bool,
     pub can_redo: bool,
 }
@@ -371,8 +393,8 @@ pub enum CloseDecision {
     Close,
     /// The flush failed with this reason: keep the window open and ask.
     Prevent(String),
-    /// An import is running, or the UI's intake queue has work: keep the window open; the
-    /// import's end (or the queue's drain) closes it.
+    /// An import or an export is running, the UI's intake queue has work, or a field holds text
+    /// that is not saved: keep the window open; whichever of them ends last closes it.
     Wait,
 }
 
@@ -412,12 +434,12 @@ impl<R: Runtime> Drop for Gate<'_, R> {
     }
 }
 
-/// Takes a close owed meanwhile, unless the UI's intake queue still has work (R2): its drain
-/// takes it instead. `close()` re-raises CloseRequested, so the normal flush (and the B5 dialog
+/// Takes a close owed meanwhile, unless the UI's intake queue still has work (R2), an export
+/// runs or typed text is not saved: the end of that takes it instead. `close()` re-raises CloseRequested, so the normal flush (and the B5 dialog
 /// if it fails) applies. Callers clear their own busy state first and hold no lock.
 fn take_owed_close<R: Runtime>(app: &AppHandle<R>) {
     let st = app.state::<AppState>();
-    if !st.intake_busy.load(Ordering::SeqCst)
+    if !st.busy()
         && st.close_owed.swap(false, Ordering::SeqCst)
         && let Some(w) = app.get_webview_window("main")
     {
@@ -446,6 +468,10 @@ pub(crate) fn library_error(e: LibraryError) -> String {
             eprintln!("Library I/O error: {e}");
             "Could not read or write the library. Check that the library folder isn't read-only and that the disk has space.".into()
         }
+        LibraryError::Gone(root) => format!(
+            "Your library folder is not at {} any more. If you renamed or moved it, or took its drive out, put it back. Or close Horus and open the library from its new place.",
+            root.display()
+        ),
         LibraryError::InvalidFile(_) => "That image file name is not valid.".into(),
     }
 }
@@ -543,9 +569,11 @@ fn install<R: Runtime>(
     let mut warnings = seed_warnings.clone();
     // Kept by the next save (`keep_damaged`).
     let kept = |name: &str| {
-        let there = lib.root.join(format!("{name}.json")).is_file();
-        let kept = format!(" Horus keeps the damaged file as {name}.damaged.json.");
-        there.then_some(kept).unwrap_or_default()
+        if lib.root.join(format!("{name}.json")).is_file() {
+            format!(" Horus keeps the damaged file as {name}.damaged.json.")
+        } else {
+            String::new()
+        }
     };
     if lib.recovered_from_backup {
         warnings.push(format!(
@@ -1016,6 +1044,8 @@ pub fn open_root<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
 pub struct VerifyReport {
     /// Reference ids whose original no longer matches its hash.
     pub changed: Vec<String>,
+    /// Reference ids whose original is not there or can't be read.
+    pub missing: Vec<String>,
     pub checked: usize,
     pub total: usize,
 }
@@ -1050,7 +1080,7 @@ pub fn verify_image_files<R: Runtime>(app: AppHandle<R>) -> Result<VerifyReport,
         return Err(NO_LIBRARY.into());
     };
     let mut last: Option<Instant> = None;
-    let (changed, checked) = integrity::verify_with(&lib, &st.verify_cancel, &mut |done, total| {
+    let found = integrity::verify_with(&lib, &st.verify_cancel, &mut |done, total| {
         if done == total || last.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) {
             last = Some(Instant::now());
             let _ = app.emit(
@@ -1060,8 +1090,9 @@ pub fn verify_image_files<R: Runtime>(app: AppHandle<R>) -> Result<VerifyReport,
         }
     });
     Ok(VerifyReport {
-        changed,
-        checked,
+        changed: found.changed,
+        missing: found.missing,
+        checked: found.checked,
         total: lib.data.references.len(),
     })
 }
@@ -1222,6 +1253,7 @@ fn change(o: &Open, touched: &Touched, created: Option<String>) -> Change {
         links: touched.links.then(|| o.lib.data.links.clone()),
         boards: touched.boards.then(|| o.lib.data.boards.clone()),
         trash: trash.then(|| trash_view(&o.lib)),
+        step: None,
         can_undo: o.history.can_undo(),
         can_redo: o.history.can_redo(),
     }
@@ -1323,6 +1355,12 @@ fn step<R: Runtime>(app: &AppHandle<R>, redo: bool) -> Result<Change, String> {
     let change = {
         let mut open = lock(&st.open);
         let o = open.as_mut().ok_or(NO_LIBRARY)?;
+        // Named in the state the step left: before it is undone, or once it is done again.
+        let name = |o: &Open| {
+            let last = o.history.last()?;
+            Some(history::name(last, &o.lib.data, &o.tax))
+        };
+        let undone = name(o).filter(|_| !redo);
         let (data, tax) = (&mut o.lib.data, &mut o.tax);
         let touched = if redo {
             o.history.redo(data, tax)
@@ -1330,7 +1368,10 @@ fn step<R: Runtime>(app: &AppHandle<R>, redo: bool) -> Result<Change, String> {
             o.history.undo(data, tax)
         };
         match touched.map_err(|e| e.to_string())? {
-            Some(t) => settle(o, &t, None),
+            Some(t) => Change {
+                step: undone.or_else(|| name(o)),
+                ..settle(o, &t, None)
+            },
             None => return Ok(change(o, &Touched::default(), None)),
         }
     };
@@ -1635,6 +1676,7 @@ pub fn export_board<R: Runtime>(
     dest: String,
 ) -> Result<ExportReport, String> {
     let st = app.state::<AppState>();
+    let _busy = Exporting::start(&app);
     let (root, board, refs) = {
         let open = lock(&st.open);
         let o = open.as_ref().ok_or(NO_LIBRARY)?;
@@ -1648,7 +1690,31 @@ pub fn export_board<R: Runtime>(
             refs.cloned().collect::<Vec<_>>(),
         )
     };
-    export::export_board(&root, &board, &refs, &absolute(&dest)?, &export::today())
+    let out = export::export_board(&root, &board, &refs, &absolute(&dest)?, &export::today());
+    // A close that waited would take away the word that something is missing (as R1).
+    if !out.as_ref().is_ok_and(|r| r.skipped.is_empty()) {
+        drop_owed_close(&app);
+    }
+    out
+}
+
+/// A running export. Its end takes a close owed meanwhile.
+struct Exporting<'a, R: Runtime>(&'a AppHandle<R>);
+
+impl<'a, R: Runtime> Exporting<'a, R> {
+    fn start(app: &'a AppHandle<R>) -> Self {
+        let st = app.state::<AppState>();
+        st.exporting.fetch_add(1, Ordering::SeqCst);
+        Exporting(app)
+    }
+}
+
+impl<R: Runtime> Drop for Exporting<'_, R> {
+    fn drop(&mut self) {
+        let st = self.0.state::<AppState>();
+        st.exporting.fetch_sub(1, Ordering::SeqCst);
+        take_owed_close(self.0);
+    }
 }
 
 /// The score of any two visible references, with no `MIN_SCORE` cut (Compare). A hidden or
@@ -1666,8 +1732,15 @@ pub fn score_pair<R: Runtime>(app: AppHandle<R>, a: String, b: String) -> Result
     Ok(o.index.score(find(&a)?, find(&b)?))
 }
 
-/// The longest side the lightbox shows at full size; a larger original gets a preview.
+/// The longest side of a preview the lightbox makes: of a picture the webview can't read, or
+/// of one that is too large for it.
 pub const LIGHTBOX_MAX_SIDE: u32 = 8192;
+
+/// How large a picture the webview shows itself: any camera's, at about half a GB for the
+/// largest. Making a preview of one takes many seconds.
+fn webview_shows(width: u32, height: u32) -> bool {
+    width.max(height) <= 16_384 && u64::from(width) * u64::from(height) <= 120_000_000
+}
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1695,8 +1768,8 @@ pub enum Note {
     Converted,
 }
 
-/// What the lightbox loads: the original when the webview shows it right (`Decoded.browser`,
-/// longest side at most `LIGHTBOX_MAX_SIDE`) or it moves, else an sRGB PNG decoded once into
+/// What the lightbox loads: the original when the webview shows it right (`Decoded.browser` and
+/// `webview_shows`) or it moves, else an sRGB PNG decoded once into
 /// `<cache_dir>/lightbox/`, outside the library. The reference is resolved under the lock; the
 /// decode runs off it, off the main thread. IPC args: `{ refId }`.
 #[tauri::command(async)]
@@ -1762,7 +1835,7 @@ fn lightbox_from(original: &Path, r: &Reference, cache: &Path) -> Result<Lightbo
     if original.extension().is_some_and(|e| e == "jpg")
         && let Ok(bytes) = std::fs::read(original)
         && let Some((width, height)) = crate::decode::browser_jpeg(&bytes)
-        && width.max(height) <= LIGHTBOX_MAX_SIDE
+        && webview_shows(width, height)
     {
         return Ok(LightboxSource {
             path: original_path,
@@ -1779,7 +1852,7 @@ fn lightbox_from(original: &Path, r: &Reference, cache: &Path) -> Result<Lightbo
     let d = import::decode_srgb(original).map_err(|s| format!("{s:?}"))?;
     let (w, h) = import::fit(d.width, d.height, LIGHTBOX_MAX_SIDE);
     let whole = (w, h) == (d.width, d.height);
-    let full = d.animated || (d.browser && whole);
+    let full = d.animated || (d.browser && webview_shows(d.width, d.height));
     let io = |e: std::io::Error| e.to_string();
     std::fs::create_dir_all(cache).map_err(io)?;
     // Through a temp file and a rename: a crash never leaves a half-written preview.
@@ -1800,7 +1873,8 @@ fn lightbox_from(original: &Path, r: &Reference, cache: &Path) -> Result<Lightbo
         let rgba = if whole {
             d.rgba
         } else {
-            image::imageops::resize(&d.rgba, w, h, image::imageops::FilterType::Lanczos3)
+            // Less than half the time of Lanczos, for a picture that is only made a little smaller.
+            image::imageops::resize(&d.rgba, w, h, image::imageops::FilterType::Triangle)
         };
         write(&png, &|mut to| {
             rgba.write_to(&mut to, image::ImageFormat::Png)
@@ -1927,14 +2001,17 @@ fn run_import<R: Runtime>(
     // Taken before the hash snapshot, so a queued import sees the previous one's results.
     // Every exit releases it and takes a close owed meanwhile (I1).
     let gate = hold_gate(app);
-    let (root, known, stored) = {
+    let (root, number, known, stored) = {
         let open = lock(&st.open);
-        let lib = &open.as_ref().ok_or(NO_LIBRARY)?.lib;
-        let trashed = lib.data.trash.iter().map(|t| &t.reference);
-        let files = trashed.chain(&lib.data.references);
+        let o = open.as_ref().ok_or(NO_LIBRARY)?;
+        let trashed = o.lib.data.trash.iter().map(|t| &t.reference);
+        let files = trashed.chain(&o.lib.data.references);
         let files = files.map(|r| (r.hash.clone(), r.file.clone())).collect();
-        (lib.root.clone(), known_hashes(lib), files)
+        (o.lib.root.clone(), o.number, known_hashes(&o.lib), files)
     };
+    if !root.is_dir() {
+        return Err(library_error(LibraryError::Gone(root)));
+    }
     // A Cancel from before this import (or for an earlier one) never stops it.
     st.import_cancel.store(false, Ordering::SeqCst);
     let mut last: Option<Instant> = None;
@@ -1957,6 +2034,16 @@ fn run_import<R: Runtime>(
             }
             !st.import_cancel.load(Ordering::SeqCst)
         });
+    // What was shown of a file that has been put right can come from the damaged one.
+    for (hash, d) in std::mem::take(&mut intake.mended) {
+        for file in library_edit::lightbox_files(&st.cache_dir.join("lightbox"), &hash) {
+            let _ = std::fs::remove_file(file);
+        }
+        let mut sizes = vec![];
+        let ids = correct(&st, number, &hash, &d, &mut sizes);
+        st.saver.notify_one(); // a corrected size is saved with nothing else to save
+        let _ = app.emit("library://thumbs-rebuilt", Rebuilt { ids, sizes });
+    }
     let change = loop {
         let mut open = lock(&st.open);
         let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
@@ -2163,9 +2250,7 @@ pub fn search<R: Runtime>(
 
 #[tauri::command]
 pub fn get_settings<R: Runtime>(app: AppHandle<R>) -> Result<Settings, String> {
-    let st = app.state::<AppState>();
-    let _guard = lock(&st.settings);
-    Ok(settings::load(&st.config_dir))
+    Ok(load_settings(&app.state::<AppState>()))
 }
 
 /// `s` is a patch: absent or null fields keep their stored value.
@@ -2229,7 +2314,7 @@ pub fn close_decision(st: &AppState) -> CloseDecision {
     }
     // Owed before the try: an import that ends in between still sees it (no lost wake-up).
     st.close_owed.store(true, Ordering::SeqCst);
-    if st.intake_busy.load(Ordering::SeqCst) {
+    if st.busy() {
         return CloseDecision::Wait; // a paste queued in the UI has not reached Rust yet (R2)
     }
     let _gate = match st.import_gate.try_lock() {
@@ -2252,6 +2337,64 @@ pub fn intake_busy<R: Runtime>(app: AppHandle<R>, busy: bool) {
         .intake_busy
         .store(busy, Ordering::SeqCst);
     take_owed_close(&app);
+}
+
+/// A field got or lost text that is saved nowhere. Losing the last of it takes an owed close.
+/// IPC args: `{ on }`.
+#[tauri::command]
+pub fn set_typing<R: Runtime>(app: AppHandle<R>, on: bool) {
+    let st = app.state::<AppState>();
+    st.typing.store(on, Ordering::SeqCst);
+    take_owed_close(&app);
+}
+
+/// "Keep writing", to the question whether typed text may be lost: the window stays.
+#[tauri::command]
+pub fn stay_open<R: Runtime>(app: AppHandle<R>) {
+    drop_owed_close(&app);
+}
+
+/// The app ends without its window (macOS, or a sign-out): nobody is left to ask about typed
+/// text, so what can be saved is saved.
+pub fn exit_decision(st: &AppState) -> CloseDecision {
+    st.typing.store(false, Ordering::SeqCst);
+    keep_place(st);
+    close_decision(st)
+}
+
+/// Remembers where the window is for the next start. Not worth a word when it fails.
+pub fn keep_place(st: &AppState) {
+    let window = *lock(&st.place);
+    if window.is_some() && window != load_settings(st).window {
+        let patch = SettingsPatch {
+            window,
+            ..SettingsPatch::default()
+        };
+        if let Err(e) = update_settings(st, patch) {
+            eprintln!("Couldn't remember the window's place: {e}");
+        }
+    }
+}
+
+/// Where the window was when Horus closed.
+pub fn last_place(st: &AppState) -> Option<Place> {
+    load_settings(st).window
+}
+
+fn load_settings(st: &AppState) -> Settings {
+    let _guard = lock(&st.settings);
+    settings::load(&st.config_dir)
+}
+
+/// The menu bar would stand above a picture that fills the screen, so Present takes it away and
+/// puts it back. IPC args: `{ on }`.
+#[tauri::command]
+pub fn show_menu<R: Runtime>(window: tauri::WebviewWindow<R>, on: bool) -> Result<(), String> {
+    let done = match on {
+        true => window.show_menu(),
+        false => window.hide_menu(),
+    };
+    done.map_err(|e| e.to_string())
 }
 
 /// The save-failure dialog's "Try again". On a good flush Rust closes the window itself, so
@@ -2809,7 +2952,9 @@ mod tests {
         );
         let hits = search(e.handle(), "evil plate".into(), None).unwrap().hits;
         assert!(
-            !hits.contains(&Hit::Reference { id: "bad".into() }),
+            !hits
+                .iter()
+                .any(|h| matches!(h, Hit::Reference { id, .. } if id == "bad")),
             "{hits:?}"
         );
         // Hidden, not dropped: the next save (an import) keeps the entry.
@@ -3246,6 +3391,7 @@ mod tests {
             taxonomy: false,
             links: false,
             boards: false,
+            order: false,
         };
         let c = change(open.as_ref().unwrap(), &touched, None);
         assert!(c.references.is_empty());
@@ -3474,22 +3620,26 @@ mod tests {
         assert!(!cache_of(&e).exists(), "the grant came before the folder");
         let outside = tempfile::tempdir().unwrap();
         let wide = outside.path().join("wide.png");
-        image::RgbImage::from_pixel(9000, 2, image::Rgb([10, 120, 200]))
-            .save(&wide)
-            .unwrap();
-        let p = wide.to_string_lossy().into_owned();
-        let res = tauri::async_runtime::block_on(import_paths(e.handle(), vec![p], None, None));
-        let id = res.unwrap().report.added[0].clone();
-
-        let got = lightbox_source(e.handle(), id).unwrap();
-        assert!(!got.full, "a PNG over 8192 px gets a preview");
+        let shown = |side: u32| {
+            image::RgbImage::from_pixel(side, 4, image::Rgb([10, 120, 200]))
+                .save(&wide)
+                .unwrap();
+            let p = wide.to_string_lossy().into_owned();
+            let res = tauri::async_runtime::block_on(import_paths(e.handle(), vec![p], None, None));
+            lightbox_source(e.handle(), res.unwrap().report.added[0].clone()).unwrap()
+        };
+        let got = shown(17_000);
+        assert!(!got.full, "a PNG over 16384 px gets a preview");
         assert_eq!((got.width, got.height), (LIGHTBOX_MAX_SIDE, 2));
-        assert_eq!((got.original_width, got.original_height), (9000, 2));
+        assert_eq!((got.original_width, got.original_height), (17_000, 4));
         assert_eq!(got.note, Some(Note::Reduced));
         let png = PathBuf::from(&got.path);
         assert!(png.starts_with(cache_of(&e)) && png.is_file());
         assert_eq!(image::image_dimensions(&png).unwrap(), (8192, 2));
         assert!(e.app.asset_protocol_scope().is_allowed(&png));
+        // P4-1: a 60 megapixel picture took 10 seconds to be made smaller than it was.
+        let got = shown(9000);
+        assert_eq!((got.full, got.width, got.note), (true, 9000, None));
     }
 
     #[test]

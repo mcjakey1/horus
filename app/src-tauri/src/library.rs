@@ -27,6 +27,8 @@ pub enum LibraryError {
     SubfolderNotEmpty,
     #[error("library.json was saved by a newer version of Horus")]
     NewerVersion,
+    #[error("the library folder {0} is not there")]
+    Gone(PathBuf),
     /// A `Reference.file` or hash that is not one Horus wrote (a hand-edited library.json).
     #[error("not a valid image file name: {0}")]
     InvalidFile(String),
@@ -147,6 +149,9 @@ pub fn writer() -> Writer {
 /// Write library.json.tmp, roll the current library.json into library.bak.json (through
 /// library.bak.json.tmp), then atomically rename the tmp over library.json.
 pub fn write(_: &Writer, root: &Path, json: &[u8]) -> Result<(), LibraryError> {
+    if !root.is_dir() {
+        return Err(LibraryError::Gone(root.into()));
+    }
     let tmp_path = root.join(TMP);
     // A crash mid-save can leave a stale tmp file; clear it so the fixed name is free.
     let _ = fs::remove_file(&tmp_path);
@@ -206,6 +211,19 @@ pub(crate) fn keep_damaged(path: &Path, bytes: &[u8]) -> io::Result<()> {
         n += 1;
     }
     write_atomic(&aside, bytes)
+}
+
+/// Makes the folder `sub` in the library again when somebody deleted it, but never the
+/// library's own folder: when that was moved or its drive was taken out, an empty one in its
+/// place would look like a library without pictures.
+pub(crate) fn make_dir(root: &Path, sub: &str) -> io::Result<()> {
+    if !root.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the library folder is not there any more",
+        ));
+    }
+    fs::create_dir_all(root.join(sub))
 }
 
 /// Where imports put image files. Unguarded: it names the directory, not a reference's file.

@@ -314,7 +314,8 @@ fn rank(fit: Fit, field: Field) -> Rank {
 /// `corrected` says so.
 pub fn search(tax: &Taxonomy, data: &LibraryData, q: &str, board: Option<&Board>) -> SearchResult {
     let q = normalise(&q.chars().take(MAX_QUERY_CHARS).collect::<String>());
-    if q.chars().count() < MIN_QUERY_CHARS {
+    // One character of a script without spaces is a word of its own.
+    if q.chars().count() < MIN_QUERY_CHARS && !q.chars().any(unspaced) {
         return SearchResult::default();
     }
     let members: Option<HashSet<&str>> =
@@ -817,6 +818,10 @@ mod tests {
         assert_eq!(search(&seed(), &lib, "a"), vec![]);
         assert_eq!(search(&seed(), &lib, " a! "), vec![]);
         assert_eq!(ref_ids(&search(&seed(), &lib, "ab")), ["r1"]);
+        // S6-3: a script without spaces has words of one character.
+        let lib = refs_lib(vec![reference("r2", "神奈川沖浪裏 波", vec![])]);
+        assert_eq!(ref_ids(&search(&seed(), &lib, "波")), ["r2"]);
+        assert_eq!(ref_ids(&search(&seed(), &lib, "浪")), ["r2"]);
     }
 
     #[test]

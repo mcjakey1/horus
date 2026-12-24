@@ -52,7 +52,26 @@ impl TaxPlan {
         all.filter(|(_, t)| hit(t)).collect()
     }
 
+    /// A picture that has the new tag already keeps one of the two, a confirmed one first.
     fn replace(&mut self, (ref_id, before): (String, Tag), after: Tag) -> Result<(), String> {
+        let r = self.data.references.iter().find(|r| r.id == ref_id);
+        let tags = r.map_or(&[][..], |r| &r.tags);
+        let twin = tags
+            .iter()
+            .position(|t| t.id != before.id && edit::same_tag(t, &after));
+        if let Some(twin) = twin {
+            let better = tags[twin].suggested && !after.suggested;
+            let own = tags.iter().position(|t| t.id == before.id);
+            let index = if better { twin } else { own.unwrap_or(twin) };
+            let removed = vec![(index, tags[index].clone())];
+            self.push(Edit::RemoveTags {
+                ref_id: ref_id.clone(),
+                removed,
+            })?;
+            if !better {
+                return Ok(());
+            }
+        }
         self.push(Edit::ReplaceTag {
             ref_id,
             before,
@@ -764,6 +783,62 @@ mod tests {
             technique_id: technique.into(),
             branch_id: branch.into(),
         })
+    }
+
+    #[test]
+    fn a_moved_tag_never_stands_twice_on_a_picture() {
+        // O7-1: with rim light deleted in favour of chiaroscuro, a picture that had both had
+        // chiaroscuro twice.
+        let df = "differentiate.feature";
+        let rim = |id: &str| tg(id, "differentiate", Some(("rim-light", df)));
+        let chiaro = |id: &str| tg(id, "differentiate", Some(("chiaroscuro", df)));
+        let guess = |t: Tag| Tag {
+            suggested: true,
+            ..t
+        };
+        let e = lib3_with([
+            vec![rim("t1"), chiaro("t2")],
+            vec![guess(chiaro("t3")), tg("t4", "infer", None), rim("t5")],
+            vec![with_region(rim("t6")), chiaro("t7")], // on an area of its own: no copy
+        ]);
+        let ids = |r: usize| -> Vec<String> {
+            with_open(&e, |o| {
+                let tags = &o.lib.data.references[r].tags;
+                tags.iter().map(|t| t.id.clone()).collect()
+            })
+        };
+        let before = snapshot(&e);
+        delete_technique(e.handle(), "rim-light".into(), to("chiaroscuro", df)).unwrap();
+        assert_eq!(ids(0), ["t2"]);
+        assert_eq!(
+            ids(1),
+            ["t4", "t5"],
+            "a confirmed tag takes the place of a guess"
+        );
+        assert_eq!(ids(2), ["t6", "t7"]);
+        let after = snapshot(&e);
+        undo(e.handle()).unwrap();
+        assert_eq!(snapshot(&e), before, "one undo step");
+        redo(e.handle()).unwrap();
+        assert_eq!(snapshot(&e), after);
+        // The same through a domain that is merged into another.
+        let e = lib3_with([
+            vec![
+                tg("t1", "sequence", Some(("chiaroscuro", "sequence.feature"))),
+                tg("t2", "differentiate", Some(("chiaroscuro", df))),
+            ],
+            vec![],
+            vec![],
+        ]);
+        let before = snapshot(&e);
+        let all = Some(OpMove::Operation {
+            operation_id: "differentiate".into(),
+        });
+        delete_operation(e.handle(), "sequence".into(), all).unwrap();
+        let left = with_open(&e, |o| o.lib.data.references[0].tags.clone());
+        assert_eq!(left.len(), 1);
+        undo(e.handle()).unwrap();
+        assert_eq!(snapshot(&e), before);
     }
 
     fn has_link(tax: &Taxonomy, branch: &str, technique: &str) -> bool {

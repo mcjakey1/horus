@@ -1,7 +1,8 @@
 use crate::decode::{self, Decoded};
 use crate::duplicates;
 use crate::edit::Field;
-use crate::library::{image_path_in, images_dir, thumb_path_in};
+use crate::integrity::blake3_of;
+use crate::library::{image_path_in, images_dir, make_dir, thumb_path_in};
 use crate::model::Reference;
 use crate::pending::Pending;
 use crate::previews;
@@ -14,6 +15,7 @@ use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 use walkdir::WalkDir;
@@ -50,6 +52,8 @@ pub struct ImportReport {
     pub restored: Vec<String>,
     /// Cancel stopped it between files (Plan 6 D15); what was imported before stays.
     pub cancelled: bool,
+    /// How many files that left out.
+    pub left: usize,
     /// `(new, existing)` reference ids: the same pixels in a different file. Both are kept.
     pub similar: Vec<(String, String)>,
 }
@@ -73,9 +77,11 @@ pub struct Intake {
     pub source_url: Option<String>,
     /// `None` where a crash leaves no library worth recovering (the demo set).
     pub pending: Option<Pending>,
-    /// The stored file name of each known hash: a file that is gone is put back when the same
-    /// picture is imported again.
+    /// The stored file name of each known hash: a file that is gone or damaged is put back when
+    /// the same picture is imported again.
     pub stored: HashMap<String, String>,
+    /// Filled by the import: the hashes of those that were, and the pictures, without pixels.
+    pub mended: Vec<(String, Decoded)>,
 }
 
 const THUMB_SIZES: [u32; 2] = [256, 1024];
@@ -108,9 +114,8 @@ pub fn import_paths_with(
 ) -> ImportOutcome {
     let mut skipped = vec![];
     // Never walk into the library itself (e.g. the user drops its parent folder), or its
-    // thumbnails get imported as new references on every run. Created first so it can be
-    // canonicalised; both sides are compared canonical (`\\?\` on Windows).
-    let _ = fs::create_dir_all(root);
+    // thumbnails get imported as new references on every run. Both sides are compared canonical
+    // (`\\?\` on Windows).
     let library = fs::canonicalize(root).ok();
     let inside = |p: &Path| {
         library
@@ -173,6 +178,7 @@ pub fn import_files(
     for (done, file) in files.iter().enumerate() {
         if !progress(done, total) {
             out.report.cancelled = true;
+            out.report.left = total - done;
             return out;
         }
         if done % AHEAD == 0 && total > 2 {
@@ -230,7 +236,7 @@ fn make_ready(
         {
             return None;
         }
-        copy_and_hash(src, &images_dir(root)).ok()
+        copy_and_hash(src, root).ok()
     });
     let mut seen = HashSet::new();
     let copies: Vec<_> = files
@@ -382,7 +388,7 @@ fn import_one(
         // Sniff before the copy, so a video or a HEIC costs one read, not a copy into the
         // library.
         sniff(src)?;
-        let (tmp, hash) = copy_and_hash(src, &images_dir(root))?;
+        let (tmp, hash) = copy_and_hash(src, root)?;
         let made = None;
         Ok(Ready { tmp, hash, made })
     };
@@ -394,8 +400,8 @@ fn import_one(
     // hashing exactly the bytes we store.
     if let Some(id) = known.get(&hash).or_else(|| batch.ids.get(&hash)) {
         match put_back(root, tmp, &hash, intake) {
-            Ok(false) => {}
-            Ok(true) => report.warnings.push((src.to_path_buf(), PUT_BACK.into())),
+            Ok(None) => {}
+            Ok(Some(what)) => report.warnings.push((src.to_path_buf(), what)),
             Err(why) => return skip(report, why),
         }
         report.duplicates.push((src.to_path_buf(), id.clone()));
@@ -423,26 +429,61 @@ fn import_one(
     }
 }
 
-const PUT_BACK: &str = "the library's own file was missing and is back in place";
-
-/// A known picture whose stored file is gone gets it back from this copy, which has the very
-/// same bytes, with its thumbnails. `true` when it did.
-fn put_back(root: &Path, tmp: NamedTempFile, hash: &str, intake: &Intake) -> Result<bool, Skip> {
+/// A known picture whose stored file is gone or not what it was gets it back from this copy,
+/// which has the very same bytes, with its thumbnails. Returns what to tell the artist. A
+/// changed file is kept beside it: somebody may have painted in it on purpose.
+fn put_back(
+    root: &Path,
+    tmp: NamedTempFile,
+    hash: &str,
+    intake: &mut Intake,
+) -> Result<Option<String>, Skip> {
     let write_failed = |e: io::Error| Skip::WriteFailed(e.to_string());
     let Some(file) = intake.stored.get(hash) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Ok(dest) = image_path_in(root, file) else {
-        return Ok(false);
+        return Ok(None);
     };
-    if dest.exists() {
-        return Ok(false);
-    }
+    let kept = match blake3_of(&dest, &AtomicBool::new(false)) {
+        Ok(Some(h)) if h != hash => Some(free_name(&dest, hash)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        _ => return Ok(None), // as it should be, or not to be read just now
+    };
     tmp.as_file().sync_all().map_err(write_failed)?;
-    tmp.persist(&dest).map_err(|e| write_failed(e.error))?;
-    let d = decode_srgb(&dest)?;
-    write_thumbs(root, hash, &on_card(&d.rgba)).map_err(write_failed)?;
-    Ok(true)
+    if let Some(kept) = &kept {
+        fs::rename(&dest, kept).map_err(write_failed)?;
+    }
+    if let Err(e) = tmp.persist(&dest) {
+        if let Some(kept) = &kept {
+            let _ = fs::rename(kept, &dest);
+        }
+        return Err(write_failed(e.error));
+    }
+    let mut d = decode_srgb(&dest)?;
+    let rgb = on_card(&std::mem::take(&mut d.rgba));
+    write_thumbs(root, hash, &rgb).map_err(write_failed)?;
+    intake.mended.push((hash.to_string(), d));
+    Ok(Some(match kept {
+        None => "the library's own file was missing and is back in place".into(),
+        Some(kept) => format!(
+            "the library's own file was changed and is back in place; the changed one is kept as images/{}",
+            kept.file_name().unwrap_or_default().to_string_lossy()
+        ),
+    }))
+}
+
+/// `<hash>-changed.<ext>` beside `file`, or the first free `<hash>-changed-2.<ext>`... No name of
+/// a picture, so nothing ever takes it for one of the library's.
+fn free_name(file: &Path, hash: &str) -> PathBuf {
+    let ext = ext_of(file);
+    let mut name = file.with_file_name(format!("{hash}-changed.{ext}"));
+    let mut n = 2;
+    while name.exists() {
+        name.set_file_name(format!("{hash}-changed-{n}.{ext}"));
+        n += 1;
+    }
+    name
 }
 
 /// Looks at the start of the file only, enough to refuse what no decoder here reads.
@@ -454,16 +495,16 @@ fn sniff(src: &Path) -> Result<(), Skip> {
     decode::detect(&head, &ext_of(src)).map(drop)
 }
 
-/// Copies `src` into a temp file in `dir`, hashing exactly the bytes written, so the stored
-/// file always matches its hash even if the source changes mid-import.
-fn copy_and_hash(src: &Path, dir: &Path) -> Result<(NamedTempFile, String), Skip> {
+/// Copies `src` into a temp file beside the library's pictures, hashing exactly the bytes
+/// written, so the stored file always matches its hash even if the source changes mid-import.
+fn copy_and_hash(src: &Path, root: &Path) -> Result<(NamedTempFile, String), Skip> {
     let unreadable = |e: io::Error| Skip::Unreadable(e.to_string());
     let write_failed = |e: io::Error| Skip::WriteFailed(e.to_string());
     let mut input = fs::File::open(src).map_err(unreadable)?;
-    fs::create_dir_all(dir).map_err(write_failed)?;
+    make_dir(root, "images").map_err(write_failed)?;
     let mut tmp = tempfile::Builder::new()
         .suffix(".tmp")
-        .tempfile_in(dir)
+        .tempfile_in(images_dir(root))
         .map_err(write_failed)?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0; 1 << 16];
@@ -595,11 +636,10 @@ pub fn store_pixels(
     if known(&hash) {
         return Ok((hash, None));
     }
-    let dir = images_dir(root);
-    fs::create_dir_all(&dir).map_err(write_failed)?;
+    make_dir(root, "images").map_err(write_failed)?;
     let mut tmp = tempfile::Builder::new()
         .suffix(".tmp")
-        .tempfile_in(&dir)
+        .tempfile_in(images_dir(root))
         .map_err(write_failed)?;
     tmp.write_all(&png).map_err(write_failed)?;
     let from = Origin {
@@ -638,6 +678,7 @@ pub fn write_thumbs(root: &Path, hash: &str, rgb: &RgbImage) -> io::Result<()> {
         {
             panic!("injected decoder panic"); // after the first thumbnail is on disk
         }
+        make_dir(root, &format!("thumbs/{size}"))?;
         write_thumb(
             &thumb_path_in(root, hash, size).map_err(io::Error::other)?,
             thumb,
@@ -715,9 +756,6 @@ pub(crate) fn fit(w: u32, h: u32, size: u32) -> (u32, u32) {
 /// Writes a JPEG through `dst.tmp`, fsynced, then renamed, so a crash or failure never
 /// leaves a partial or empty thumbnail.
 fn write_thumb(dst: &Path, thumb: &RgbImage) -> io::Result<()> {
-    if let Some(dir) = dst.parent() {
-        fs::create_dir_all(dir)?;
-    }
     let mut tmp = dst.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
@@ -813,6 +851,7 @@ mod tests {
         );
         assert_eq!(seen, vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
         assert_eq!((out.references.len(), out.report.cancelled), (3, false));
+        assert_eq!(out.report.left, 0);
 
         let dir = tempfile::tempdir().unwrap();
         let out = import_paths_with(
@@ -827,7 +866,7 @@ mod tests {
             1,
             "what was copied before the cancel is kept"
         );
-        assert!(out.report.cancelled);
+        assert_eq!((out.report.cancelled, out.report.left), (true, 2));
     }
 
     #[test]

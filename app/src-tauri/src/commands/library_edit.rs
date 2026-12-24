@@ -44,6 +44,32 @@ fn by_id(data: &LibraryData) -> HashMap<&str, &Reference> {
     data.references.iter().map(|r| (r.id.as_str(), r)).collect()
 }
 
+/// The region of these tags, moved or drawn anew: one undo step. IPC args:
+/// `{ refId, tagIds, region }`.
+#[tauri::command]
+pub fn move_region<R: Runtime>(
+    app: AppHandle<R>,
+    ref_id: String,
+    tag_ids: Vec<String>,
+    region: Region,
+) -> Result<Change, String> {
+    commit(&app, |o| {
+        let parts = tag_ids.iter().map(|id| {
+            let before = find_tag(o, &ref_id, id)?.1.clone();
+            let after = Tag {
+                region: Some(region.clone()),
+                ..before.clone()
+            };
+            Ok(Edit::ReplaceTag {
+                ref_id: ref_id.clone(),
+                before,
+                after,
+            })
+        });
+        Ok((Edit::Batch(parts.collect::<Result<_, String>>()?), None))
+    })
+}
+
 /// Off every board and out of every link, in one undo step. IPC args: `{ ids }`.
 #[tauri::command]
 pub fn trash_references<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Result<Change, String> {
@@ -210,6 +236,13 @@ fn finish_emptying(root: &Path, cache: &Path, used: &HashSet<String>) {
     }
 }
 
+/// What the lightbox has made of the picture `hash`.
+pub(super) fn lightbox_files(cache: &Path, hash: &str) -> impl Iterator<Item = PathBuf> {
+    let all = fs::read_dir(cache).into_iter().flatten().flatten();
+    let mine = all.filter(move |e| e.file_name().to_string_lossy().starts_with(hash));
+    mine.map(|e| e.path())
+}
+
 /// The image, its thumbnails and its lightbox previews. Paths come from the guards that name
 /// every library file, so a hand-edited list can't point this anywhere else. `false` when one
 /// is still there.
@@ -222,9 +255,7 @@ fn delete_files(root: &Path, cache: &Path, r: &Doomed) -> bool {
     if r.file.starts_with(&r.hash) {
         paths.extend(image_path_in(root, &r.file));
     }
-    let previews = fs::read_dir(cache).into_iter().flatten().flatten();
-    let mine = previews.filter(|e| e.file_name().to_string_lossy().starts_with(&r.hash));
-    paths.extend(mine.map(|e| e.path()));
+    paths.extend(lightbox_files(cache, &r.hash));
     let mut gone = true;
     for p in paths {
         if let Err(e) = fs::remove_file(&p)
@@ -981,7 +1012,8 @@ mod tests {
                 empty_trash,
                 add_repeats,
                 crop_reference,
-                merge_references
+                merge_references,
+                move_region
             ])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
@@ -996,6 +1028,7 @@ mod tests {
             ("add_repeats", vec!["items"]),
             ("crop_reference", vec!["refId", "region", "title"]),
             ("merge_references", vec!["keepId", "dropIds"]),
+            ("move_region", vec!["refId", "region", "tagIds"]),
         ] {
             let region = serde_json::json!({"x": 0, "y": 0, "w": 1, "h": 1});
             for missing in &args {

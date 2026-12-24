@@ -1593,6 +1593,7 @@ mod tests {
             boards: None,
             can_undo: true,
             can_redo: false,
+            step: None,
         };
         // Ready with the third already embedded, and no encoder, so no pass drains the queue.
         ready_with(&r, &[(&all[2].hash, at_cos(1.0, 1))]);

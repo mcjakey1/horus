@@ -260,7 +260,7 @@ pub fn recovered_reference(
     })
 }
 
-fn blake3_of(path: &Path, cancel: &AtomicBool) -> io::Result<Option<String>> {
+pub(crate) fn blake3_of(path: &Path, cancel: &AtomicBool) -> io::Result<Option<String>> {
     let mut f = fs::File::open(path)?;
     let mut h = blake3::Hasher::new();
     let mut buf = vec![0; 1 << 16];
@@ -279,34 +279,41 @@ fn blake3_of(path: &Path, cancel: &AtomicBool) -> io::Result<Option<String>> {
     }
 }
 
-/// On demand (Task 4's menu): ids whose original's BLAKE3 is not its hash. A missing or
-/// unreadable original is `check`'s business, not listed here. `cancel` stops it early.
-pub fn verify_hashes(lib: &Library, cancel: &AtomicBool) -> Vec<String> {
-    verify_with(lib, cancel, &mut |_, _| {}).0
+#[derive(Debug, Default, PartialEq)]
+pub struct Verified {
+    /// Ids whose original's BLAKE3 is not its hash.
+    pub changed: Vec<String>,
+    /// Ids whose original is not there or can't be read.
+    pub missing: Vec<String>,
+    /// How many were looked at.
+    pub checked: usize,
 }
 
-/// `verify_hashes`, calling `on(done, total)` after each file; also returns how many were done.
+/// On demand (Task 4's menu): looks at every original, calling `on(done, total)` after each.
+/// `cancel` stops it early.
 pub fn verify_with(
     lib: &Library,
     cancel: &AtomicBool,
     on: &mut dyn FnMut(usize, usize),
-) -> (Vec<String>, usize) {
+) -> Verified {
     let total = lib.data.references.len();
-    let mut bad = vec![];
-    for (i, r) in lib.data.references.iter().enumerate() {
+    let mut v = Verified::default();
+    for r in &lib.data.references {
         if cancel.load(Ordering::SeqCst) {
-            return (bad, i);
+            return v;
         }
         if let Ok(path) = image_path_in(&lib.root, &r.file) {
             match blake3_of(&path, cancel) {
-                Ok(Some(h)) if h != r.hash => bad.push(r.id.clone()),
-                Ok(None) => return (bad, i),
-                _ => {}
+                Ok(Some(h)) if h == r.hash => {}
+                Ok(Some(_)) => v.changed.push(r.id.clone()),
+                Ok(None) => return v,
+                Err(_) => v.missing.push(r.id.clone()),
             }
         }
-        on(i + 1, total);
+        v.checked += 1;
+        on(v.checked, total);
     }
-    (bad, total)
+    v
 }
 
 #[cfg(test)]
@@ -646,35 +653,43 @@ pub(crate) mod tests {
         let (_d, lib) = library(&["small.jpg", "p3_red.png", "rotated.jpg"]);
         let cancel = AtomicBool::new(false);
         let mut seen = vec![];
-        let (bad, done) = verify_with(&lib, &cancel, &mut |d, t| {
+        let v = verify_with(&lib, &cancel, &mut |d, t| {
             seen.push((d, t));
             if d == 1 {
                 cancel.store(true, Ordering::SeqCst); // Cancel pressed after the first file
             }
         });
-        assert!(bad.is_empty());
-        assert_eq!(done, 1);
+        assert!(v.changed.is_empty());
+        assert_eq!(v.checked, 1);
         assert_eq!(seen, vec![(1, 3)]);
         let go = AtomicBool::new(false);
-        assert_eq!(verify_with(&lib, &go, &mut |_, _| {}).1, 3);
+        assert_eq!(verify_with(&lib, &go, &mut |_, _| {}).checked, 3);
     }
 
     #[test]
-    fn verify_hashes_flags_corruption() {
+    fn verify_tells_changed_files_from_missing_ones() {
         let (_d, lib) = library(&["small.jpg", "p3_red.png"]);
-        let no = AtomicBool::new(false);
-        assert!(verify_hashes(&lib, &no).is_empty());
+        let verify = |stop| verify_with(&lib, &AtomicBool::new(stop), &mut |_, _| {});
+        let fine = Verified {
+            checked: 2,
+            ..Verified::default()
+        };
+        assert_eq!(verify(false), fine);
         let bad = &lib.data.references[0];
         let path = image_path_in(&lib.root, &bad.file).unwrap();
         let mut bytes = fs::read(&path).unwrap();
         let mid = bytes.len() / 2;
         bytes[mid] ^= 0xff;
         fs::write(&path, bytes).unwrap();
-        assert_eq!(verify_hashes(&lib, &no), vec![bad.id.clone()]);
-        let stop = AtomicBool::new(true);
-        assert!(
-            verify_hashes(&lib, &stop).is_empty(),
-            "cancelled before the first file"
-        );
+        let gone = &lib.data.references[1];
+        fs::remove_file(image_path_in(&lib.root, &gone.file).unwrap()).unwrap();
+        let both = Verified {
+            changed: vec![bad.id.clone()],
+            missing: vec![gone.id.clone()],
+            checked: 2,
+        };
+        assert_eq!(verify(false), both);
+        let none = Verified::default();
+        assert_eq!(verify(true), none, "cancelled before the first file");
     }
 }

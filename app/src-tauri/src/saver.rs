@@ -135,7 +135,10 @@ fn flush_taxonomy(
         && let Err(e) = tax.save(&lib.root.join("taxonomy.json"))
     {
         d.restore(library, true);
-        return Err(library_error(LibraryError::Io(e)));
+        return Err(library_error(match lib.root.is_dir() {
+            true => LibraryError::Io(e),
+            false => LibraryError::Gone(lib.root.clone()),
+        }));
     }
     Ok(library)
 }
