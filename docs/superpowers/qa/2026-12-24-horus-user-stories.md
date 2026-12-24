@@ -4,9 +4,11 @@ Tested on 2026-12-24 on the real app for Windows 11 (1.1.0, commit 644cc8a). Fiv
 
 **Before:** 4 stories passed and 46 had issues, 124 in all: 6 high, 58 medium and 60 low.
 
-**After:** all 124 are fixed. Each one had a small script that failed while the issue was there. The scripts ran again on the build that GitHub made from the fixed code (commit c60f8f0), one after the other, and all 124 pass. Five of them needed a second run: during the first one another program had used up the computer's memory, and Horus could not start.
+**After:** all 124 are fixed. Each one had a small script that failed while the issue was there. The scripts ran again on the build that GitHub made from the fixed code (commit c60f8f0), one after the other, and all 124 pass.
 
 **The reviews:** five reviewers who had not written the fixes read them, three first and two after the corrections. What they found is fixed too. Seven more scripts check it in the app, and pass.
+
+Six of these 131 scripts needed a second run. Other programs had overloaded the computer during the first, and Horus did not start in time.
 
 What was decided on the way is in [`ledgers/2026-12-24-horus-user-stories.md`](../ledgers/2026-12-24-horus-user-stories.md). Many ids below also stand in a comment beside the code or the test that belongs to them.
 
