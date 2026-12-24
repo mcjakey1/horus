@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api, SaveStatus } from "./api";
+import { endNotice, markImport, noticeIn } from "./importer";
 import { mountSaveDialog, wireSaveStatus } from "./save-dialog";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -115,13 +116,35 @@ describe("background save status (merge ruling A)", () => {
     expect(notice().textContent).toContain("Couldn't save your last changes: an unknown error.");
   });
 
+  it("a save failure stands above what the notice says, whatever comes, until a save works", async () => {
+    const { api, status } = statusApi();
+    wireSaveStatus(document.body, api);
+    await tick();
+    const say = noticeIn(document.body), text = () => [...notice().querySelectorAll("p")].map((p) => p.textContent!.slice(0, 27));
+    say("<p>Added 2 to the Inbox</p>");
+    markImport(document, ["a", "b"]);
+    status({ ok: false, message: "disk full" });
+    expect(text()).toEqual(["Couldn't save your last cha", "Added 2 to the Inbox"]);
+    say("<p>Added 3 to the Inbox</p>");
+    status({ ok: false, message: "still full" });
+    expect(text()).toEqual(["Couldn't save your last cha", "Added 3 to the Inbox"]);
+    endNotice(notice());
+    expect([notice().hidden, ...text()]).toEqual([false, "Couldn't save your last cha"]);
+    status({ ok: true });
+    expect(notice().hidden).toBe(true);
+    status({ ok: false, message: "full again" });
+    notice().hidden = true; // dismissed
+    say("<p>Added 4 to the Inbox</p>");
+    expect(text()).toEqual(["Added 4 to the Inbox"]);
+  });
+
   it("a close during an import says it is finishing first, and a good save keeps that (I1)", async () => {
     const { api, status, waiting } = statusApi();
     wireSaveStatus(document.body, api);
     await tick();
     waiting();
     await tick();
-    const wait = "Horus closes as soon as it has finished copying your pictures.";
+    const wait = "Horus closes as soon as it has finished copying your pictures. If that takes too long, close the window again.";
     expect(notice().hidden).toBe(false);
     expect(notice().textContent).toBe(wait);
     status({ ok: true });
@@ -146,6 +169,7 @@ describe("background save status (merge ruling A)", () => {
     expect(vi.mocked(api.setTyping).mock.calls).toEqual([[true]]); // Rust hears of it once
     waiting();
     waiting(); // a second click on the window's cross asks nothing new
+    expect(vi.mocked(api.setTyping).mock.calls).toEqual([[true], [true], [true]]); // but Rust hears that the window lives
     await tick();
     expect(document.querySelectorAll("[role=alertdialog]")).toHaveLength(1);
     expect(document.activeElement).toBe($("[role=alertdialog] [data-no]")); // Enter keeps the words
@@ -159,6 +183,14 @@ describe("background save status (merge ruling A)", () => {
     await tick();
     expect(vi.mocked(api.setTyping).mock.lastCall).toEqual([false]); // now the window may go
     expect(api.stayOpen).toHaveBeenCalledTimes(1);
+    waiting(); // an import still runs: those words were given up
+    await tick();
+    expect(document.querySelector("[role=alertdialog]")).toBeNull();
+    type("#why", "more words");
+    waiting();
+    await tick();
+    expect(document.querySelector("[role=alertdialog]")).not.toBeNull();
+    $<HTMLButtonElement>("[role=alertdialog] [data-no]").click();
     off();
   });
 });

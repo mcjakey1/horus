@@ -3,9 +3,11 @@
 // error the current library simply stays open. A picture still queued in intake lands in the
 // current library first (`thenSwitch`, I3).
 import type { Api, LibraryView } from "./api";
+import { askFirst } from "./confirm";
 import { esc } from "./esc";
 import { fileName } from "./importer";
 import type { Intake } from "./intake";
+import { unsaved } from "./save-dialog";
 import type { Store } from "./store";
 
 export const SEEDING = "Creating the library and importing the demo set. This can take a minute.";
@@ -61,26 +63,42 @@ export function mountLibraryMenu(
     form.inert = on;
     if (!on) status.textContent = "";
   };
+  let given = ""; // typed words that the artist lets go
+  /** Words typed in the views go with them: asks first. An import's note is saved with its pictures
+   * (`thenSwitch`). */
+  async function mayGo() {
+    const words = (await unsaved()).filter((f) => !f.closest("[data-intake-note]")).map((f) => f.value).join("\n");
+    if (words === given) return true;
+    const go = await askFirst({ title: "Open the other library without saving what you typed?", body: "It is not saved yet.", ok: "Open without saving", no: "Keep writing", final: true });
+    if (go) given = words;
+    return go;
+  }
   /** `say(false)` while an import still runs, `say(true)` once the switch itself does. `made`: the
    * folder chosen for a new library. */
   async function switchTo(open: () => Promise<LibraryView>, say: (now: boolean) => void, made?: string) {
     if (busy) return;
     lock(true);
-    say(!intake.busy());
-    try {
+    given = "";
+    let done = false;
+    if (await mayGo()) {
+      say(!intake.busy());
       await intake.thenSwitch(async () => {
-        say(true);
-        const view = await open();
-        store.reset(view, await api.getTaxonomy()); // the views show view.warning, if any
-        const own = made && ownFolder(made, view.root);
-        if (own) notice(own);
+        try {
+          if (!(await mayGo())) throw "The other library was not opened."; // typed during the wait
+          say(true);
+          const view = await open(), tax = await api.getTaxonomy();
+          document.querySelectorAll<HTMLElement>(".tx-dialog [data-no]").forEach((b) => b.click()); // a question about the old library's pictures
+          store.reset(view, tax); // the views show view.warning, if any
+          const own = made && ownFolder(made, view.root);
+          if (own) notice(own);
+          done = true;
+        } catch (err) {
+          notice(`<p>${esc(String(err))}</p>`);
+        }
       });
-      lock(false);
-      show(false);
-    } catch (err) {
-      lock(false);
-      notice(`<p>${esc(String(err))}</p>`);
     }
+    lock(false);
+    if (done) show(false);
     if (document.activeElement === document.body) button.focus(); // locking took the keyboard away
   }
 

@@ -5,7 +5,7 @@ import type { Api, Link, Reference, Scored, Settings, Tag } from "../api";
 import { askTrash } from "../confirm";
 import { applyCss } from "../css";
 import { esc } from "../esc";
-import { integrityHTML, mountNotice, noPictures, warningHTML } from "../importer";
+import { endNotice, integrityHTML, mountNotice, noPictures, warningHTML } from "../importer";
 import { digitOf, isTextEntry, letterOf } from "../keys";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { linkedFirst, linkErrorCopy, mountLinkEditor } from "../links/editor";
@@ -548,7 +548,7 @@ export function mountReference(
     if (go) {
       const said = go.closest<HTMLElement>("#import-notice");
       if (said) {
-        said.hidden = true; // its one offer was taken
+        endNotice(said); // its one offer was taken
         opts.onNavigate?.();
       }
       return show(go.dataset.go!, { via: go.dataset.via ?? null, keepFilter: !!go.closest("#pane-ranked") });
@@ -1022,7 +1022,7 @@ export function mountReference(
   async function untrash(id: string) {
     try {
       if (!store.refs.has(id)) store.apply(await api.restoreReferences([id])); // Ctrl+Z may have done it already
-      said.hidden = true;
+      endNotice(said);
       trashOpen.focus(); // Undo just went
       show(id);
     } catch (e) {
@@ -1091,14 +1091,14 @@ export function mountReference(
     // A library switch starts a fresh history; Rust clears the undo trail, the Store its flags.
     S.trail = c.reset ? [] : S.trail.filter((id) => store.refs.has(id));
     const gone = said.querySelector<HTMLElement>("[data-restore]")?.dataset.restore;
-    if (gone && store.refs.has(gone)) said.hidden = true; // Ctrl+Z brought it back: "Moved … to the Trash" is over (E2-6)
+    if (gone && store.refs.has(gone)) endNotice(said); // Ctrl+Z brought it back: "Moved … to the Trash" is over (E2-6)
     if (c.reset) {
       closePanels(); // they belonged to the old library
       details?.close();
       search.clear(); // and so did what was searched
       const html = warningHTML(store.warning) + integrityHTML(store.integrity);
+      said.hidden = true; // the old library's notice is stale
       if (html) notify(html);
-      else $<HTMLElement>("#import-notice")!.hidden = true; // the old library's notice is stale
     }
     if (c.scope && S.focus && !store.inScope(S.focus)) {
       const first = start(); // another client's picture never stays on show, on an empty board either

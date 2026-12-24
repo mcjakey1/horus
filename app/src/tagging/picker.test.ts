@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api, Change, DemoExample, NewTag, Reference, Tag, Taxonomy } from "../api";
 import seedJson from "../../src-tauri/resources/taxonomy.json";
+import { guardRepeats } from "../keys";
 import { createStore } from "../store";
 import { techniquesFor } from "./model";
 // @ts-expect-error type error without @types/node package (as vite.config.ts)
@@ -199,9 +200,10 @@ describe("technique picker", () => {
   const CHIARO = { operationId: "differentiate", techniqueId: "chiaroscuro", branchId: "differentiate.feature" };
 
   it("t7: one click selects a card and names it on Apply; a double click applies it", async () => {
-    const { el, api } = mount();
+    const { el, api, store } = mount();
+    pickers.push({ close: guardRepeats(document, store) }); // it knows the card again, drawn anew by the first click
     key(row(el), "1");
-    cardOf(el, "chiaroscuro").click();
+    cardOf(el, "chiaroscuro").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     expect(cardOf(el, "chiaroscuro").classList.contains("is-hi")).toBe(true);
     expect(applyBtn(el).textContent).toBe("Apply Chiaroscuro");
     expect(sent(api)).toHaveLength(0);
@@ -299,6 +301,56 @@ describe("technique picker", () => {
     field("description").value = "y".repeat(200);
     submit();
     expect(api.addTechnique).toHaveBeenCalledTimes(1);
+  });
+
+  it("an operation chosen above the form changes the form, and keeps what is typed in it", async () => {
+    const { el, api } = mount();
+    type(el, "Halo glow");
+    newCard(el)!.click();
+    const field = (n: string) => el.querySelector<HTMLInputElement>(`.pk-form [name="${n}"]`)!;
+    field("description").value = "soft edges";
+    const to = seed.operations[2].id, before = el.querySelector("[data-where]")!.textContent;
+    ops(el)[2].click();
+    expect([field("name").value, field("description").value, chosen(el)]).toEqual(["Halo glow", "soft edges", to]);
+    expect(el.querySelector<HTMLInputElement>('.pk-form [name="operation"]:checked')!.value).toBe(to);
+    expect(el.querySelector("[data-where]")!.textContent).not.toBe(before);
+    cardOf(el, cards(el)[0]!)?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+    expect(sent(api)).toHaveLength(0); // a double click on a card doesn't end the writing either
+    el.querySelector(".pk-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(vi.mocked(api.addTechnique).mock.calls[0][0]).toMatchObject({ name: "Halo glow", description: "soft edges", operationId: to });
+    await flush();
+  });
+
+  it("Escape in the form asks before it drops what was typed; with nothing typed it doesn't", async () => {
+    const { el } = mount();
+    key(row(el), "1");
+    type(el, "Halo glow");
+    newCard(el)!.click();
+    const name = () => el.querySelector<HTMLInputElement>('.pk-form [name="name"]')!;
+    key(name(), "Escape");
+    await flush();
+    expect(name()).toBeNull();
+    newCard(el)!.click();
+    name().value = "Halo glow, wide";
+    key(name(), "Escape");
+    document.querySelector<HTMLElement>("[role=alertdialog] [data-no]")!.click();
+    await flush();
+    expect([name().value, document.activeElement === name()]).toEqual(["Halo glow, wide", true]);
+    key(name(), "Escape");
+    document.querySelector<HTMLElement>("[role=alertdialog] [data-yes]")!.click();
+    await flush();
+    expect([name(), document.activeElement]).toEqual([null, search(el)]);
+  });
+
+  it("the examples are found once, and again when the library changes", () => {
+    const { el, store } = mount({}, { refs: [ref("r"), ref("s", [T1()])] });
+    const looked = vi.spyOn(store, "inScope");
+    const shown = () => cardOf(el, "chiaroscuro").querySelectorAll(".pk-ex").length;
+    key(row(el), "1");
+    cardOf(el, "chiaroscuro").click();
+    expect([looked.mock.calls.length, shown()]).toEqual([2, 1]); // each picture once, not once for every card
+    store.apply({ ...none, references: [ref("r", [T1()])] });
+    expect([looked.mock.calls.length, shown()]).toEqual([4, 2]);
   });
 
   it("e14: Cancel in the form puts focus back in the search", () => {

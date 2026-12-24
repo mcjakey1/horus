@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api, ImportResult, LibraryView, Reference, Taxonomy } from "./api";
+import { askFirst } from "./confirm";
 import { noticeIn } from "./importer";
 import { wireIntake } from "./intake";
 import { mountLibraryMenu } from "./library-menu";
@@ -136,6 +137,48 @@ describe("Library menu", () => {
     expect(document.querySelector<HTMLElement>(".lib-menu")!.hidden).toBe(true);
     expect([form.inert, btn.disabled]).toEqual([false, false]);
     expect(vi.mocked(notice).mock.calls).toEqual([["<p>“Pictures” has other files in it, so your library is in a folder of its own inside it: “Horus Library”.</p>"]]);
+  });
+
+  it("words typed in a view are asked about, once; Keep writing keeps the library", async () => {
+    const { api, store, notice, btn, item } = setup();
+    document.body.insertAdjacentHTML("beforeend", `<textarea id="why"></textarea>`);
+    const why = document.querySelector<HTMLTextAreaElement>("#why")!;
+    const open = async () => (btn.click(), item("open").click(), await flush(), await flush());
+    const answer = async (a: "yes" | "no") => (document.querySelector<HTMLElement>(`[role=alertdialog] [data-${a}]`)!.click(), await flush());
+    why.value = "same light";
+    await open();
+    expect(document.querySelector("#ask-title")!.textContent).toBe("Open the other library without saving what you typed?");
+    await answer("no");
+    expect([vi.mocked(api.openLibrary).mock.calls.length, vi.mocked(notice).mock.calls.length, store.root, btn.disabled]).toEqual([0, 0, "D:/A", false]);
+    await open();
+    await answer("yes");
+    expect([document.querySelector("[role=alertdialog]"), store.root]).toEqual([null, "D:/B"]);
+  });
+
+  it("words typed while an import is waited for are asked about too, and an open question goes with its library", async () => {
+    const { api, store, notice, btn, menu } = setup();
+    menu.destroy();
+    let go!: () => void;
+    const wait = new Promise<void>((r) => (go = r));
+    mountLibraryMenu(btn, api, store, notice, { busy: () => true, thenSwitch: async (job) => (await wait, job()) });
+    document.body.insertAdjacentHTML("beforeend", `<textarea id="why"></textarea>`);
+    btn.click();
+    document.querySelector<HTMLButtonElement>('[data-lib="open"]')!.click();
+    await flush();
+    document.querySelector<HTMLTextAreaElement>("#why")!.value = "same light";
+    go();
+    await flush();
+    document.querySelector<HTMLElement>("[role=alertdialog] [data-no]")!.click();
+    await flush();
+    expect(vi.mocked(notice).mock.calls.map(([h]) => h)).toEqual(["<p>“B” opens when the import is done.</p>", "<p>The other library was not opened.</p>"]);
+    expect(store.root).toBe("D:/A");
+    document.querySelector("#why")!.remove();
+    btn.click();
+    const asked = askFirst({ title: "Move 30 pictures to the Trash?", body: "", ok: "Move to Trash" });
+    document.querySelector<HTMLButtonElement>('[data-lib="open"]')!.click();
+    await flush();
+    expect(await asked).toBe(false);
+    expect([store.root, document.querySelector("[role=alertdialog]")]).toEqual(["D:/B", null]);
   });
 
   it("a paste queued behind an import lands in the old library before a switch (I3)", async () => {

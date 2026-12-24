@@ -6,7 +6,7 @@
 import type { DragDropEvent } from "@tauri-apps/api/webview";
 import type { Api, DupGroup, FieldPatch, IntakeMeta, ImportReport, ImportResult } from "./api";
 import { esc } from "./esc";
-import { clearOnUndo, fileName, importProgress, intakeHTML, markImport, nameAmong, stem, summaryHTML } from "./importer";
+import { clearOnUndo, fileName, importProgress, intakeHTML, keptNote, markImport, nameAmong, noteSaved, type SavedNote, stem, summaryHTML } from "./importer";
 import { isTextEntry } from "./keys";
 import type { Store } from "./store";
 import { presetFrom } from "./tagging/model";
@@ -109,7 +109,7 @@ type Batch = {
   roots: string[];
   again: Map<number, string>;
   at: number; // when its last import ended
-  saved?: string; // its note
+  saved?: SavedNote; // its note
   before: string; // what became of the words typed for the pictures before these
 };
 
@@ -118,7 +118,8 @@ export type Intake = (() => void) & {
   /** An import is running or waiting. */
   busy(): boolean;
   /** Runs `job`, a library switch, once every queued import has finished (I3). What those imports
-   * said stays on show after it. While `job` runs there is no library to add a picture to. */
+   * said, and a note typed for the pictures on show, stay on show after it, also when the other library
+   * did not open. While `job` runs there is no library to add a picture to. */
   thenSwitch(job: () => Promise<void>): Promise<void>;
 };
 
@@ -196,12 +197,28 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     b.at = Date.now();
     render();
   }
-  /** One call for the whole batch: one undo step. Rejects when the note is not saved. */
-  async function saveNote(b: Batch, note: string) {
-    const ids = b.report.added.filter((id) => store.refs.has(id));
-    if (ids.length) store.apply(await api.setField(ids, { note }));
+  /** One call for the whole batch: one undo step. A picture that got a note of its own meanwhile keeps
+   * it. Rejects when no picture has the note. */
+  async function saveNote(b: Batch, note: string): Promise<SavedNote> {
+    const all = b.report.added.flatMap((id) => store.refs.get(id) ?? []);
+    const ids = all.filter((r) => !r.note?.trim()).map((r) => r.id);
+    if (!ids.length) throw !all.length ? "the pictures are not in the library any more" : all.length === 1 ? "the picture has a note already" : "the pictures have notes already";
+    store.apply(await api.setField(ids, { note }));
     b.metas = b.metas.map((m) => ({ ...m, note })); // now intake metadata: a duplicate may merge it
-    b.saved = note;
+    return (b.saved = { text: note, kept: all.length - ids.length });
+  }
+  const notSaved = (note: string, err: unknown) => `<p>Your note “${esc(note)}” was not saved: ${esc(String(err))}</p>`;
+  /** Takes the words typed for the pictures on show out of the notice: they are theirs (S5-2). The job
+   * it gives saves them, and says what became of them. */
+  function takeWords(): () => Promise<string> {
+    const field = noteField(), words = field?.value.trim(), theirs = last;
+    if (!words || !theirs) return async () => "";
+    field!.form!.remove();
+    return () =>
+      saveNote(theirs, words).then(
+        (s) => `<p class="intake-saved">Your note “${esc(words)}” is saved with the pictures added before.${keptNote(s)}</p>`,
+        (err) => notSaved(words, err),
+      );
   }
 
   /** Queues one intake behind any running one. */
@@ -214,16 +231,8 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     // ponytail: a close that lands before this IPC does can still win; a sync flag would need
     // a Rust-side queue.
     if (pending++ === 0) void api.intakeBusy(true).catch(() => {});
-    // Words typed for the pictures on show are theirs: they are saved before the next ones come (S5-2).
-    const words = noteField()?.value.trim(), theirs = last;
-    if (words) noteField()!.value = ""; // the next import must not save them again
-    const keep = !words || !theirs ? () => "" : () =>
-      saveNote(theirs, words).then(
-        () => `<p class="intake-saved">Your note “${esc(words)}” is saved with the pictures added before.</p>`,
-        (err) => `<p>Your note “${esc(words)}” was not saved: ${esc(String(err))}</p>`,
-      );
     const job = queue
-      .then(keep)
+      .then(takeWords()) // before the next ones come
       .then((before) => runNow(meta, steps, roots, before))
       .finally(() => {
         if (--pending === 0) void api.intakeBusy(false).catch(() => {});
@@ -256,8 +265,8 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
       }
       progress.done();
       if (near && near === last && joins()) join(near, all, meta, roots);
-      else shown(all, meta, roots, before);
-      ended?.push(summaryHTML(all));
+      else shown(all, meta, roots, (before += await takeWords()())); // typed since, below another text
+      ended?.push(before + summaryHTML(all));
       return all.added;
     } catch (err) {
       progress.done();
@@ -287,6 +296,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
   const onPaste = (e: ClipboardEvent) => {
     const dt = e.clipboardData;
     if (!dt) return;
+    if (isTextEntry(e.target) && dt.getData("text/plain")) return; // Word and Excel copy a picture of the words too
     const files = [...dt.items]
       .filter((i) => i.kind === "file" && i.type.startsWith("image/"))
       .map((i) => i.getAsFile())
@@ -309,9 +319,23 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     const form = (e.target as Element).closest?.<HTMLFormElement>("form[data-intake-note]");
     if (!form) return;
     e.preventDefault();
-    const note = (form.elements.namedItem("note") as HTMLInputElement | null)?.value.trim();
+    const field = noteField(), note = field?.value.trim();
     const cur = last;
-    if (note && cur) saveNote(cur, note).then(() => last === cur && render(), failed("The note was not saved"));
+    if (!field || !note || !cur) return;
+    field.value = ""; // an import that starts now must not save it again
+    const mine = () => last === cur && onShow();
+    saveNote(cur, note).then(
+      (s) => {
+        if (mine()) render();
+        else if (form.isConnected && !field.value) form.outerHTML = noteSaved(s); // below another text, which stays
+      },
+      (err) => {
+        const now = noteField();
+        if (now && !now.value) now.value = note; // given back
+        if (mine()) render(notSaved(note, err));
+        else deps.notice(notSaved(note, err));
+      },
+    );
   };
 
   /** "Add anyway" (s1): the same picture as a reference of its own, under the file's own name. One undo step. */
@@ -375,6 +399,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
 
   async function thenSwitch(job: () => Promise<void>) {
     const from = fileName(store.root);
+    const keep = takeWords();
     ended = [];
     let q; // until the queue stops growing; `runNow` never rejects
     do await (q = queue);
@@ -382,15 +407,17 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     const said = ended.join("");
     ended = null;
     switching = true;
+    let notes = "";
     try {
+      notes = (await keep()) + (await takeWords()()); // the second: typed during the wait
       await job();
     } finally {
       switching = false;
     }
-    if (!said) return;
+    if (!said && !notes) return;
     const notice = doc.querySelector<HTMLElement>("#import-notice");
-    const now = notice && !notice.hidden ? notice.querySelector("[data-body]")!.innerHTML : ""; // the new library's own warnings
-    deps.notice(`${now}<p>The import into “${esc(from)}” is done:</p>${said}`);
+    const now = notice && !notice.hidden ? notice.querySelector("[data-body]")!.innerHTML : ""; // the new library's own warnings, or why it did not open
+    deps.notice(`${now}${notes}${said && `<p>The import into “${esc(from)}” is done:</p>${said}`}`);
   }
 
   doc.addEventListener("paste", onPaste);

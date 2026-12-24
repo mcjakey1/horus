@@ -15,6 +15,10 @@ export async function askTrash(store: Store, ids: string[]): Promise<boolean> {
   return askFirst({ title: `Move ${ids.length} ${ids.length === 1 ? "picture" : "pictures"} to the Trash?`, body: `${where}Restoring brings back tags, notes, links and board places. Your own source files are not touched.`, ok: "Move to Trash" });
 }
 
+/** Escape asks before it drops what was typed (O4-1). Cancel drops it at once: it says so. */
+export const dropTyped = () =>
+  askFirst({ title: "Throw away what you typed?", body: "It is not saved yet.", ok: "Throw away", no: "Keep writing", final: true });
+
 /** `no`: Cancel's own words. `final`: it can't be undone, so Cancel has the focus. Focus returns to the opener. */
 export function askFirst(o: { title: string; body: string; ok: string; no?: string; final?: boolean }): Promise<boolean> {
   const opener = document.activeElement as HTMLElement | null;
@@ -37,6 +41,7 @@ export function askFirst(o: { title: string; body: string; ok: string; no?: stri
     };
     el.addEventListener("keydown", (e) => {
       e.stopPropagation(); // the view behind never hears it
+      if (e.key === "Enter" && e.repeat) return e.preventDefault(); // still held from what asked: no answer
       if (e.key === "Escape") return (e.preventDefault(), close(false));
     });
     el.querySelector("[data-yes]")!.addEventListener("click", () => close(true));

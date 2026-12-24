@@ -223,6 +223,31 @@ fn another_close_goes_ahead_when_one_waits_too_long() {
     later(); // and says nothing more
     assert_eq!(window_close(&state), CloseDecision::Close);
     assert_eq!(first_tag(&e), "chiaroscuro");
+    // "Close without saving", to that question: from then on only the copy is waited for.
+    set_typing(e.handle(), true);
+    assert_eq!(window_close(&state), CloseDecision::Wait);
+    set_typing(e.handle(), true);
+    set_typing(e.handle(), false);
+    later();
+    assert_eq!(window_close(&state), CloseDecision::Close);
+}
+
+#[test]
+fn a_close_that_could_not_save_is_no_longer_waited_for() {
+    let (e, id) = with_small();
+    let state = st(&e);
+    let gate = lock(&state.import_gate);
+    assert_eq!(window_close(&state), CloseDecision::Wait);
+    drop(gate);
+    fs::create_dir(root_of(&e).join("library.json.tmp")).unwrap();
+    add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
+    let decision = window_close(&state);
+    assert!(matches!(decision, CloseDecision::Prevent(_)));
+    assert_eq!(
+        *lock(&state.close_since),
+        None,
+        "or a later close asks nothing"
+    );
 }
 
 /// The end of the typing closed the window, which found the gate held and was told to wait, which

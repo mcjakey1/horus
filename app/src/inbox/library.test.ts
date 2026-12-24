@@ -92,8 +92,10 @@ describe("the Library switch (A4)", () => {
     expect($(".inbox-grid").getAttribute("aria-label")).toBe("Matching references for moody");
     store.apply(change({ removed: ["d"] }));
     expect(ids()).toEqual(["a"]);
+    $(".inbox-grid").scrollTop = 400;
+    $(".inbox-grid").dispatchEvent(new Event("scroll"));
     lib.showMatches(["b"], "warm");
-    expect(ids()).toEqual(["b"]);
+    expect([ids(), $(".inbox-grid").scrollTop]).toEqual([["b"], 0]);
   });
 
   it("s9: sorts by name with numbers as numbers, and by folder", () => {
@@ -104,6 +106,20 @@ describe("the Library switch (A4)", () => {
     expect(by("name")).toEqual(["1", "2", "10"]);
     expect(by("folder")).toEqual(["10", "1", "2"]);
     expect(by("date")).toEqual(["1", "10", "2"]);
+  });
+
+  it("by name the order follows a new title, and holds in the Trash too", () => {
+    const old = (id: string, title: string) => ({ ...bin(id), reference: ref(id, { title }) });
+    const { store } = setup([ref("1", { title: "shot_1" }), ref("2", { title: "shot_2" })], { trash: [old("y", "gulls"), old("x", "boats")] });
+    const sort = $<HTMLSelectElement>("[data-sort]");
+    sort.value = "name";
+    sort.dispatchEvent(new Event("change", { bubbles: true }));
+    click("2");
+    expect(ids()).toEqual(["1", "2"]);
+    store.apply(change({ references: [ref("1", { title: "shot_3" })] }));
+    expect(ids()).toEqual(["2", "1"]);
+    mode("trash");
+    expect(ids()).toEqual(["x", "y"]);
   });
 
   it("d5: an empty Inbox names the formats, and holds a running import's progress (e11)", () => {
@@ -401,6 +417,37 @@ describe("the Trash (e4, p3, t3)", () => {
     $<HTMLButtonElement>("[data-no]").click();
   });
 
+  it("under Show only this board the Trash names no other board (P10-6)", () => {
+    const from = (id: string, boards: string[]) => ({ ...bin(id), boards });
+    const { store } = setup(abc(), {
+      trash: [from("x", ["Harbour", "Rival Ltd", "Other Ltd"]), from("y", ["Rival Ltd"]), from("z", ["Harbour"])],
+      boards: [{ id: "h", name: "Harbour", referenceIds: ["a"] }],
+    });
+    mode("trash");
+    const said = (id: string) => (click(id), $(".inbox-now .now-line").textContent);
+    expect(said("x")).toBe("Restoring puts it back on Harbour, Rival Ltd, Other Ltd.");
+    store.setScope("h");
+    expect(["x", "y", "z"].map(said)).toEqual([
+      "Restoring puts it back on Harbour and 2 other boards.",
+      "Restoring puts it back on 1 board.",
+      "Restoring puts it back on Harbour.",
+    ]);
+  });
+
+  it("another library closes the panel, with nothing opened for a picture that is gone", () => {
+    const { store, openPicker } = setup(abc());
+    const other = () => store.reset({ root: "D:/other", references: [ref("a"), ref("q")], links: [], boards: [], warning: null, taxonomyReadOnly: false }, seed);
+    click("a");
+    other();
+    expect(document.querySelector(".picker")).toBeNull();
+    click("a");
+    act("board").click();
+    expect(document.querySelector(".board-menu")).not.toBeNull();
+    openPicker.mockClear();
+    other();
+    expect([document.querySelector(".board-menu, .picker"), openPicker.mock.calls.length]).toEqual([null, 0]);
+  });
+
   it("Restore brings the selection back; the panel says where to", async () => {
     const { api } = setup([], { trash: [bin("x"), bin("y")] });
     mode("trash");
@@ -464,9 +511,17 @@ describe("tiles and the panel", () => {
     expect($(".lightbox")).toBeNull();
     expect(focus()).toBe("b");
     expect($(".inbox-dock .picker")).not.toBeNull(); // the Inbox's picker is back too
+    click("c");
     at("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect($(".lightbox").getAttribute("aria-label")).toBe("Lightbox: Plate c");
     $<HTMLButtonElement>(".lb-prev").click();
+    expect($(".lightbox").getAttribute("aria-label")).toBe("Lightbox: Plate b");
+  });
+
+  it("a double-click is about the picture its first click chose, also when the tiles moved under it", () => {
+    setup(abc());
+    click("b");
+    at("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect($(".lightbox").getAttribute("aria-label")).toBe("Lightbox: Plate b");
   });
 

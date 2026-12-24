@@ -349,6 +349,107 @@ describe("intake", () => {
     });
   });
 
+  describe("words typed in the note are never lost, and never take another note's place", () => {
+    const field = () => document.querySelector<HTMLInputElement>("#import-notice form[data-intake-note] [name=note]");
+    const save = () => field()!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const say = (h: string) => noticeIn(document.body)(h);
+    const undone = (id: string): Change => ({ ...change([]), removed: [id] });
+
+    it("a picture that got a note of its own keeps it, and the notice says so", async () => {
+      dropAt(1, 1);
+      await flush();
+      store.apply(change([ref("n1", { note: "for the harbour" })]));
+      field()!.value = "moody";
+      save();
+      await flush();
+      expect(api.setField).toHaveBeenCalledWith(["n2"], { note: "moody" });
+      expect(body().textContent).toContain("Note saved: “moody”. 1 picture kept the note it had.");
+    });
+
+    it("with a note on every picture nothing is saved, and the words stay", async () => {
+      dropAt(1, 1);
+      await flush();
+      store.apply(change([ref("n1", { note: "a" }), ref("n2", { note: "b" })]));
+      field()!.value = "moody";
+      save();
+      await flush();
+      expect(api.setField).not.toHaveBeenCalled();
+      expect(body().textContent).toContain("Your note “moody” was not saved: the pictures have notes already");
+      expect([field()!.value, body().textContent!.includes("Added 2 to the Inbox")]).toEqual(["moody", true]);
+    });
+
+    it("another notice leaves them, the caret too; saved from there, only the field goes", async () => {
+      dropAt(1, 1);
+      await flush();
+      field()!.focus();
+      field()!.value = "gulls at dusk";
+      field()!.setSelectionRange(5, 5);
+      say("<p>Exported 3 pictures.</p>");
+      expect([field()!.value, document.activeElement === field(), field()!.selectionStart]).toEqual(["gulls at dusk", true, 5]);
+      save();
+      await flush();
+      expect(api.setField).toHaveBeenCalledWith(["n1", "n2"], { note: "gulls at dusk" });
+      expect(body().textContent).toBe("Exported 3 pictures.Note saved: “gulls at dusk”");
+      say("<p>Something else.</p>");
+      expect(body().textContent).toBe("Something else."); // nothing typed: nothing stays
+    });
+
+    it("an undo that takes the pictures back takes the words with them", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n1"] }, [ref("n1")]));
+      dropAt(1, 1);
+      await flush();
+      field()!.value = "moody";
+      store.apply(undone("n1"));
+      expect(document.querySelector<HTMLElement>("#import-notice")!.hidden).toBe(true);
+      say("<p>Something else.</p>");
+      expect(field()).toBeNull();
+    });
+
+    it("typed below another notice while the next pictures come, they are saved with the first ones", async () => {
+      dropAt(1, 1);
+      await flush();
+      let finish!: (r: ImportResult) => void;
+      vi.mocked(api.importPaths).mockReturnValueOnce(new Promise((r) => (finish = r)));
+      dropAt(1, 1);
+      await flush();
+      field()!.value = "hands";
+      say("<p>Couldn't undo.</p>");
+      finish(result({ added: ["n3"] }, [ref("n3")]));
+      await flush();
+      expect(api.setField).toHaveBeenCalledWith(["n1", "n2"], { note: "hands" });
+      expect(body().textContent).toContain("Your note “hands” is saved with the pictures added before.");
+      expect(body().textContent).toContain("Added 1 to the Inbox");
+    });
+
+    it("before another library opens they are saved, during the wait too; what the import said stays when it can't open", async () => {
+      dropAt(1, 1);
+      await flush();
+      let finish!: (r: ImportResult) => void;
+      vi.mocked(api.importPaths).mockReturnValueOnce(new Promise((r) => (finish = r)));
+      dropAt(1, 1);
+      await flush();
+      field()!.value = "hands";
+      const did: string[] = [];
+      vi.mocked(api.setField).mockImplementation(async (ids, patch) => (did.push(`${ids}: ${patch.note}`), change([])));
+      const job = vi.fn(async () => (did.push("open"), say("<p>That folder is not a Horus library.</p>")));
+      const switched = off as unknown as { thenSwitch(job: () => Promise<void>): Promise<void> };
+      const all = switched.thenSwitch(job);
+      finish(result({ added: ["n3"] }, [ref("n3")]));
+      await all;
+      expect(did).toEqual(["n1,n2,n3: hands", "open"]);
+      expect(body().textContent).toContain("That folder is not a Horus library.Your note “hands” is saved with the pictures added before.The import into “lib” is done:Added 1 to the Inbox");
+    });
+
+    it("words copied from Word or Excel, which copy a picture of them too, go into the field", async () => {
+      const png = new File([new Uint8Array([1])], "x.png", { type: "image/png" });
+      const into = (el: HTMLElement) => paste(el, [{ type: "text/plain" }, { type: "image/png", file: png }], { "text/plain": "B2" });
+      expect(into(document.getElementById("field")!).defaultPrevented).toBe(false);
+      await flush();
+      expect(api.importBytes).not.toHaveBeenCalled();
+      expect(into(document.body).defaultPrevented).toBe(true);
+    });
+  });
+
   it("a copied picture is named after what its page says of it, or else its address (S5-3)", async () => {
     const png = (name: string) => new File([new Uint8Array([1])], name, { type: "image/png" });
     const named = async (name: string, tag = "") => {

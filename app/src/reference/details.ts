@@ -4,7 +4,7 @@
 // a maxlength here would cut a pasted text without a word (O4-2).
 // Artist update t9 d10: the note and the source too; the folder and the size are only read.
 import type { Api, FieldPatch, Reference } from "../api";
-import { askFirst } from "../confirm";
+import { dropTyped } from "../confirm";
 import { esc } from "../esc";
 import { holdModal } from "../modal";
 import type { Store } from "../store";
@@ -24,10 +24,6 @@ const HINTS: Partial<Record<Key, string>> = {
 };
 /** The only sources Horus treats as addresses: never `javascript:`, `file:` or bare text. */
 export const isWebUrl = (s: string) => /^https?:\/\/[^\s/]/i.test(s.trim());
-
-/** Escape asks before it drops what was typed (O4-1). Cancel drops it at once: it says so. */
-export const dropTyped = () =>
-  askFirst({ title: "Throw away what you typed?", body: "It is not saved yet.", ok: "Throw away", no: "Keep writing", final: true });
 
 export function openDetails(root: HTMLElement, ref: Reference, api: Api, store: Pick<Store, "apply">): { close(): void } {
   const opener = document.activeElement as HTMLElement | null;

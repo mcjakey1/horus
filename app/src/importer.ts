@@ -1,6 +1,7 @@
 // What an import says: its progress, its summary, and the notice box they stand in. Every way in
 // (drop, paste, the Inbox's and the status bar's buttons) goes through the queue in intake.ts.
 import { type Api, IMAGE_EXTS, type ImportReport, type IntegrityReport, type Skip } from "./api";
+import { dropTyped } from "./confirm";
 import { esc } from "./esc";
 import type { DupRow } from "./intake";
 import type { Store } from "./store";
@@ -168,11 +169,16 @@ export function summaryHTML(r: ImportReport): string {
 /** What this import found out about pictures the library already had. `similar`: titles, new one first. */
 export type Found = { dups: DupRow[]; similar?: [string, string][] };
 
+/** `kept`: how many of the pictures had a note of their own, which an import's note never replaces. */
+export type SavedNote = { text: string; kept: number };
+export const keptNote = ({ kept }: SavedNote) => (kept ? ` ${n(kept, "picture")} kept the ${kept === 1 ? "note it had" : "notes they had"}.` : "");
+export const noteSaved = (s: SavedNote) => `<p class="intake-saved">Note saved: “${esc(s.text)}”${s.kept ? `.${keptNote(s)}` : ""}</p>`;
+
 /** The summary, then the optional note field (or what was saved) and one row per duplicate (SPEC §9). */
-export function intakeHTML(r: ImportReport, { dups, similar = [] }: Found, savedNote?: string): string {
+export function intakeHTML(r: ImportReport, { dups, similar = [] }: Found, saved?: SavedNote): string {
   const note =
-    savedNote != null
-      ? `<p class="intake-saved">Note saved: “${esc(savedNote)}”</p>`
+    saved
+      ? noteSaved(saved)
       : r.added.length
         ? `<form class="intake-note" data-intake-note><input name="note" type="text" autocomplete="off" aria-label="Note for the new references" placeholder="Add a short note (optional)"><button type="submit" class="text-btn">Save note${r.added.length > 1 ? ` for all ${r.added.length}` : ""}</button></form>`
         : "";
@@ -222,16 +228,42 @@ export function integrityHTML(r?: IntegrityReport | null): string {
   return html;
 }
 
-/** Shows HTML in the `#import-notice` box. No listeners: safe to make more than one. */
+/** The field of an import's note, while it has words that are saved nowhere yet. */
+function typedNote(notice: Element): HTMLInputElement | null {
+  const field = notice.querySelector<HTMLInputElement>("form[data-intake-note] [name=note]");
+  return field?.value.trim() ? field : null;
+}
+
+/** Shows HTML in the `#import-notice` box. No listeners: safe to make more than one. What must not be
+ * lost stays: a save failure above the text, and below it words typed in an import's note, unless the
+ * text has a field for them. */
 export function noticeIn(root: ParentNode): (html: string) => void {
   const notice = root.querySelector<HTMLElement>("#import-notice")!;
   const body = notice.querySelector<HTMLElement>("[data-body]")!;
   return (html) => {
+    const failed = notice.hidden ? null : body.querySelector("[data-save-failed]"); // a dismissed one may go
+    const field = typedNote(notice), on = field === document.activeElement, at = field?.selectionStart ?? null;
+    const form = field?.form;
     body.innerHTML = html;
     notice.hidden = false;
+    if (failed && !body.querySelector("[data-save-failed]")) body.prepend(failed);
+    if (field && form && !body.querySelector("[data-intake-note]")) {
+      body.append(form);
+      if (on) field.focus(), field.setSelectionRange(at, at);
+    }
     delete notice.dataset.kind; // a newer notice is no import summary until markImport says so (D9)
     delete notice.dataset.added;
   };
+}
+
+/** What the notice said is over. What must not be lost stays, as in `noticeIn`. */
+export function endNotice(notice: HTMLElement): void {
+  const body = notice.querySelector<HTMLElement>("[data-body]")!;
+  const failed = body.querySelector("[data-save-failed]"), form = typedNote(notice)?.form;
+  for (const x of [...body.childNodes]) if (x !== failed && x !== form) x.remove();
+  notice.hidden ||= !body.firstChild;
+  delete notice.dataset.kind;
+  delete notice.dataset.added;
 }
 
 /** D9: the notice now shows an import's summary of `added`, so an undo that takes those back
@@ -251,9 +283,8 @@ export function clearOnUndo(root: ParentNode, store: Store): () => void {
     if (!notice || notice.hidden || notice.dataset.kind !== "import" || !c.removed?.length) return;
     const added = new Set((notice.dataset.added ?? "").split(" ").filter(Boolean));
     if (!c.removed.some((id) => added.has(id))) return;
-    notice.hidden = true;
-    delete notice.dataset.kind;
-    delete notice.dataset.added;
+    notice.querySelector("[data-intake-note]")?.remove(); // its words were for those pictures
+    endNotice(notice);
   });
 }
 
@@ -315,7 +346,8 @@ export function importProgress(root: ParentNode, api: Api, above = false): { rea
   };
 }
 
-/** Wires the notice's Dismiss, which gives the keyboard back to where it came from; returns `say`. */
+/** Wires the notice's Dismiss, which asks before it drops typed words and gives the keyboard back to
+ * where it came from; returns `say`. */
 export function mountNotice(root: HTMLElement, signal?: AbortSignal): (html: string) => void {
   const notice = root.querySelector<HTMLElement>("#import-notice")!;
   let from: HTMLElement | null = null;
@@ -323,9 +355,15 @@ export function mountNotice(root: HTMLElement, signal?: AbortSignal): (html: str
     const t = e.relatedTarget as HTMLElement | null;
     if (t && !notice.contains(t)) from = t;
   }, { signal });
-  root.addEventListener("click", (e) => {
+  root.addEventListener("click", async (e) => {
     if (!(e.target as Element).closest("#import-dismiss")) return;
-    const had = notice.contains(document.activeElement);
+    const had = notice.contains(document.activeElement), text = notice.textContent;
+    if (typedNote(notice)) {
+      if (!(await dropTyped())) return;
+      const same = notice.textContent === text;
+      typedNote(notice)?.form?.remove();
+      if (!same) return; // something was said meanwhile: it has not been read
+    }
     notice.hidden = true;
     if (had) (from?.isConnected ? from : root.querySelector<HTMLElement>(".tab.is-on"))?.focus();
   }, { signal });

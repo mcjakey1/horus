@@ -3,6 +3,7 @@
 import type { Api } from "./api";
 import { askFirst } from "./confirm";
 import { esc } from "./esc";
+import { noticeIn } from "./importer";
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
 const FIELDS = 'textarea, input[type="text"], input:not([type])';
@@ -15,15 +16,22 @@ function typed(): Field[] {
   const all = [...document.querySelectorAll<Field>(FIELDS)];
   return all.filter((f) => plain(f.value) !== plain(f.defaultValue) && !f.matches(".le-q, .bm-name, .bd-new-name"));
 }
-const WAITING = "Horus closes as soon as it has finished copying your pictures.";
+/** The same, once the fields that save themselves have had the time to. */
+export async function unsaved(): Promise<Field[]> {
+  const at = document.activeElement as HTMLElement | null;
+  if (at?.matches(FIELDS)) at.blur();
+  for (let i = 0; i < 20 && typed().some((f) => f.matches(SAVES_ITSELF)); i++) await new Promise((r) => setTimeout(r, 50));
+  return typed();
+}
+const WAITING = "Horus closes as soon as it has finished copying your pictures. If that takes too long, close the window again.";
 
-/** A failed background save is shown at once, not only at close (SPEC §9, §11); the next good save
- * clears it. Only our own notice is cleared: an import summary shown since stays. A close that
- * waits for a running import or export says so (I1), in first run too (S1-2), and one that would
- * lose typed words asks (E8-1). */
+/** A failed background save is shown at once, not only at close (SPEC §9, §11), above whatever the
+ * notice says; the next good save takes it away again. A close that waits for a running import or
+ * export says so (I1), in first run too (S1-2), and one that would lose typed words asks (E8-1). */
 export function wireSaveStatus(root: HTMLElement, api: Api): () => void {
   const notice = root.querySelector<HTMLElement>("#import-notice")!;
   const body = notice.querySelector<HTMLElement>("[data-body]")!;
+  const say = noticeIn(root);
   const offs: (() => void)[] = [];
   let gone = false;
   const keep = (u: () => void) => (gone ? u() : offs.push(u));
@@ -38,33 +46,33 @@ export function wireSaveStatus(root: HTMLElement, api: Api): () => void {
   offs.push(() => document.removeEventListener("input", onInput));
   let asking = false;
   async function onWaiting() {
+    if (typed().length) tell(true); // at every close: Rust takes silence for a window that hangs
     if (asking) return;
     asking = true;
     const at = document.activeElement as HTMLElement | null;
-    if (at?.matches(FIELDS)) at.blur();
-    for (let i = 0; i < 20 && typed().some((f) => f.matches(SAVES_ITSELF)); i++) await new Promise((r) => setTimeout(r, 50));
-    const close = !typed().length || (await askFirst({ title: "Close Horus without saving what you typed?", body: "It is not saved yet.", ok: "Close without saving", no: "Keep writing", final: true }));
+    const close = !(await unsaved()).length || (await askFirst({ title: "Close Horus without saving what you typed?", body: "It is not saved yet.", ok: "Close without saving", no: "Keep writing", final: true }));
     asking = false;
     if (at?.isConnected) at.focus();
     if (!close) return void api.stayOpen().catch(() => {});
+    for (const f of typed()) f.defaultValue = f.value; // given up: the next close doesn't ask again
     const first = root.querySelector<HTMLElement>("#fr-status");
     if (first) first.textContent = WAITING;
-    else {
-      body.innerHTML = `<p data-close-waiting>${WAITING}</p>`;
-      notice.hidden = false;
-    }
+    else say(`<p data-close-waiting>${WAITING}</p>`);
     tell(false); // with nothing else to wait for, the window closes now
   }
   void api.onCloseWaiting(() => void onWaiting()).then(keep);
   void api
     .onSaveStatus((s) => {
+      const line = body.querySelector("[data-save-failed]");
       if (!s.ok) {
         const reason = (s.message ?? "an unknown error").replace(/\.$/, "");
-        body.innerHTML = `<p data-save-failed>Couldn't save your last changes: ${esc(reason)}. Horus tries again every few seconds, and before it closes.</p>`;
-        notice.hidden = false;
-      } else if (body.querySelector("[data-save-failed]")) {
-        body.innerHTML = "";
-        notice.hidden = true;
+        const html = `<p data-save-failed>Couldn't save your last changes: ${esc(reason)}. Horus tries again every few seconds, and before it closes.</p>`;
+        if (notice.hidden) return say(html);
+        line?.remove();
+        body.insertAdjacentHTML("afterbegin", html);
+      } else if (line) {
+        line.remove();
+        notice.hidden ||= !body.firstChild;
       }
     })
     .then(keep);

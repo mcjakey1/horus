@@ -31,9 +31,13 @@ export function digitOf(e: KeyboardEvent): number | null {
 
 /** What a click on `t` presses. */
 const control = (t: EventTarget | null) => (t instanceof Element ? (t.closest<HTMLElement>("button, a, input, textarea, select, label, [tabindex]") ?? t) : null);
-/** The same control, also when the click has it drawn anew. */
+/** The same control, also when the click has it drawn anew. A technique's card then looks different: it
+ * is known by its technique. */
 const sameControl = (a: Element | null, b: Element | null) =>
-  a === b || (!!a && !!b && !a.isConnected && a.tagName === b.tagName && a.className === b.className && a.textContent === b.textContent);
+  a === b ||
+  (!!a && !!b && !a.isConnected &&
+    ((a.tagName === b.tagName && a.className === b.className && a.textContent === b.textContent) ||
+      (a.matches(".pk-card[data-tech]") && ["data-tech", "data-op"].every((k) => a.getAttribute(k) === b.getAttribute(k)))));
 
 /** A double-click, and a held Enter, are one press (E10-1): when the first one changed something, the
  * next picture, or the next group, stands where it was; and what it opened may lie under the pointer

@@ -10,7 +10,7 @@ import { openDuplicates } from "../duplicates/view";
 import { esc } from "../esc";
 import { badgeHTML, byFolder, byName, midHTML, tipOf } from "../grid/label";
 import { mountWindowedGrid } from "../grid/windowed";
-import { FORMATS, noPictures, noticeIn } from "../importer";
+import { endNotice, FORMATS, noPictures, noticeIn } from "../importer";
 import { digitOf, isTextEntry, letterOf } from "../keys";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { opLabel } from "../ops";
@@ -164,10 +164,17 @@ export function mountInbox(
     else if (S.mode === "all") refs = everyone();
     // The current and selected items keep their place while they are tagged.
     else refs = everyone().filter((r) => !r.tags.length || r.id === S.sel.cur || S.sel.ids.has(r.id));
-    if (S.sort !== "date") refs.sort(S.sort === "name" ? byName : byFolder);
+    if (S.sort !== "date") {
+      places ??= new Map([...(S.mode === "trash" ? binned : store.refs).values()].sort(S.sort === "name" ? byName : byFolder).map((r, i) => [r.id, i]));
+      const at = places;
+      refs.sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+    }
     S.list = refs.map((r) => r.id);
     return refs;
   }
+  /** Each picture's place by name or folder, until the pictures or the order change: with thousands of
+   * them a click must not compare all their names again. */
+  let places: Map<string, number> | null = null;
 
   // ---------- tiles ----------
   function paintTile(b: HTMLElement) {
@@ -274,7 +281,11 @@ export function mountInbox(
   }
   function backTo(id: string): string {
     const names = store.trash.find((t) => t.reference.id === id)?.boards ?? [];
-    return names.length ? `Restoring puts it back on ${names.join(", ")}.` : "In the Trash.";
+    if (!names.length) return "In the Trash.";
+    const only = store.boards.find((b) => b.id === store.scope)?.name; // the others are only counted (P10-6)
+    const rest = only === undefined ? 0 : names.filter((n) => n !== only).length;
+    const shown = rest ? names.filter((n) => n === only) : names;
+    return `Restoring puts it back on ${rest ? [...shown, `${rest} ${shown.length ? "other " : ""}${rest === 1 ? "board" : "boards"}`].join(" and ") : names.join(", ")}.`;
   }
 
   // ---------- "Same tags as last" ----------
@@ -357,6 +368,7 @@ export function mountInbox(
     if (m === S.mode) return;
     const kept = S.sel.ids;
     S.mode = m;
+    places = null;
     S.sel = NONE; // so that derive lists the new part alone
     derive();
     const ids = S.list.filter((id) => kept.has(id)); // what both parts show stays selected
@@ -470,7 +482,7 @@ export function mountInbox(
     if (!S.trashed.length || S.trashed.some((id) => store.trash.some((t) => t.reference.id === id))) return;
     S.trashed = [];
     const n = doc.querySelector<HTMLElement>("#import-notice");
-    if (n?.querySelector("[data-trash-undo]")) n.hidden = true;
+    if (n?.querySelector("[data-trash-undo]")) endNotice(n);
   }
 
   function restore() {
@@ -538,10 +550,12 @@ export function mountInbox(
   }, { signal });
   root.addEventListener("dblclick", (e) => {
     const t = (e.target as Element).closest<HTMLElement>(".inbox-tile");
-    if (t && !(e.target as Element).closest(".inbox-tick")) openLb(t.dataset.id!);
+    // The first click may have moved the pictures: it is about the one that click chose.
+    if (t && !(e.target as Element).closest(".inbox-tick")) openLb(S.sel.cur ?? t.dataset.id!);
   }, { signal });
   $<HTMLSelectElement>("[data-sort]").addEventListener("change", (e) => {
     S.sort = (e.target as HTMLSelectElement).value as Sort;
+    places = null;
     render();
     if (S.sel.cur) grid.scrollTo(S.list.indexOf(S.sel.cur));
   }, { signal });
@@ -584,8 +598,13 @@ export function mountInbox(
   }, { signal });
 
   const unsubscribe = store.subscribe((c) => {
+    places = null;
     if (c.reset) {
       modal?.close();
+      const was = menu;
+      menu = null; // so that closing it opens no panel for a picture that is gone
+      was?.close();
+      deps.closePicker();
       S.sel = NONE; // another library: the same id is not the same item
       S.matches = null;
       S.given = [];
@@ -637,6 +656,7 @@ export function mountInbox(
       S.matches = { ids: [...new Set(ids)], label };
       if (S.mode === "matches") S.sel = NONE;
       setMode("matches");
+      grid.scrollTo(0); // the best one first, after other matches too
       render();
       menu?.close();
       deps.closePicker();

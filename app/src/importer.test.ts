@@ -213,6 +213,33 @@ describe("an import notice after an undo (D9)", () => {
   });
 });
 
+describe("Dismiss, with a note typed", () => {
+  const $ = <T extends HTMLElement>(s: string) => document.querySelector<T>(s)!;
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  it("asks before it drops the words, and leaves a text that came meanwhile", async () => {
+    document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+    const say = mountNotice(document.body), notice = $("#import-notice");
+    const typed = () => {
+      say(`<p>Added 2</p><form data-intake-note><input name="note" type="text"></form>`);
+      $<HTMLInputElement>("[data-intake-note] input").value = "hands";
+      $("#import-dismiss").click();
+    };
+    typed();
+    $("[role=alertdialog] [data-no]").click();
+    await tick();
+    expect([notice.hidden, $<HTMLInputElement>("[data-intake-note] input").value]).toEqual([false, "hands"]);
+    $("#import-dismiss").click();
+    $("[role=alertdialog] [data-yes]").click();
+    await tick();
+    expect(notice.hidden).toBe(true);
+    typed();
+    say("<p>Couldn't export.</p>");
+    $("[role=alertdialog] [data-yes]").click();
+    await tick();
+    expect([notice.hidden, notice.querySelector("[data-body]")!.textContent]).toEqual([false, "Couldn't export."]);
+  });
+});
+
 describe("integrityHTML (Plan 6 Task 2)", () => {
   const base = { sweptTmp: [], missingOriginals: [], missingThumbs: [], orphans: [], taxonomyBackupInvalid: false };
   it("says nothing for housekeeping only", () => {

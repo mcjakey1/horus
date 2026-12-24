@@ -2,9 +2,10 @@
 // pictures disagree on starts empty and says so; only a field the artist typed in is sent, so
 // nothing else is ever overwritten. One `setField` call: one undo step.
 import type { Api, FieldPatch, Reference } from "../api";
+import { dropTyped } from "../confirm";
 import { esc } from "../esc";
 import { holdModal } from "../modal";
-import { dropTyped, isWebUrl } from "../reference/details";
+import { isWebUrl } from "../reference/details";
 import type { Store } from "../store";
 
 type Key = "creator" | "year" | "credit" | "sourceUrl" | "note";

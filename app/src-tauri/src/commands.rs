@@ -2372,9 +2372,8 @@ pub fn window_close(st: &AppState) -> CloseDecision {
         return exit_decision(st);
     }
     let decision = close_decision(st);
-    if decision == CloseDecision::Wait {
-        since.get_or_insert_with(Instant::now);
-    }
+    let waits = decision == CloseDecision::Wait;
+    *since = waits.then(|| since.unwrap_or_else(Instant::now));
     decision
 }
 
@@ -2389,14 +2388,16 @@ pub fn intake_busy<R: Runtime>(app: AppHandle<R>, busy: bool) {
 }
 
 /// A field got or lost text that is saved nowhere. Losing the last of it takes an owed close.
-/// With text there the window says so again at every close: it asks about it. IPC args: `{ on }`.
+/// With text there the window says so again at every close: it asks about it, and only from its
+/// answer on is the time that the close waits counted. IPC args: `{ on }`.
 #[tauri::command]
 pub fn set_typing<R: Runtime>(app: AppHandle<R>, on: bool) {
     let st = app.state::<AppState>();
     st.typing.store(on, Ordering::SeqCst);
-    if on {
-        *lock(&st.close_since) = None;
-    }
+    let waits = !on && st.close_owed.load(Ordering::SeqCst);
+    let mut since = lock(&st.close_since);
+    *since = waits.then(|| since.unwrap_or_else(Instant::now));
+    drop(since);
     take_owed_close(&app);
 }
 
