@@ -72,7 +72,7 @@ pub struct Board {
     pub reference_ids: Vec<String>,
 }
 
-/// Where a trashed reference stood on a board.
+/// Where a trashed reference stood on a board, counted as in `Trashed.index`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Place {
@@ -85,7 +85,8 @@ pub struct Place {
 #[serde(rename_all = "camelCase")]
 pub struct Trashed {
     pub reference: Reference,
-    /// Its place in `LibraryData.references`.
+    /// Its place in `LibraryData.references` with the pictures in the Trash counted too, each at
+    /// its own place. So they can come back in any order.
     pub index: usize,
     pub links: Vec<Link>,
     pub boards: Vec<Place>,
@@ -100,8 +101,7 @@ pub struct LibraryData {
     pub references: Vec<Reference>,
     pub links: Vec<Link>,
     pub boards: Vec<Board>,
-    /// Oldest first (version 2). The indexes are those of the moment each one was removed, so
-    /// restoring from the end puts everything back exactly.
+    /// Oldest first (version 2).
     #[serde(default)]
     pub trash: Vec<Trashed>,
 }

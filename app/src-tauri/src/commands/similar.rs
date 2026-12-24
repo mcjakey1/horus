@@ -1584,6 +1584,7 @@ mod tests {
                 .map(|x| ReferenceView::new(&root, x.clone()).unwrap())
                 .collect(),
             removed: vec![],
+            order: None,
             trash: None,
             taxonomy: None,
             created: None,

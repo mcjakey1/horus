@@ -12,11 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const SAVE_DEBOUNCE_MS: u64 = 500;
+/// Tagging at speed leaves no quiet spell: then the save comes this long after the first edit.
+const LONGEST_WAIT: Duration = Duration::from_secs(3);
 
 /// What is waiting to be saved, and since when. Pure: the caller passes the clock.
 pub struct Debounce {
     delay: Duration,
-    last_touch: Option<Instant>,
+    /// The first edit since the last save, and the newest.
+    touched: Option<(Instant, Instant)>,
     dirty_library: bool,
     dirty_taxonomy: bool,
     /// The last flush failed: wait for the next edit instead of retrying in a loop.
@@ -29,7 +32,7 @@ impl Debounce {
     pub fn new(delay: Duration) -> Debounce {
         Debounce {
             delay,
-            last_touch: None,
+            touched: None,
             dirty_library: false,
             dirty_taxonomy: false,
             failed: false,
@@ -39,10 +42,15 @@ impl Debounce {
 
     /// An edit happened. Also clears `failed`, so a new edit retries a failed save.
     pub fn touch(&mut self, now: Instant, library: bool, taxonomy: bool) {
-        self.last_touch = Some(now);
+        let first = self.touched.filter(|_| self.waiting());
+        self.touched = Some((first.map_or(now, |(first, _)| first), now));
         self.dirty_library |= library;
         self.dirty_taxonomy |= taxonomy;
         self.failed = false;
+    }
+
+    fn waiting(&self) -> bool {
+        (self.dirty_library || self.dirty_taxonomy) && !self.failed
     }
 
     pub fn due(&self, now: Instant) -> bool {
@@ -51,8 +59,8 @@ impl Debounce {
 
     /// When `due` turns true, for the saver thread's `Condvar` timeout. `None` when idle.
     pub fn deadline(&self) -> Option<Instant> {
-        let waiting = (self.dirty_library || self.dirty_taxonomy) && !self.failed;
-        self.last_touch.filter(|_| waiting).map(|t| t + self.delay)
+        let (first, last) = self.touched.filter(|_| self.waiting())?;
+        Some((last + self.delay).min(first + LONGEST_WAIT))
     }
 
     /// Returns and clears the dirty flags, as `(library, taxonomy)`.
@@ -227,6 +235,19 @@ mod tests {
         assert!(!d.due(t0 + 600 * MS));
         assert!(d.due(t0 + 800 * MS));
         assert_eq!(d.deadline(), Some(t0 + 800 * MS));
+    }
+
+    #[test]
+    fn edits_without_a_pause_are_saved_every_few_seconds() {
+        let t0 = Instant::now();
+        let mut d = Debounce::new(500 * MS);
+        for i in 0..10 {
+            d.touch(t0 + 400 * i * MS, true, false);
+        }
+        assert_eq!(d.deadline(), Some(t0 + LONGEST_WAIT));
+        d.take();
+        d.touch(t0 + 4_000 * MS, true, false); // after the save the wait starts anew
+        assert_eq!(d.deadline(), Some(t0 + 4_500 * MS));
     }
 
     #[test]

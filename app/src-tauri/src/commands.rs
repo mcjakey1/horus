@@ -178,7 +178,8 @@ pub struct LibraryView {
     warning: Option<String>,
     /// Demo-seed problems (unknown names, skipped images); also joined into `warning`.
     seed_warnings: Vec<String>,
-    /// The taxonomy is the bundled seed, shown because the library's files are damaged.
+    /// The taxonomy is the bundled seed, shown because the library's files are damaged and can't
+    /// be written.
     taxonomy_read_only: bool,
     /// Plan 6 Task 2: what the open found on disk; `None` when nothing.
     integrity: Option<IntegrityReport>,
@@ -190,6 +191,8 @@ pub struct LibraryView {
 pub struct Change {
     pub references: Vec<ReferenceView>,
     pub removed: Vec<String>,
+    /// Every reference's id in library order, only when one came back before the end of it.
+    pub order: Option<Vec<String>>,
     /// Only when the taxonomy changed.
     pub taxonomy: Option<Taxonomy>,
     /// The new item's id (technique, operation or domain).
@@ -376,9 +379,12 @@ pub enum CloseDecision {
 const NO_LIBRARY: &str = "No library is open.";
 const TAX_BACKUP: &str = "taxonomy.json could not be read, so Horus opened its backup \
      (taxonomy.bak.json). Your most recent technique changes may be missing.";
-const TAX_READ_ONLY: &str = "The library's technique list (taxonomy.json) is damaged and has \
-     no usable backup. Horus is showing the starting technique list; your file has been left \
-     untouched.";
+const TAX_SEED: &str = "The library's technique list (taxonomy.json) was missing or damaged and \
+     had no usable backup, so Horus put its starting list back. Techniques you made yourself are \
+     not in it. If the file was damaged, it is kept as taxonomy.damaged.json.";
+const TAX_READ_ONLY: &str = "The library's technique list (taxonomy.json) is missing or damaged, \
+     and Horus can't write a new one in the library folder. You see the starting technique list, \
+     and techniques can't be changed until the folder can be written to.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -422,7 +428,7 @@ fn take_owed_close<R: Runtime>(app: &AppHandle<R>) {
 pub(crate) fn library_error(e: LibraryError) -> String {
     match e {
         LibraryError::AlreadyALibrary => {
-            "That folder already contains a Horus library. Open it instead.".into()
+            "That folder already contains a Horus library. Open it instead, or choose another folder.".into()
         }
         LibraryError::NotALibrary => "That folder is not a Horus library.".into(),
         LibraryError::SubfolderNotEmpty => concat!(
@@ -433,7 +439,7 @@ pub(crate) fn library_error(e: LibraryError) -> String {
         .into(),
         LibraryError::NewerVersion => "This library was saved by a newer version of Horus.".into(),
         LibraryError::Corrupt { .. } => {
-            "The library file is damaged and its backup could not be read either.".into()
+            "The library file (library.json) is damaged and its backup could not be read either. Your pictures are still in the library's \"images\" folder. To go on, create a new library in another folder and add that \"images\" folder to it. Names, tags and boards are lost, unless library.json can be repaired.".into()
         }
         // Plan 6 D13: a plain hint for the artist; the OS text goes to stderr only.
         LibraryError::Io(e) => {
@@ -524,7 +530,7 @@ fn upgrade_taxonomy(tax: &mut Taxonomy, root: &Path, seed: &Path) {
 }
 
 /// Shared tail of create and open, under the state lock: load the taxonomy (falling back to
-/// its backup, then to the read-only seed), index, allow the library's image folders in the
+/// its backup, then to the seed), index, allow the library's image folders in the
 /// asset scope, flush the library it replaces, and make it the open one with a fresh history.
 fn install<R: Runtime>(
     app: &AppHandle<R>,
@@ -535,18 +541,25 @@ fn install<R: Runtime>(
 ) -> Result<LibraryView, String> {
     let st = app.state::<AppState>();
     let mut warnings = seed_warnings.clone();
+    // Kept by the next save (`keep_damaged`).
+    let kept = |name: &str| {
+        let there = lib.root.join(format!("{name}.json")).is_file();
+        let kept = format!(" Horus keeps the damaged file as {name}.damaged.json.");
+        there.then_some(kept).unwrap_or_default()
+    };
     if lib.recovered_from_backup {
-        warnings.push(
+        warnings.push(format!(
             "library.json could not be read, so Horus opened its backup (library.bak.json). \
-             Your most recent changes may be missing."
-                .to_string(),
-        );
+             Your most recent changes may be missing.{}",
+            kept("library")
+        ));
     }
     // A damaged taxonomy never blocks opening.
     let (mut tax, tax_source) = Taxonomy::load_with_fallback(&lib.root, &st.seed_taxonomy)?;
     match tax_source {
         TaxSource::File => {}
-        TaxSource::Backup => warnings.push(TAX_BACKUP.into()),
+        TaxSource::Backup => warnings.push(format!("{TAX_BACKUP}{}", kept("taxonomy"))),
+        TaxSource::Seed => warnings.push(TAX_SEED.into()),
         TaxSource::SeedReadOnly => warnings.push(TAX_READ_ONLY.into()),
     }
     if let Err(errs) = tax.validate() {
@@ -1195,9 +1208,14 @@ fn change(o: &Open, touched: &Touched, created: Option<String>) -> Change {
     // A board's new name shows in the Trash too.
     let named = || o.lib.data.trash.iter().any(|t| !t.boards.is_empty());
     let trash = touched.trash || (touched.boards && named());
+    let order = || {
+        let all = visible(&o.lib);
+        all.references.iter().map(|r| r.id.clone()).collect()
+    };
     Change {
         references,
         removed,
+        order: touched.order.then(order),
         taxonomy: touched.taxonomy.then(|| o.tax.clone()),
         created,
         made_partial: 0,
@@ -3836,8 +3854,24 @@ mod tests {
         assert!(!view.taxonomy_read_only);
         let warning = view.warning.unwrap();
         assert!(warning.contains(TAX_BACKUP), "{warning}");
+        assert!(warning.contains("taxonomy.damaged.json"), "{warning}");
 
+        // No usable backup: the starting list takes its place, and the artist goes on.
         fs::write(root.join("taxonomy.bak.json"), "{").unwrap();
+        let view = open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(!view.taxonomy_read_only);
+        let warning = view.warning.unwrap();
+        assert!(warning.contains(TAX_SEED), "{warning}");
+        assert_eq!(fs::read(root.join("taxonomy.damaged.json")).unwrap(), b"{");
+        add_technique(e.handle(), halo(), None).unwrap();
+        let view = open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(view.warning.is_none(), "{:?}", view.warning);
+
+        // The same where nothing can be written.
+        for f in ["taxonomy.json", "taxonomy.bak.json"] {
+            fs::write(root.join(f), "{").unwrap();
+        }
+        fs::create_dir(root.join("taxonomy.json.tmp")).unwrap();
         let view = open_library(e.handle(), e.lib.clone()).unwrap();
         assert!(view.taxonomy_read_only);
         let json = serde_json::to_value(&view).unwrap();

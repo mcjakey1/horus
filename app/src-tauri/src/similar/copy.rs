@@ -17,6 +17,9 @@ pub const UNKNOWN: &str = "Find similar ran into a problem. Try again.";
 /// for it. The URL is plain text (no scheme), as About's source line.
 pub const NO_VCREDIST: &str = "Find similar needs Microsoft's Visual C++ Redistributable. Install the x64 version from Microsoft (aka.ms/vs/17/release/vc_redist.x64.exe), then choose Try again.";
 
+/// An installer always brings onnxruntime; a virus scanner or a cleaner can take it away.
+pub const NO_ORT: &str = "A file that Find similar needs is missing from Horus (onnxruntime). Install Horus again, then choose Try again.";
+
 pub fn download(e: &DlError) -> &'static str {
     match e {
         DlError::Network(_) => NETWORK,
@@ -29,9 +32,10 @@ pub fn download(e: &DlError) -> &'static str {
 
 /// The model files read the same to the artist on every platform. On Windows, every Lib-stage
 /// failure names Microsoft's runtime: the loader's error can't tell a missing runtime from a
-/// missing onnxruntime.dll, and the installer always ships the latter.
+/// missing onnxruntime.dll, so that file is looked for first (`NoLib`).
 pub fn load(e: &LoadError) -> &'static str {
     match e {
+        LoadError::NoLib(_) => NO_ORT,
         LoadError::Lib(_) if cfg!(windows) => NO_VCREDIST,
         _ => CANT_START,
     }
@@ -66,6 +70,10 @@ mod tests {
             } else {
                 CANT_START
             }
+        );
+        assert_eq!(
+            load(&LoadError::NoLib("ort/onnxruntime.dll".into())),
+            NO_ORT
         );
         assert_eq!(load(&LoadError::Model("protobuf parse".into())), CANT_START);
     }

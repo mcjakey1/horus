@@ -1,7 +1,7 @@
 //! Seed taxonomy: Operation -> Domain (a Branch) -> Technique, as a DAG.
 //! `validate` checks structure; `validate_seed` adds the rest of `taxonomy/check_taxonomy.py`.
 
-use crate::library::write_atomic;
+use crate::library::{keep_damaged, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -117,13 +117,14 @@ const V2_SYNONYMS: [(&str, &[&str]); 6] = [
 ];
 const NEWER: &str = "This library was saved by a newer version of Horus.";
 
-/// Where `load_with_fallback` found the taxonomy. `SeedReadOnly` means both library files
-/// were unusable: the caller must never write `taxonomy.json` (the damaged file stays
-/// recoverable).
+/// Where `load_with_fallback` found the taxonomy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaxSource {
     File,
     Backup,
+    /// Both library files were missing or damaged: the starting list is in their place.
+    Seed,
+    /// As `Seed`, but `taxonomy.json` could not be written, so techniques can't be changed.
     SeedReadOnly,
 }
 
@@ -307,7 +308,8 @@ impl Taxonomy {
     }
 
     /// Rotates `<dir>/taxonomy.bak.json` from the current file (only if it parses, so a
-    /// damaged file never replaces a good backup), then writes this taxonomy atomically.
+    /// damaged file never replaces a good backup; it is kept aside), then writes this taxonomy
+    /// atomically.
     /// An existing file that can't be read (a sync lock) is an `Err`, as in `read_taxonomy`:
     /// writing anyway would skip the rotation and replace a newer file nothing else holds.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -316,7 +318,7 @@ impl Taxonomy {
             Ok(current) if serde_json::from_slice::<Taxonomy>(&current).is_ok() => {
                 write_atomic(&dir.join("taxonomy.bak.json"), &current)?;
             }
-            Ok(_) => {}
+            Ok(damaged) => keep_damaged(path, &damaged)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -330,8 +332,9 @@ impl Taxonomy {
         write_atomic(path, &bytes)
     }
 
-    /// `taxonomy.json`, then `taxonomy.bak.json`, then the bundled seed (read-only). `Err`
-    /// for a newer-version file, or when all three are unusable (a broken install).
+    /// `taxonomy.json`, then `taxonomy.bak.json`, then the bundled seed, which becomes the
+    /// library's `taxonomy.json` (a damaged one is kept aside). `Err` for a newer-version file,
+    /// or when all three are unusable (a broken install).
     pub fn load_with_fallback(root: &Path, seed: &Path) -> Result<(Taxonomy, TaxSource), String> {
         if let Some(t) = read_taxonomy(&root.join("taxonomy.json"))? {
             return Ok((t, TaxSource::File));
@@ -339,14 +342,20 @@ impl Taxonomy {
         if let Some(t) = read_taxonomy(&root.join("taxonomy.bak.json"))? {
             return Ok((t, TaxSource::Backup));
         }
-        Taxonomy::load(seed)
-            .map(|t| (t, TaxSource::SeedReadOnly))
-            .map_err(|e| {
-                format!(
-                    "The library's technique list and its backup are damaged, and the starting \
-                     list that ships with Horus could not be read ({e})."
-                )
-            })
+        let t = Taxonomy::load(seed).map_err(|e| {
+            format!(
+                "The library's technique list and its backup are damaged, and the starting \
+                 list that ships with Horus could not be read ({e})."
+            )
+        })?;
+        let source = match t.save(&root.join("taxonomy.json")) {
+            Ok(()) => TaxSource::Seed,
+            Err(e) => {
+                eprintln!("Couldn't put the starting technique list in place: {e}");
+                TaxSource::SeedReadOnly
+            }
+        };
+        Ok((t, source))
     }
 
     /// Brings a version 1 taxonomy to version 2 (A18): the new techniques whose id and name are
@@ -1149,6 +1158,8 @@ mod tests {
         second.save(&path).unwrap();
         assert_eq!(std::fs::read(&bak).unwrap(), first_bytes);
         assert_eq!(Taxonomy::load(&path).unwrap(), second);
+        let aside = std::fs::read(dir.path().join("taxonomy.damaged.json")).unwrap();
+        assert_eq!(aside, b"{");
     }
 
     #[test]
@@ -1161,11 +1172,30 @@ mod tests {
         assert_eq!((t, src), (seed(), TaxSource::Backup));
 
         std::fs::write(root.join("taxonomy.bak.json"), "not json").unwrap();
-        let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
-        assert_eq!((t, src), (seed(), TaxSource::SeedReadOnly));
-
         let missing_seed = root.join("no-such-seed.json");
         assert!(Taxonomy::load_with_fallback(root, &missing_seed).is_err());
+
+        // The folder can't be written to: the starting list, and the damaged file as it was.
+        std::fs::create_dir(root.join("taxonomy.json.tmp")).unwrap();
+        let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
+        assert_eq!((t, src), (seed(), TaxSource::SeedReadOnly));
+        assert_eq!(std::fs::read(root.join("taxonomy.json")).unwrap(), b"{");
+        std::fs::remove_dir(root.join("taxonomy.json.tmp")).unwrap();
+
+        // Else the starting list takes its place, and the next open is an ordinary one. The
+        // same when both files are gone.
+        for gone in [false, true] {
+            if gone {
+                std::fs::remove_file(root.join("taxonomy.json")).unwrap();
+                std::fs::remove_file(root.join("taxonomy.bak.json")).unwrap();
+            }
+            for want in [TaxSource::Seed, TaxSource::File] {
+                let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
+                assert_eq!((t, src), (seed(), want));
+            }
+        }
+        let aside = std::fs::read(root.join("taxonomy.damaged.json")).unwrap();
+        assert_eq!(aside, b"{");
 
         // A good file is used as is.
         seed_with_halo().save(&root.join("taxonomy.json")).unwrap();

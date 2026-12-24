@@ -118,6 +118,7 @@ pub fn empty_trash<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Result<Ch
             t.links
                 .retain(|l| !gone_ids.contains(&l.from_ref) && !gone_ids.contains(&l.to_ref));
         }
+        edit::close_gaps(&mut kept, &gone);
         // Before the save: after it, nothing else remembers these files.
         let listed = pending::load(&o.lib.root, DELETING).and_then(|mut list| {
             list.extend(gone.iter().map(|t| Doomed {
@@ -578,11 +579,9 @@ mod tests {
         for f in ["taxonomy.json", "taxonomy.bak.json"] {
             fs::write(root_of(&e).join(f), "{").unwrap();
         }
-        assert!(
-            open_library(e.handle(), e.lib.clone())
-                .unwrap()
-                .taxonomy_read_only
-        );
+        open_library(e.handle(), e.lib.clone()).unwrap();
+        let own_list = get_taxonomy(e.handle()).unwrap();
+        assert!(own_list.techniques.iter().all(|t| t.name != "Halo"));
         restore_references(e.handle(), vec![a.clone()]).unwrap();
         // The other one by importing its file again.
         let file = root_of(&e).join("images").join(&before[1].file);

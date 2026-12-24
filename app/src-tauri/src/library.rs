@@ -163,7 +163,7 @@ pub fn write(_: &Writer, root: &Path, json: &[u8]) -> Result<(), LibraryError> {
         Ok(current) if serde_json::from_slice::<LibraryData>(&current).is_ok() => {
             write_atomic(&root.join(BACKUP), &current)?;
         }
-        Ok(_) => {}
+        Ok(damaged) => keep_damaged(&data, &damaged)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         // Locked (a sync client) rather than damaged: keep the old backup, still save.
         Err(e) => eprintln!(
@@ -193,6 +193,19 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+/// Keeps the bytes of a damaged file beside it, as `<name>.damaged.json`, before a good one
+/// takes its place: names and notes can often still be read in it.
+pub(crate) fn keep_damaged(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut aside = path.with_file_name(format!("{name}.damaged.json"));
+    let mut n = 2;
+    while aside.exists() {
+        aside = path.with_file_name(format!("{name}.damaged-{n}.json"));
+        n += 1;
+    }
+    write_atomic(&aside, bytes)
 }
 
 /// Where imports put image files. Unguarded: it names the directory, not a reference's file.
@@ -440,6 +453,13 @@ mod tests {
             serde_json::from_slice(&fs::read(dir.path().join("library.bak.json")).unwrap())
                 .unwrap();
         assert_eq!(backup, good);
+        // What is still in the damaged file is kept, also of a second one.
+        let aside = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(aside("library.damaged.json"), "{");
+        fs::write(dir.path().join("library.json"), "{ again").unwrap();
+        opened.save().unwrap();
+        assert_eq!(aside("library.damaged.json"), "{");
+        assert_eq!(aside("library.damaged-2.json"), "{ again");
     }
 
     #[test]
