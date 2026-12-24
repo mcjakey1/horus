@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 const DATA: &str = "library.json";
 const BACKUP: &str = "library.bak.json";
@@ -27,6 +28,8 @@ pub enum LibraryError {
     SubfolderNotEmpty,
     #[error("library.json was saved by a newer version of Horus")]
     NewerVersion,
+    #[error("the library folder {0} is not there")]
+    Gone(PathBuf),
     /// A `Reference.file` or hash that is not one Horus wrote (a hand-edited library.json).
     #[error("not a valid image file name: {0}")]
     InvalidFile(String),
@@ -147,6 +150,9 @@ pub fn writer() -> Writer {
 /// Write library.json.tmp, roll the current library.json into library.bak.json (through
 /// library.bak.json.tmp), then atomically rename the tmp over library.json.
 pub fn write(_: &Writer, root: &Path, json: &[u8]) -> Result<(), LibraryError> {
+    if !root.is_dir() {
+        return Err(LibraryError::Gone(root.into()));
+    }
     let tmp_path = root.join(TMP);
     // A crash mid-save can leave a stale tmp file; clear it so the fixed name is free.
     let _ = fs::remove_file(&tmp_path);
@@ -160,18 +166,42 @@ pub fn write(_: &Writer, root: &Path, json: &[u8]) -> Result<(), LibraryError> {
     let data = root.join(DATA);
     // Rotate only a library.json that parses, so a corrupt file never replaces a good backup.
     match fs::read(&data) {
+        // An older backup is better than an edit that is not saved.
         Ok(current) if serde_json::from_slice::<LibraryData>(&current).is_ok() => {
-            write_atomic(&root.join(BACKUP), &current)?;
+            if let Err(e) = write_atomic(&root.join(BACKUP), &current) {
+                eprintln!("Horus: library.bak.json was not updated: {e}");
+            }
         }
-        Ok(_) => {}
+        Ok(damaged) => keep_damaged(&data, &damaged)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         // Locked (a sync client) rather than damaged: keep the old backup, still save.
         Err(e) => eprintln!(
             "Horus: library.json could not be read, so library.bak.json was not updated: {e}"
         ),
     }
-    tmp.persist(&data).map_err(|e| e.error)?;
+    replace(tmp, &data)?;
     Ok(())
+}
+
+/// Renames `tmp` over `to`. Windows refuses that while a sync, backup or virus program reads the
+/// file, which is over in a moment: it is tried again for about a second (O10-2).
+fn replace(mut tmp: tempfile::NamedTempFile, to: &Path) -> io::Result<()> {
+    const SHARING_VIOLATION: i32 = 32;
+    let mut tries = 0;
+    loop {
+        let e = match tmp.persist(to) {
+            Ok(_) => return Ok(()),
+            Err(e) => e,
+        };
+        let held = e.error.kind() == io::ErrorKind::PermissionDenied
+            || e.error.raw_os_error() == Some(SHARING_VIOLATION);
+        if !held || tries == 10 {
+            return Err(e.error);
+        }
+        tries += 1;
+        tmp = e.file;
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Writes `<path>.tmp`, syncs it, then renames it over `path`. The tmp name is fixed, so a
@@ -191,8 +221,36 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .tempfile_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    replace(tmp, path)
+}
+
+/// Keeps the bytes of a damaged file beside it, as `<name>.damaged.json`, before a good one
+/// takes its place: names and notes can often still be read in it.
+pub(crate) fn keep_damaged(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut aside = path.with_file_name(format!("{name}.damaged.json"));
+    let mut n = 2;
+    while aside.exists() {
+        if fs::read(&aside).is_ok_and(|kept| kept == bytes) {
+            return Ok(()); // by a save that failed after this
+        }
+        aside = path.with_file_name(format!("{name}.damaged-{n}.json"));
+        n += 1;
+    }
+    write_atomic(&aside, bytes)
+}
+
+/// Makes the folder `sub` in the library again when somebody deleted it, but never the
+/// library's own folder: when that was moved or its drive was taken out, an empty one in its
+/// place would look like a library without pictures.
+pub(crate) fn make_dir(root: &Path, sub: &str) -> io::Result<()> {
+    if !root.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the library folder is not there any more",
+        ));
+    }
+    fs::create_dir_all(root.join(sub))
 }
 
 /// Where imports put image files. Unguarded: it names the directory, not a reference's file.
@@ -250,15 +308,20 @@ fn is_empty(dir: &Path) -> io::Result<bool> {
 }
 
 fn new_root(chosen: &Path) -> Result<PathBuf, LibraryError> {
+    // "Open it instead" is no way on when it can't be opened (S8-2).
+    let taken = |root: &Path| match Library::open(root) {
+        Err(e @ LibraryError::Corrupt { .. }) => e,
+        _ => LibraryError::AlreadyALibrary,
+    };
     if is_library(chosen) {
-        return Err(LibraryError::AlreadyALibrary);
+        return Err(taken(chosen));
     }
     if is_empty(chosen)? {
         return Ok(chosen.to_path_buf());
     }
     let sub = chosen.join(SUBFOLDER);
     if is_library(&sub) {
-        return Err(LibraryError::AlreadyALibrary);
+        return Err(taken(&sub));
     }
     if is_empty(&sub)? {
         Ok(sub)
@@ -440,6 +503,35 @@ mod tests {
             serde_json::from_slice(&fs::read(dir.path().join("library.bak.json")).unwrap())
                 .unwrap();
         assert_eq!(backup, good);
+        // What is still in the damaged file is kept, also of a second one.
+        let aside = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(aside("library.damaged.json"), "{");
+        fs::write(dir.path().join("library.json"), "{ again").unwrap();
+        opened.save().unwrap();
+        assert_eq!(aside("library.damaged.json"), "{");
+        assert_eq!(aside("library.damaged-2.json"), "{ again");
+    }
+
+    /// A program that reads library.json lets nothing take its place: every try fails after the
+    /// damaged file was kept.
+    #[cfg(windows)]
+    #[test]
+    fn tries_that_fail_keep_a_damaged_file_once() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let (dir, lib) = new_lib();
+        let data = dir.path().join("library.json");
+        fs::write(&data, "{").unwrap();
+        let mut only_read = fs::OpenOptions::new();
+        let held = only_read.read(true).share_mode(FILE_SHARE_READ);
+        let held = held.open(&data).unwrap();
+        for _ in 0..2 {
+            assert!(lib.save().is_err());
+        }
+        drop(held);
+        lib.save().unwrap();
+        assert!(dir.path().join("library.damaged.json").exists());
+        assert!(!dir.path().join("library.damaged-2.json").exists());
     }
 
     #[test]
@@ -549,6 +641,38 @@ mod tests {
         let opened = Library::open(&root).unwrap();
         assert!(!opened.recovered_from_backup);
         assert_eq!(opened.data, lib.data);
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_written_does_not_stop_the_save() {
+        let (dir, mut lib) = new_lib();
+        fs::create_dir(dir.path().join("library.bak.json.tmp")).unwrap();
+        lib.data.boards.push(Board {
+            id: "b".into(),
+            name: "Hands".into(),
+            reference_ids: vec![],
+        });
+        lib.save().unwrap();
+        assert_eq!(Library::open(dir.path()).unwrap().data.boards.len(), 1);
+    }
+
+    /// O10-2: as a sync or virus program does, after a save.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_for_a_program_that_reads_the_library() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let (dir, lib) = new_lib();
+        let mut only_read = fs::OpenOptions::new();
+        only_read.read(true).share_mode(FILE_SHARE_READ);
+        let held = only_read.open(dir.path().join("library.json")).unwrap();
+        std::thread::scope(|s| {
+            let save = s.spawn(|| lib.save());
+            std::thread::sleep(Duration::from_millis(250));
+            assert!(!save.is_finished(), "it tries again");
+            drop(held);
+            save.join().unwrap().unwrap();
+        });
     }
 
     #[test]

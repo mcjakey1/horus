@@ -34,7 +34,7 @@ describe("search", () => {
     await settle(0);
   }
   const press = (key: string) => box().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-  const refHits = (...ids: string[]): Hit[] => ids.map((id) => ({ kind: "reference", id }));
+  const refHits = (...ids: string[]): Hit[] => ids.map((id) => ({ kind: "reference", id, field: "title" }));
 
   it("d3: the board scope travels with the query, and a scope change searches again", async () => {
     let scope: { id: string; name: string } | null = { id: "b1", name: "Harbour" };
@@ -45,6 +45,7 @@ describe("search", () => {
     scope = null;
     answer({ hits: refHits("a"), references: ["a"] });
     h.refresh();
+    expect(list().textContent).toBe(""); // the other board's answer goes at once
     await settle(0);
     expect(api.search).toHaveBeenLastCalledWith("logo", null);
     expect(list().querySelector('[data-r="a"]')).not.toBeNull();
@@ -156,12 +157,66 @@ describe("search", () => {
   });
 
   it("d9: a reference row says where it matched", async () => {
-    mountSearch(document.body, api, { ...base(), matchedIn: (_id, q) => (q === "monet" ? "artist: Monet" : "") }, life.signal);
-    answer({ hits: refHits("a"), references: ["a"] });
+    mountSearch(document.body, api, { ...base(), matchedIn: (_id, field) => (field === "creator" ? "artist: Monet" : "") }, life.signal);
+    answer({ hits: [{ kind: "reference", id: "a", field: "creator" }], references: ["a"] });
     await type("monet");
     expect(list().querySelector('[data-r="a"] small')!.textContent).toBe("artist: Monet");
+    answer({ hits: refHits("a"), references: ["a"] });
     await type("else");
     expect(list().querySelector('[data-r="a"] small')!.textContent).toBe("reference");
+  });
+
+  it("the list closes once the keyboard is elsewhere, and an arrow, Enter or a click brings it back (F3-1, F3-2)", async () => {
+    document.body.insertAdjacentHTML("beforeend", `<button id="else">Else</button>`);
+    const opened = vi.fn();
+    mountSearch(document.body, api, { ...base(), onReference: opened }, life.signal);
+    answer({ hits: refHits("a"), references: ["a"] });
+    box().focus();
+    await type("harbour");
+    for (const back of [() => press("ArrowDown"), () => press("Enter"), () => box().click()]) {
+      expect(list().querySelector('[data-r="a"]')).not.toBeNull();
+      document.querySelector<HTMLElement>("#else")!.focus();
+      expect([list().hidden, box().value]).toEqual([true, "harbour"]);
+      box().focus();
+      expect(list().hidden).toBe(true); // Tab through the box covers nothing
+      back();
+      await settle(0);
+    }
+    expect(list().hidden).toBe(false);
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("one letter is no search yet, save where one is a word (F1-1)", async () => {
+    mountSearch(document.body, api, base(), life.signal);
+    await type("b");
+    await type("b!");
+    expect(api.search).not.toHaveBeenCalled();
+    expect(list().hidden).toBe(true);
+    await type("影");
+    expect(api.search).toHaveBeenCalledWith("影", null);
+  });
+
+  it("a row shows its picture; another library empties the box (F6-2, S9-2)", async () => {
+    const h = mountSearch(document.body, api, { ...base(), thumb: (id) => `t/${id}.webp` }, life.signal);
+    answer({ hits: refHits("a"), references: ["a"] });
+    await type("fog");
+    const img = list().querySelector<HTMLImageElement>('[data-r="a"] img')!;
+    expect([img.getAttribute("src"), img.getAttribute("alt")]).toEqual(["t/a.webp", ""]);
+    h.clear();
+    expect([box().value, list().hidden, list().innerHTML]).toEqual(["", true, ""]);
+  });
+
+  it("Looks similar says how far it has looked while Find similar still works (F6-1)", async () => {
+    let soFar: string | null = "14 of 50 pictures";
+    const h = mountSearch(document.body, api, { ...base(), similar: async () => [], soFar: () => soFar }, life.signal);
+    await type("fog");
+    await settle(200);
+    const group = () => document.querySelector('[aria-label="Looks similar"]')!.textContent;
+    expect(group()).toContain("Horus has looked at 14 of 50 pictures so far and found none like that.");
+    expect(group()).not.toContain("Nothing in this library");
+    soFar = null;
+    h.refresh();
+    expect(group()).toContain("Nothing in this library looks like that yet.");
   });
 
   it("t12: technique rows give the plain label first", async () => {
@@ -183,7 +238,7 @@ describe("search", () => {
     };
     mountSearch(document.body, api, hooks, life.signal);
     const input = document.querySelector<HTMLInputElement>("#q")!;
-    for (const q of ["b", "ba", "bac"]) {
+    for (const q of ["ba", "bac", "bach"]) {
       input.value = q;
       input.dispatchEvent(new Event("input"));
       await settle(20);
@@ -194,7 +249,7 @@ describe("search", () => {
     expect(group()!.textContent).toContain("Searching…");
     await settle(200);
     expect(similar).toHaveBeenCalledTimes(1);
-    expect(similar).toHaveBeenCalledWith("bac");
+    expect(similar).toHaveBeenCalledWith("bach");
     expect(group()!.textContent).toContain("Searching…");
     resolve(["x"]);
     await settle(0);
@@ -218,7 +273,7 @@ describe("search", () => {
     };
     mountSearch(document.body, api, hooks, life.signal);
     const input = document.querySelector<HTMLInputElement>("#q")!;
-    input.value = "x";
+    input.value = "xx";
     input.dispatchEvent(new Event("input"));
     await settle(0);
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));

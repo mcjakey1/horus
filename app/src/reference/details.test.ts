@@ -13,6 +13,7 @@ let api: Api;
 let applied: Change[];
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
 const field = (name: string) => $<HTMLInputElement>(`.details [name="${name}"]`);
+const flush = () => new Promise((r) => setTimeout(r, 0));
 const key = (el: Element, k: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
 
 beforeEach(() => {
@@ -102,10 +103,21 @@ describe("the Details dialog (Plan 6 Task 3c)", () => {
     expect(api.setField).not.toHaveBeenCalled();
   });
 
-  it("Esc and Cancel send nothing", () => {
+  it("Esc and Cancel send nothing; Esc asks before it drops what was typed (O4-1)", async () => {
+    open();
+    key(field("creator"), "Escape");
+    await flush();
+    expect(document.querySelector(".details")).toBeNull(); // nothing typed: nothing to ask
     open();
     field("creator").value = "Someone else";
     key(field("creator"), "Escape");
+    expect($("[role=alertdialog]").textContent).toContain("Throw away what you typed?");
+    $<HTMLButtonElement>("[role=alertdialog] [data-no]").click();
+    await flush();
+    expect(field("creator").value).toBe("Someone else");
+    key(field("creator"), "Escape");
+    $<HTMLButtonElement>("[role=alertdialog] [data-yes]").click();
+    await flush();
     expect(document.querySelector(".details")).toBeNull();
     open();
     field("creator").value = "Someone else";

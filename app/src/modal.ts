@@ -6,6 +6,8 @@
 
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea, [href], [tabindex]";
 
+const held: HTMLElement[] = []; // the sheets holding the window; the last one is on top and has the keys
+
 /** Holds the window for `sheet` until the returned release is called. */
 export function holdModal(sheet: HTMLElement, onEscape: () => void): () => void {
   // Inert every sibling along the sheet's ancestors, so only the sheet can take focus; what was
@@ -29,11 +31,12 @@ export function holdModal(sheet: HTMLElement, onEscape: () => void): () => void 
     e.preventDefault();
     (e.shiftKey ? last : first).focus();
   };
+  held.push(sheet);
   const life = new AbortController();
   const signal = life.signal;
   sheet.addEventListener("keydown", (e) => e.key === "Tab" && trap(e), { signal });
   document.addEventListener("keydown", (e) => {
-    if (e.target instanceof Node && sheet.contains(e.target)) return;
+    if (held[held.length - 1] !== sheet || (e.target instanceof Node && sheet.contains(e.target))) return;
     e.stopPropagation();
     e.preventDefault();
     if (e.key === "Tab") trap(e);
@@ -41,6 +44,7 @@ export function holdModal(sheet: HTMLElement, onEscape: () => void): () => void 
   }, { capture: true, signal });
   return () => {
     life.abort();
+    if (held.includes(sheet)) held.splice(held.lastIndexOf(sheet), 1);
     inerted.forEach((x) => (x.inert = false));
   };
 }

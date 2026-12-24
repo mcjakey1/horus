@@ -13,6 +13,7 @@ pub mod library;
 pub mod menu;
 pub mod model;
 pub mod pending;
+pub mod place;
 pub mod previews;
 pub mod saver;
 pub mod search;
@@ -21,8 +22,9 @@ pub mod similar;
 pub mod taxonomy;
 
 use commands::CloseDecision;
+use std::sync::PoisonError;
 use tauri::path::BaseDirectory;
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 
 /// The bundled ONNX Runtime library (Plan 5, B1), as fetched by `npm run fetch:ort`.
 fn ort_library_name() -> String {
@@ -103,28 +105,48 @@ pub fn run() {
             // Plan 6 Task 4: the native menu, after SimilarEnv and before the Find similar start.
             app.set_menu(menu::build(app.handle())?)?;
             app.on_menu_event(menu::on_event);
+            // After the menu, which is part of the window's height. The window starts hidden
+            // (tauri.conf.json), so it is never seen to jump.
+            if let Some(w) = app.get_webview_window("main") {
+                let st = app.state::<commands::AppState>();
+                place::dress(&w, commands::theme(&st));
+                let placed = place::open_at(&w.as_ref().window(), commands::last_place(&st));
+                *st.place.lock().unwrap_or_else(PoisonError::into_inner) = placed;
+            }
             commands::similar::resume_on_start(app.handle());
             Ok(())
         })
         // B5: flush before the main window closes; if that fails, keep it open and ask.
-        // I1, R2: while an import runs or the UI's intake queue has work, keep it open and say
-        // so; the import's end (or the queue's drain) closes it.
+        // I1, R2: while an import or an export runs, the UI's intake queue has work or a field
+        // holds text that is not saved, keep it open and say so; the end of it closes it.
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.label() == "main"
-            {
-                match commands::close_decision(&window.state::<commands::AppState>()) {
-                    CloseDecision::Close => {}
-                    CloseDecision::Prevent(message) => {
-                        api.prevent_close();
-                        let _ =
-                            window.emit("save-failed", serde_json::json!({ "message": message }));
-                    }
-                    CloseDecision::Wait => {
-                        api.prevent_close();
-                        let _ = window.emit("close-waiting", ());
-                    }
+            if window.label() != "main" {
+                return;
+            }
+            let Some(st) = window.try_state::<commands::AppState>() else {
+                return;
+            };
+            match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    let mut last = st.place.lock().unwrap_or_else(PoisonError::into_inner);
+                    let moved = matches!(event, WindowEvent::Moved(_));
+                    place::note(window, moved, &mut last);
                 }
+                WindowEvent::CloseRequested { api, .. } => {
+                    commands::keep_place(&st);
+                    let (name, payload) = match commands::window_close(&st) {
+                        CloseDecision::Close => return,
+                        CloseDecision::Prevent(message) => {
+                            ("save-failed", serde_json::json!({ "message": message }))
+                        }
+                        CloseDecision::Wait => ("close-waiting", serde_json::Value::Null),
+                    };
+                    api.prevent_close();
+                    // Closed from the taskbar: only an open window can say why it is still there.
+                    let _ = window.unminimize();
+                    let _ = window.emit(name, payload);
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -160,6 +182,7 @@ pub fn run() {
             commands::library_edit::crop_reference,
             commands::library_edit::find_duplicates,
             commands::library_edit::merge_references,
+            commands::library_edit::move_region,
             commands::update_tag,
             commands::remove_tag,
             commands::set_field,
@@ -190,25 +213,28 @@ pub fn run() {
             commands::image_path,
             commands::demo_examples,
             commands::intake_busy,
+            commands::set_typing,
+            commands::stay_open,
+            commands::show_menu,
             commands::retry_save,
             commands::exit_without_saving,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            // A best-effort backstop for programmatic exits: no window is left to ask in.
-            if let RunEvent::ExitRequested { .. } = event
-                && let Some(st) = app.try_state::<commands::AppState>()
-            {
-                match commands::close_decision(&st) {
-                    CloseDecision::Close => {}
-                    CloseDecision::Prevent(e) => {
-                        eprintln!("Horus: the last changes could not be saved on exit: {e}")
-                    }
-                    CloseDecision::Wait => eprintln!("Horus: an import was still running on exit."),
-                }
-            }
-        });
+        .run(|app, event| on_run(app, &event));
+}
+
+/// The app ends: no window is left to ask in, so this saves what it can. A sign-out, and Quit
+/// from the Dock on a Mac, send `Exit` alone.
+pub(crate) fn on_run<R: Runtime>(app: &AppHandle<R>, event: &RunEvent) {
+    if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event
+        && let Some(st) = app.try_state::<commands::AppState>()
+    {
+        if let CloseDecision::Prevent(e) = commands::exit_decision(&st) {
+            eprintln!("Horus: the last changes could not be saved on exit: {e}");
+        }
+        commands::similar::finish(app);
+    }
 }
 
 #[cfg(test)]

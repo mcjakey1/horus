@@ -141,6 +141,18 @@ describe("mountBoards", () => {
       expect(document.querySelector(".bd-line")).toBeNull();
     });
 
+    it("the picture that is dragged lands, also when the board changed meanwhile", async () => {
+      mount();
+      lay();
+      const t2 = $('.bd-tile[data-id="r2"]');
+      fire(t2, "pointerdown", 178, 10);
+      fire(t2, "pointermove", 300, 40);
+      store.apply(change({ boards: [{ ...harbour, referenceIds: ["r4", "r1", "r2", "r3"] }] })); // an undo, say
+      fire($(".bd-grid"), "pointerup", 500, 350);
+      await flush();
+      expect(api.setBoardMembers).toHaveBeenCalledWith("h", ["r4", "r1", "r3", "r2"]);
+    });
+
     it("pointercancel calls nothing", async () => {
       mount();
       const t1 = $('.bd-tile[data-id="r1"]');
@@ -200,6 +212,48 @@ describe("mountBoards", () => {
     expect($(".bd-name").textContent).toBe("Ships");
   });
 
+  it("under Show only this board the list has that board alone, no new-board field, and a way back (P10-6)", () => {
+    mount();
+    const picks = () => [...document.querySelectorAll(".bd-pick")].map((b) => b.textContent);
+    store.setScope("s");
+    expect([picks(), $(".bd-name").textContent, tiles()]).toEqual([["Ships 1"], "Ships", ["r2"]]);
+    expect([$(".bd-new-row").hidden, $(".bd-items [data-scope-clear]").textContent]).toEqual([true, "Show all boards"]);
+    store.setScope(null);
+    expect([picks(), $(".bd-new-row").hidden]).toEqual([["Harbour 3", "Ships 1"], false]);
+    expect(document.querySelector(".bd-items [data-scope-clear]")).toBeNull();
+  });
+
+  it("the pictures are one Tab stop; the arrows and End mark one, and Present starts there (P2-1, P2-5)", () => {
+    mount();
+    const press = (k: string) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    const stops = () => [...document.querySelectorAll<HTMLElement>(".bd-tile")].filter((t) => t.tabIndex === 0).map((t) => t.dataset.id);
+    const marked = () => document.querySelector<HTMLElement>(".bd-tile[aria-current]")?.dataset.id;
+    expect([stops(), marked()]).toEqual([["r1"], undefined]);
+    press("ArrowRight"); // from the page itself: the first picture
+    expect(marked()).toBe("r1");
+    press("ArrowRight");
+    expect([stops(), marked(), (document.activeElement as HTMLElement).dataset.id]).toEqual([["r2"], "r2", "r2"]);
+    press("End");
+    press("ArrowRight"); // the ends stay put
+    expect(marked()).toBe("r3");
+    $<HTMLButtonElement>('[data-act="present"]').click();
+    expect($(".pr-title").textContent).toBe("Plate r3");
+  });
+
+  it("a removed picture is named, until the next change; leaving the Rename field keeps the name (P1-1, O6-1)", async () => {
+    mount();
+    api.setBoardMembers = vi.fn(async (_b: string, to: string[]) => change({ boards: [{ ...harbour, referenceIds: to }] }));
+    $<HTMLButtonElement>('.bd-tile[data-id="r1"] [data-act="remove"]').click();
+    await flush();
+    expect($(".bd-msg").textContent).toBe("Took “Plate r1” off “Harbour”. Ctrl+Z puts it back.");
+    store.apply(change());
+    expect($(".bd-msg").textContent).toBe("");
+    $<HTMLButtonElement>('[data-act="rename"]').click();
+    $<HTMLInputElement>(".bd-rename").value = "Harbour at dusk";
+    $<HTMLElement>(".bd-pick").focus();
+    expect(api.renameBoard).toHaveBeenCalledWith("h", "Harbour at dusk");
+  });
+
   it("Rename edits inline and calls renameBoard; a taken name keeps the field open", async () => {
     mount(undefined, undefined, { renameBoard: vi.fn(async () => Promise.reject("BoardNameTaken:s")) });
     $<HTMLButtonElement>('[data-act="rename"]').click();
@@ -223,7 +277,8 @@ describe("mountBoards", () => {
     await flush();
     expect(api.deleteBoard).toHaveBeenCalledWith("h");
     expect($("#board-scope").textContent).toBe("Board removed — showing all references");
-    expect($(".bd-name").textContent).toBe("Ships"); // the next board is shown
+    expect(document.querySelector(".bd-name")).toBeNull(); // another client's board never opens by itself (P10-3)
+    expect($(".bd-choose").hidden).toBe(false);
   });
 
   describe("export", () => {
@@ -262,6 +317,13 @@ describe("mountBoards", () => {
       expect(notice()).toContain("Exported 1 to D:\\out\\Board 2026-12-23 · 1 skipped");
       expect(notice()).toContain("Plate r2: the original file is missing.");
       expect(notice()).not.toContain("os error");
+    });
+
+    it("names the pictures that are not as they were when added (E9-3)", async () => {
+      mount(undefined, undefined, { exportBoard: vi.fn(async () => report({ written: ["1 - a.jpg", "2 - b.jpg"], changed: ["r1"] })) });
+      $<HTMLButtonElement>('[data-act="export"]').click();
+      await flush();
+      expect(notice()).toContain("“Plate r1” is not as it was when you added it. It may be damaged. Add the original again to repair it.");
     });
 
     it("says when credits.txt was not written", async () => {
@@ -434,6 +496,8 @@ describe("mountBoards", () => {
     key(document.activeElement!, "Escape");
     expect(document.querySelector(".present")).toBeNull();
     expect(document.activeElement).toBe(tileAt("r3"));
+    expect(key(tileAt("r3"), "F5", { repeat: true }).defaultPrevented).toBe(true); // held since it closed Present
+    expect(document.querySelector(".present")).toBeNull();
     expect(key(tileAt("r3"), "F5").defaultPrevented).toBe(true); // never a reload
     expect($(".pr-title").textContent).toBe("Plate r3");
     key(document.activeElement!, "Escape");

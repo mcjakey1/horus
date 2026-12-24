@@ -92,7 +92,7 @@ function sheet(host: HTMLElement, p: { title: string; options?: { value: string;
     listed.length
       ? `<p class="tx-h">Move them to…</p>${p.search ? `<input type="search" class="tx-search" aria-label="Search places">` : ""}<ul class="tx-list">${listed.map((o) => `<li>${radio(o)}</li>`).join("")}</ul>`
       : ""
-  }${rest.map((o) => `<div class="tx-opt">${radio(o)}</div>`).join("")}<div class="tx-actions"><button type="button" class="fr-btn tx-ok"${p.options ? " disabled" : ""}>${esc(p.ok)}</button><button type="button" class="text-btn tx-cancel">Cancel</button></div></div>`;
+  }${rest.map((o) => `<div class="tx-opt">${radio(o)}</div>`).join("")}<div class="tx-actions"><button type="button" class="fr-btn tx-ok"${p.options ? " disabled" : ""}>${esc(p.ok)}</button><button type="button" class="text-btn tx-cancel" data-no>Cancel</button></div></div>`;
   host.append(d);
   const okBtn = d.querySelector<HTMLButtonElement>(".tx-ok")!;
   (d.querySelector<HTMLElement>(".tx-search, input[type=radio]") ?? okBtn).focus();

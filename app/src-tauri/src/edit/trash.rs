@@ -3,10 +3,63 @@
 
 use super::*;
 use crate::model::Place;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 fn set(ids: &[String]) -> HashSet<&str> {
     ids.iter().map(String::as_str).collect()
+}
+
+/// A list as it was before pictures left it: `live` of them are there (`None`), and those in
+/// `gone`, as `(place, number)`, stand at their places (`Some(number)`).
+fn whole(live: usize, mut gone: Vec<(usize, usize)>) -> Vec<Option<usize>> {
+    gone.sort_unstable();
+    let mut left = live;
+    let mut all = Vec::with_capacity(live + gone.len());
+    for (at, number) in gone {
+        let fill = at.saturating_sub(all.len()).min(left);
+        all.extend(std::iter::repeat_n(None, fill));
+        left -= fill;
+        all.push(Some(number));
+    }
+    all.extend(std::iter::repeat_n(None, left));
+    all
+}
+
+/// The places of the `live` pictures of a list in `whole`.
+fn places(live: usize, gone: Vec<(usize, usize)>) -> impl Iterator<Item = usize> {
+    let all = whole(live, gone).into_iter().enumerate();
+    all.filter_map(|(at, x)| x.is_none().then_some(at))
+}
+
+/// Where the pictures in the Trash stood in the library, for `whole`.
+fn gone_from_library(trash: &[Trashed]) -> Vec<(usize, usize)> {
+    let all = trash.iter().enumerate();
+    all.map(|(number, t)| (t.index, number)).collect()
+}
+
+/// The same for a board.
+// ponytail: taking a picture off a board, or sorting it, doesn't move the places of trashed
+// ones, so they can come back a few places off. Tie them to a neighbour if that ever matters.
+fn gone_from_board(trash: &[Trashed], board: &Board) -> Vec<(usize, usize)> {
+    let mut gone = vec![];
+    for (number, t) in trash.iter().enumerate() {
+        let on = t.boards.iter().filter(|p| p.board_id == board.id);
+        gone.extend(on.map(|p| (p.index, number)));
+    }
+    gone
+}
+
+/// When `gone` left the Trash for good: the places of the others without them.
+pub fn close_gaps(kept: &mut [Trashed], gone: &[Trashed]) {
+    for t in kept {
+        let before = gone.iter().filter(|g| g.index < t.index).count();
+        t.index = t.index.saturating_sub(before);
+        for p in &mut t.boards {
+            let on = gone.iter().flat_map(|g| &g.boards);
+            let before = on.filter(|g| g.board_id == p.board_id && g.index < p.index);
+            p.index = p.index.saturating_sub(before.count());
+        }
+    }
 }
 
 /// The board with these members: only references in `known`, each once (a hand-edited board
@@ -32,32 +85,33 @@ pub fn to_trash(data: &LibraryData, ids: &[String], at: &str) -> Result<Edit, Ed
     }
     let touches = |l: &Link| want.contains(l.from_ref.as_str()) || want.contains(l.to_ref.as_str());
     let mut links: Vec<&Link> = data.links.iter().filter(|l| touches(l)).collect();
-    let mut members: Vec<Vec<String>> = data
+    let index: Vec<usize> = places(data.references.len(), gone_from_library(&data.trash)).collect();
+    let mut on_board: Vec<HashMap<&str, usize>> = data
         .boards
         .iter()
-        .map(|b| b.reference_ids.clone())
+        .map(|b| {
+            let at = places(b.reference_ids.len(), gone_from_board(&data.trash, b));
+            b.reference_ids.iter().map(String::as_str).zip(at).collect()
+        })
         .collect();
     let mut items = vec![];
-    // From the last to the first, each with its place at that moment: restoring from the end
-    // of the Trash then puts everything back exactly.
-    for (index, r) in gone.iter().rev() {
-        let mut boards = vec![];
-        for (b, ids) in data.boards.iter().zip(&mut members) {
-            if let Some(index) = ids.iter().position(|id| *id == r.id) {
-                ids.retain(|id| *id != r.id);
-                boards.push(Place {
-                    board_id: b.id.clone(),
-                    index,
-                });
-            }
-        }
+    // From the last to the first: the Trash shows its newest first.
+    for (i, r) in gone.iter().rev() {
+        let boards = data.boards.iter().zip(&mut on_board);
+        let boards = boards.filter_map(|(b, on)| {
+            Some(Place {
+                board_id: b.id.clone(),
+                index: on.remove(r.id.as_str())?, // once, should two pictures share an id
+            })
+        });
+        let boards = boards.collect();
         let (mine, rest): (Vec<_>, Vec<_>) = links
             .into_iter()
             .partition(|l| l.from_ref == r.id || l.to_ref == r.id);
         links = rest;
         items.push(Trashed {
             reference: (*r).clone(),
-            index: *index,
+            index: index[*i],
             links: mine.into_iter().cloned().collect(),
             boards,
             removed_at: at.into(),
@@ -78,11 +132,11 @@ pub fn to_trash(data: &LibraryData, ids: &[String], at: &str) -> Result<Edit, Ed
         });
     }
     let known: HashSet<&str> = kept.iter().map(|(_, r)| r.id.as_str()).collect();
-    for (b, ids) in data.boards.iter().zip(&members) {
-        if *ids != b.reference_ids {
+    for b in &data.boards {
+        if b.reference_ids.iter().any(|id| want.contains(id.as_str())) {
             parts.push(Edit::ReplaceBoard {
                 before: b.clone(),
-                after: with_members(b, ids, &known),
+                after: with_members(b, &b.reference_ids, &known),
             });
         }
     }
@@ -120,8 +174,8 @@ fn same_pair(a: &Link, b: &Link) -> bool {
         || (&a.from_ref, &a.to_ref) == (&b.to_ref, &b.from_ref)
 }
 
-/// Puts `ids` back from the Trash, each at its place (or the nearest one left). A board or a
-/// linked picture that no longer exists is skipped; a link to one still in the Trash waits there.
+/// Puts `ids` back from the Trash, each at its place, whatever else is still in there. A board or
+/// a linked picture that no longer exists is skipped; a link to one still in the Trash waits there.
 /// Tags are checked against `tax`; `None`, when it is not the library's own, keeps them all.
 /// A picture whose id is in use (only a hand-edited library.json has that) gets a new one.
 pub fn restore(
@@ -154,30 +208,46 @@ pub fn restore(
         return Err(EditError::UnknownReference(id.clone()));
     }
 
-    let mut order: Vec<Option<Reference>> = vec![None; data.references.len()];
-    let mut members: Vec<Vec<String>> = data
-        .boards
-        .iter()
-        .map(|b| b.reference_ids.clone())
-        .collect();
+    // The picked ones of `gone`, as `(new place, position in picked)` from first to last, when
+    // the others stay in the Trash.
+    let back = |live: usize, gone: Vec<(usize, usize)>| {
+        let mut out = vec![];
+        let mut at = 0;
+        for number in whole(live, gone) {
+            if let Some(number) = number {
+                let Ok(n) = picked.binary_search_by_key(&number, |(i, _)| *i) else {
+                    continue;
+                };
+                out.push((at, n));
+            }
+            at += 1;
+        }
+        out
+    };
+    let mut refs = vec![];
+    for (at, n) in back(data.references.len(), gone_from_library(&data.trash)) {
+        let old = &picked[n].1.reference;
+        let mut r = match tax {
+            Some(tax) => with_valid_tags(tax, old),
+            None => old.clone(),
+        };
+        r.id.clone_from(&new_ids[n]);
+        refs.push((at, r));
+    }
+    let mut members = vec![];
+    for b in &data.boards {
+        let mut ids = b.reference_ids.clone();
+        for (at, n) in back(ids.len(), gone_from_board(&data.trash, b)) {
+            if !ids.contains(&new_ids[n]) {
+                ids.insert(at.min(ids.len()), new_ids[n].clone());
+            }
+        }
+        members.push(ids);
+    }
     let mut links: Vec<Link> = data.links.clone();
     let mut waiting: BTreeMap<usize, Vec<Link>> = BTreeMap::new();
     for ((_, t), id) in picked.iter().zip(&new_ids).rev() {
         let old = &t.reference.id;
-        let mut r = match tax {
-            Some(tax) => with_valid_tags(tax, &t.reference),
-            None => t.reference.clone(),
-        };
-        r.id = id.clone();
-        order.insert(t.index.min(order.len()), Some(r));
-        for p in &t.boards {
-            if let Some(b) = data.boards.iter().position(|b| b.id == p.board_id)
-                && !members[b].contains(id)
-            {
-                let at = p.index.min(members[b].len());
-                members[b].insert(at, id.clone());
-            }
-        }
         for l in &t.links {
             let mut l = l.clone();
             let (mine, other) = if l.from_ref == *old {
@@ -213,10 +283,8 @@ pub fn restore(
             sealed: Sealed(()),
         });
     }
-    let refs = order.into_iter().enumerate();
-    let refs = refs.filter_map(|(i, r)| Some((i, r?)));
     parts.push(Edit::InsertReferences {
-        refs: refs.collect(),
+        refs,
         sealed: Sealed(()),
     });
     let live = live.iter().map(String::as_str).collect();
@@ -548,6 +616,62 @@ mod tests {
         let a = apply(&mut d, &mut t, e).unwrap();
         apply_inverse(&mut d, &mut t, a.inverse).unwrap();
         assert_eq!(d, trashed);
+    }
+
+    #[test]
+    fn pictures_leave_and_come_back_in_any_order() {
+        const ORDERS: [[&str; 3]; 6] = [
+            ["a", "b", "d"],
+            ["a", "d", "b"],
+            ["b", "a", "d"],
+            ["b", "d", "a"],
+            ["d", "a", "b"],
+            ["d", "b", "a"],
+        ];
+        for out in ORDERS {
+            for back in ORDERS {
+                let (mut d, mut t) = (data(), seed());
+                let start = d.clone();
+                for id in out {
+                    let e = to_trash(&d, &ids(&[id]), AT).unwrap();
+                    apply(&mut d, &mut t, e).unwrap();
+                }
+                d.references.push(reference("new")); // imported meanwhile
+                for id in back {
+                    let e = restore(&d, &t, &ids(&[id])).unwrap();
+                    apply(&mut d, &mut t, e).unwrap();
+                }
+                assert_eq!(
+                    order(&d),
+                    ["a", "b", "c", "d", "e", "new"],
+                    "{out:?} {back:?}"
+                );
+                assert_eq!(d.boards, start.boards, "{out:?} {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn places_stay_right_when_others_are_deleted_for_good() {
+        for gone in ["a", "b", "d"] {
+            let (mut d, mut t) = (data(), seed());
+            let e = to_trash(&d, &ids(&["a", "b", "d"]), AT).unwrap();
+            apply(&mut d, &mut t, e).unwrap();
+            let all = std::mem::take(&mut d.trash).into_iter();
+            let (gone_ones, mut kept): (Vec<_>, Vec<_>) = all.partition(|t| t.reference.id == gone);
+            close_gaps(&mut kept, &gone_ones);
+            d.trash = kept;
+            for back in ["a", "b", "d"].iter().filter(|id| **id != gone) {
+                let e = restore(&d, &t, &ids(&[back])).unwrap();
+                apply(&mut d, &mut t, e).unwrap();
+            }
+            let without = |all: &[&'static str]| -> Vec<&str> {
+                all.iter().copied().filter(|id| *id != gone).collect()
+            };
+            assert_eq!(order(&d), without(&["a", "b", "c", "d", "e"]));
+            assert_eq!(members(&d, 0), without(&["d", "a", "b", "e"]));
+            assert_eq!(members(&d, 1), without(&["b", "c", "d"]));
+        }
     }
 
     #[test]

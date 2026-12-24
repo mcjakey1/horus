@@ -246,14 +246,6 @@ fn importing_a_picture_again_puts_its_missing_file_back() {
 
 // ---------- the rebuild ----------
 
-fn until(what: &str, ok: impl Fn() -> bool) {
-    let limit = Instant::now() + Duration::from_secs(30);
-    while !ok() {
-        assert!(Instant::now() < limit, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 /// Makes the library look like one from before `thumbs/version`: wrong thumbnails and sizes,
 /// and no animation known.
 fn age(e: &Env) {

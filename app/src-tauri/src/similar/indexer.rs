@@ -137,6 +137,10 @@ impl Worker {
                 }
                 std::thread::sleep(Duration::from_millis(NAP_MS));
             }
+            // Horus may be closed while this is paused.
+            if self.pause.load(Ordering::SeqCst) && !self.save(&job.root, &mut dirty) {
+                return;
+            }
             if self.stopped_while_paused() {
                 self.save(&job.root, &mut dirty);
                 return;
@@ -405,6 +409,7 @@ mod tests {
             }
         }
         let paused_at = r.calls.load(Ordering::SeqCst);
+        assert_eq!(r.on_disk().len(), paused_at, "a pause saves what is there");
         assert!(
             paused_at - at_pause <= BATCH,
             "{} calls after pause",

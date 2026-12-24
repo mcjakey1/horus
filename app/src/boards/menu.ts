@@ -1,6 +1,7 @@
 // Plan 4 Task 5: the board menu for one reference (`b` in the Reference view, or its "Boards…"
 // button), or for the Library's selection (s5): a box is ticked when every picture is on the board
 // and half-ticked when some are. A checkbox per board, then "New board…". Each change is one undo step.
+// Under "Show only this board" it has that board alone, as the Boards list does (P10-6).
 import type { Api, Board, Change } from "../api";
 import { esc } from "../esc";
 import type { Store } from "../store";
@@ -40,22 +41,27 @@ export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refI
   el.setAttribute("aria-label", refIds.length > 1 ? `Boards for ${refIds.length} pictures` : `Boards for ${store.refs.get(refIds[0])?.title ?? "this reference"}`);
   const $ = <T extends Element = HTMLElement>(s: string) => el.querySelector<T>(s)!;
 
-  /** Rewrites the list. Focus on a board's box stays on that box (final review I2); `focusId`
-   * moves it to another one (a board just created). */
+  /** Rewrites the list. Focus on a board's box stays on that box (final review I2), and never leaves
+   * the menu with a control that is gone; `focusId` moves it to another one (a board just created). */
   function render(focusId?: string) {
-    const was = (document.activeElement as HTMLElement | null)?.closest?.<HTMLInputElement>("input[data-board]")?.dataset.board;
-    const rows = store.boards
+    const had = el.contains(document.activeElement);
+    const was = (document.activeElement as HTMLElement | null)?.dataset.board;
+    const only = store.scope !== null;
+    const shown = store.boards.filter((b) => !only || b.id === store.scope);
+    const rows = shown
       .map((b) => {
         const on = refIds.every((id) => b.referenceIds.includes(id));
         return `<li><label><input type="checkbox" data-board="${esc(b.id)}"${on ? " checked" : ""}> <span>${esc(b.name)}</span> <span class="count">${b.referenceIds.length}</span></label></li>`;
       })
       .join("");
-    $(".bm-list").innerHTML = rows || `<li class="none">No boards yet.</li>`;
-    el.querySelectorAll<HTMLInputElement>("input[data-board]").forEach((box, i) => {
-      box.indeterminate = !box.checked && refIds.some((id) => store.boards[i].referenceIds.includes(id));
+    $(".bm-list").innerHTML = (rows || `<li class="none">No boards yet.</li>`) + (only ? `<li><button type="button" class="text-btn" data-scope-clear>Show all boards</button></li>` : "");
+    $(".bm-new").hidden = only;
+    const boxes = [...el.querySelectorAll<HTMLInputElement>("input[data-board]")];
+    boxes.forEach((box, i) => {
+      box.indeterminate = !box.checked && refIds.some((id) => shown[i].referenceIds.includes(id));
     });
-    const id = focusId ?? (el.contains(document.activeElement) && document.activeElement !== document.body ? undefined : was);
-    if (id) [...el.querySelectorAll<HTMLInputElement>("input[data-board]")].find((i) => i.dataset.board === id)?.focus();
+    if (focusId || (had && !el.contains(document.activeElement)))
+      (boxes.find((i) => i.dataset.board === (focusId ?? was)) ?? boxes[0] ?? $(".bm-close")).focus();
   }
 
   el.innerHTML = `
@@ -114,7 +120,7 @@ export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refI
   });
 
   // An undo, an import or another view's edit changes the boards while the menu is open (M5).
-  const unsubscribe = store.subscribe((c) => void ((c.boards || c.reset) && render()));
+  const unsubscribe = store.subscribe((c) => void ((c.boards || c.reset || c.scope || c.scopeCleared) && render()));
   let open = true;
   function close() {
     if (!open) return;

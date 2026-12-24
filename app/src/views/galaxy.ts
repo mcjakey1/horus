@@ -195,6 +195,7 @@ export function mountGalaxy(
       renderInsp();
       return;
     }
+    draw(); // what left the board goes now: the answer can take seconds
     if (edgesVersion !== s.version) {
       const edges = await deps.api.graphEdges(K_EDGES).catch(() => null);
       if (mine !== gen || destroyed) return; // a newer change is already on its way
@@ -323,7 +324,8 @@ export function mountGalaxy(
     const t = e.target as Element;
     if (t.closest("[data-open-ref]") && selected) deps.openReference(selected);
     const row = t.closest<HTMLElement>("[data-ref]");
-    if (row) {
+    if (row && e.shiftKey && selected && deps.openCompare) deps.openCompare(selected, row.dataset.ref!);
+    else if (row) {
       void select(row.dataset.ref!);
       canvasEl.querySelector("canvas")?.focus(); // the row re-renders; keep Esc and the keys working
     }

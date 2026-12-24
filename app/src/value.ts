@@ -2,9 +2,14 @@
 // it with the SVG filter in index.html; the graph canvases, which CSS can't reach, use `toValue`.
 export const valueOn = (): boolean => document.body.classList.contains("value");
 
+/** A button for it in a bar that covers the status bar; `toggleValue` keeps it in step (P5-2). */
+export const valueBtn = (attrs = ""): string =>
+  `<button type="button" class="text-btn" data-value-btn ${attrs} aria-pressed="${valueOn()}" aria-keyshortcuts="v">Value view</button>`;
+
 /** The v key and the Value buttons: flips the switch as a click on the tick box does. */
 export function toggleValue(): void {
   const on = document.body.classList.toggle("value");
+  document.querySelectorAll("[data-value-btn]").forEach((b) => b.setAttribute("aria-pressed", String(on)));
   const box = document.querySelector<HTMLInputElement>("#value");
   if (!box) return;
   box.checked = on;

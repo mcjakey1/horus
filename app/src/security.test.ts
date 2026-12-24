@@ -72,7 +72,7 @@ function fakeApi(): Api {
     getSettings: vi.fn(async () => ({ lastLibrary: "C:\\lib", theme: "light" as const, findSimilar: "on" as const, introSeen: true })),
     getTaxonomy: vi.fn(async () => taxonomy),
     related: vi.fn(async (id: string) => [{ id: id === "x1" ? "x2" : "x1", score: 0.5, sharedTechniques: ["halo"], sharedBranches: [branch.id] }]),
-    search: vi.fn(async () => ({ hits: [{ kind: "technique" as const, id: "halo", operationId: branch.operationId, count: 2 }, { kind: "reference" as const, id: "x1" }], techniques: 1, references: ["x1"] })),
+    search: vi.fn(async () => ({ hits: [{ kind: "technique" as const, id: "halo", operationId: branch.operationId, count: 2 }, { kind: "reference" as const, id: "x1", field: "title" as const }], techniques: 1, references: ["x1"] })),
     assetUrl: (p: string) => `asset://${encodeURIComponent(p)}`,
     similarStatus: vi.fn(async () => status()),
     onSimilarStatus: vi.fn(async () => () => {}),

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Api, Change, DupGroup, ImportReport, ImportResult, Reference, Tag, Taxonomy } from "./api";
-import { IMPORTED, noticeIn } from "./importer";
+import { noticeIn } from "./importer";
 import { dupRows, folderOf, wireIntake } from "./intake";
 import { createStore, type Store } from "./store";
 import { presetFrom } from "./tagging/model";
@@ -167,7 +167,7 @@ describe("intake", () => {
     paste(document.body, [{ type: "image/png", file }], { "text/uri-list": "# comment\r\nhttps://ex.org/b.png" });
     await flush();
     await flush();
-    expect(vi.mocked(api.importBytes).mock.calls[0]).toEqual(["pasted.png", expect.any(Uint8Array), { sourceUrl: "https://ex.org/b.png" }]);
+    expect(vi.mocked(api.importBytes).mock.calls[0]).toEqual(["b.png", expect.any(Uint8Array), { sourceUrl: "https://ex.org/b.png" }]); // its address names it (S5-3)
     paste(document.body, [{ type: "image/png", file }], { "text/html": `<img src="javascript:alert(1)">` });
     await flush();
     await flush();
@@ -276,8 +276,229 @@ describe("intake", () => {
     expect(body().textContent).toContain("Note saved");
   });
 
-  it("the importer's route (status bar) gets the same note field", () => {
-    document.dispatchEvent(new CustomEvent(IMPORTED, { detail: result({ added: ["n1"] }) }));
+  describe("pictures added one after the other (S4-3, S5-1, S5-2)", () => {
+    const one = (id: string, more: Partial<ImportReport> = {}) => result({ added: [id], ...more }, [ref(id)]);
+    const field = () => body().querySelector<HTMLInputElement>('form[data-intake-note] [name="note"]')!;
+    const save = () => field().form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    afterEach(() => void vi.restoreAllMocks());
+
+    it("close together they share one notice and one note, and what the first ones said stays", async () => {
+      vi.mocked(api.importPaths)
+        .mockResolvedValueOnce(result({ added: ["n1", "n2"], skipped: [["C:/in/a.psd", { kind: "unsupported", detail: "x" }]] }, [ref("n1"), ref("n2")]))
+        .mockResolvedValueOnce(one("n3", { duplicates: [["C:/in/e.png", "e"]] }));
+      dropAt(1, 1);
+      await flush();
+      dropAt(1, 1);
+      await flush();
+      expect(body().textContent).toContain("Added 3 to the Inbox");
+      expect(body().textContent).toContain("1 file skipped");
+      expect(body().textContent).toContain("e is the same picture as Plate e.");
+      store.apply({ ...change([]), removed: ["n3"] }); // the last import undone: the notice is about the rest
+      expect(body().textContent).toContain("Added 2 to the Inbox");
+      expect(document.querySelector<HTMLElement>("#import-notice")!.hidden).toBe(false);
+      store.apply(change([ref("n3")]));
+      field().value = "harbour";
+      save();
+      await flush();
+      expect(api.setField).toHaveBeenCalledWith(["n1", "n2"], { note: "harbour" });
+    });
+
+    it("words typed for the pictures on show are saved with those before the next ones come", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(one("n1")).mockResolvedValueOnce(one("n2"));
+      const did: string[] = [];
+      vi.mocked(api.setField).mockImplementation(async (ids, patch) => (did.push(`${ids}: ${patch.note}`), change([])));
+      dropAt(1, 1);
+      await flush();
+      field().value = "hands";
+      dropAt(1, 1);
+      await flush();
+      await flush();
+      expect(did).toEqual(["n1: hands"]);
+      expect(body().textContent).toContain("Your note “hands” is saved with the pictures added before.");
+      expect(body().textContent).toContain("Added 1 to the Inbox");
+      expect(field().value).toBe("");
+      field().value = "gulls";
+      save();
+      await flush();
+      expect(did).toEqual(["n1: hands", "n2: gulls"]);
+    });
+
+    it("a note that can't be saved is given back in words, and the pictures still come in", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(one("n1")).mockResolvedValueOnce(one("n2"));
+      vi.mocked(api.setField).mockRejectedValueOnce("the disk is full");
+      dropAt(1, 1);
+      await flush();
+      field().value = "hands";
+      dropAt(1, 1);
+      await flush();
+      await flush();
+      expect(body().textContent).toContain("Your note “hands” was not saved: the disk is full");
+      expect(store.refs.has("n2")).toBe(true);
+    });
+
+    it("later ones get a notice of their own", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(one("n1")).mockResolvedValueOnce(one("n2"));
+      const now = vi.spyOn(Date, "now");
+      now.mockReturnValue(1_000_000);
+      dropAt(1, 1);
+      await flush();
+      now.mockReturnValue(1_016_000);
+      dropAt(1, 1);
+      await flush();
+      expect(body().textContent).toContain("Added 1 to the Inbox");
+    });
+  });
+
+  describe("words typed in the note are never lost, and never take another note's place", () => {
+    const field = () => document.querySelector<HTMLInputElement>("#import-notice form[data-intake-note] [name=note]");
+    const save = () => field()!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const say = (h: string) => noticeIn(document.body)(h);
+    const undone = (id: string): Change => ({ ...change([]), removed: [id] });
+
+    it("a picture that got a note of its own keeps it, and the notice says so", async () => {
+      dropAt(1, 1);
+      await flush();
+      store.apply(change([ref("n1", { note: "for the harbour" })]));
+      field()!.value = "moody";
+      save();
+      await flush();
+      expect(api.setField).toHaveBeenCalledWith(["n2"], { note: "moody" });
+      expect(body().textContent).toContain("Note saved: “moody”. 1 picture kept the note it had.");
+    });
+
+    it("with a note on every picture nothing is saved, and the words stay", async () => {
+      dropAt(1, 1);
+      await flush();
+      store.apply(change([ref("n1", { note: "a" }), ref("n2", { note: "b" })]));
+      field()!.value = "moody";
+      save();
+      await flush();
+      expect(api.setField).not.toHaveBeenCalled();
+      expect(body().textContent).toContain("Your note “moody” was not saved: the pictures have notes already");
+      expect([field()!.value, body().textContent!.includes("Added 2 to the Inbox")]).toEqual(["moody", true]);
+    });
+
+    it("another notice leaves them, the caret too; saved from there, only the field goes", async () => {
+      dropAt(1, 1);
+      await flush();
+      field()!.focus();
+      field()!.value = "gulls at dusk";
+      field()!.setSelectionRange(5, 5);
+      say("<p>Exported 3 pictures.</p>");
+      expect([field()!.value, document.activeElement === field(), field()!.selectionStart]).toEqual(["gulls at dusk", true, 5]);
+      save();
+      await flush();
+      expect(api.setField).toHaveBeenCalledWith(["n1", "n2"], { note: "gulls at dusk" });
+      expect(body().textContent).toBe("Exported 3 pictures.Note saved: “gulls at dusk”");
+      say("<p>Something else.</p>");
+      expect(body().textContent).toBe("Something else."); // nothing typed: nothing stays
+    });
+
+    it("an undo that takes the pictures back takes the words with them", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n1"] }, [ref("n1")]));
+      dropAt(1, 1);
+      await flush();
+      field()!.value = "moody";
+      store.apply(undone("n1"));
+      expect(document.querySelector<HTMLElement>("#import-notice")!.hidden).toBe(true);
+      say("<p>Something else.</p>");
+      expect(field()).toBeNull();
+    });
+
+    it("typed below another notice while the next pictures come, they are saved with the first ones", async () => {
+      dropAt(1, 1);
+      await flush();
+      let finish!: (r: ImportResult) => void;
+      vi.mocked(api.importPaths).mockReturnValueOnce(new Promise((r) => (finish = r)));
+      dropAt(1, 1);
+      await flush();
+      field()!.value = "hands";
+      say("<p>Couldn't undo.</p>");
+      finish(result({ added: ["n3"] }, [ref("n3")]));
+      await flush();
+      expect(api.setField).toHaveBeenCalledWith(["n1", "n2"], { note: "hands" });
+      expect(body().textContent).toContain("Your note “hands” is saved with the pictures added before.");
+      expect(body().textContent).toContain("Added 1 to the Inbox");
+    });
+
+    it("with more pictures in the queue they stay in their field, where a close sees them, until it is their turn", async () => {
+      dropAt(1, 1);
+      await flush();
+      let finish!: (r: ImportResult) => void;
+      vi.mocked(api.importPaths).mockReturnValueOnce(new Promise((r) => (finish = r)));
+      dropAt(1, 1);
+      await flush();
+      field()!.value = "hands";
+      vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n4"] }, [ref("n4")]));
+      dropAt(1, 1);
+      await flush();
+      expect([field()!.value, vi.mocked(api.setField).mock.calls.length]).toEqual(["hands", 0]);
+      finish(result({ added: ["n3"] }, [ref("n3")]));
+      for (let i = 0; i < 3; i++) await flush();
+      expect(vi.mocked(api.setField).mock.calls).toEqual([[["n1", "n2", "n3"], { note: "hands" }]]);
+      expect(body().textContent).toContain("Your note “hands” is saved with the pictures added before.");
+    });
+
+    it("a save failure stays in sight when the next import has nothing to save", async () => {
+      say("<p data-save-failed>Couldn't save your last changes: the disk is full.</p>");
+      vi.mocked(api.importPaths).mockResolvedValueOnce(result({ duplicates: [["C:/in/e.png", "e"]] }));
+      dropAt(1, 1);
+      await flush();
+      expect(body().firstElementChild!.textContent).toBe("Couldn't save your last changes: the disk is full.");
+      expect(body().textContent).toContain("e is the same picture as Plate e.");
+    });
+
+    it("before another library opens they are saved, during the wait too; what the import said stays when it can't open", async () => {
+      dropAt(1, 1);
+      await flush();
+      let finish!: (r: ImportResult) => void;
+      vi.mocked(api.importPaths).mockReturnValueOnce(new Promise((r) => (finish = r)));
+      dropAt(1, 1);
+      await flush();
+      field()!.value = "hands";
+      const did: string[] = [];
+      vi.mocked(api.setField).mockImplementation(async (ids, patch) => (did.push(`${ids}: ${patch.note}`), change([])));
+      const job = vi.fn(async () => (did.push("open"), say("<p>That folder is not a Horus library.</p>")));
+      const switched = off as unknown as { thenSwitch(job: () => Promise<void>): Promise<void> };
+      const all = switched.thenSwitch(job);
+      await flush();
+      expect(field()!.value).toBe("hands"); // not saved yet: a close must see them
+      finish(result({ added: ["n3"] }, [ref("n3")]));
+      await all;
+      expect(did).toEqual(["n1,n2,n3: hands", "open"]);
+      expect(body().textContent).toContain("That folder is not a Horus library.Your note “hands” is saved with the pictures added before.The import into “lib” is done:Added 1 to the Inbox");
+    });
+
+    it("words copied from Word or Excel, which copy a picture of them too, go into the field", async () => {
+      const png = new File([new Uint8Array([1])], "x.png", { type: "image/png" });
+      const into = (el: HTMLElement) => paste(el, [{ type: "text/plain" }, { type: "image/png", file: png }], { "text/plain": "B2" });
+      expect(into(document.getElementById("field")!).defaultPrevented).toBe(false);
+      await flush();
+      expect(api.importBytes).not.toHaveBeenCalled();
+      expect(into(document.body).defaultPrevented).toBe(true);
+    });
+  });
+
+  it("a copied picture is named after what its page says of it, or else its address (S5-3)", async () => {
+    const png = (name: string) => new File([new Uint8Array([1])], name, { type: "image/png" });
+    const named = async (name: string, tag = "") => {
+      paste(document.body, [{ type: "image/png", file: png(name) }], tag ? { "text/html": tag } : {});
+      await flush();
+      await flush();
+      return vi.mocked(api.importBytes).mock.lastCall![0];
+    };
+    expect(await named("image.png", `<img src="https://ex.org/a/two%20hands.jpg?w=2" alt="Two hands: study">`)).toBe("Two hands study.png");
+    expect(await named("image.png", `<img src="https://ex.org/a/two%20hands.jpg?w=2">`)).toBe("two hands.png");
+    expect(await named("image.png")).toBe("image.png");
+    expect(await named("gulls.png", `<img src="https://ex.org/x.jpg" alt="Harbour">`)).toBe("gulls.png");
+  });
+
+  it("the status bar's buttons go through the same queue and get the same note field", async () => {
+    document.body.insertAdjacentHTML("beforeend", `<button data-import="files">Add images…</button>`);
+    document.querySelector<HTMLButtonElement>('[data-import="files"]')!.click();
+    await flush();
+    await flush();
+    expect(api.importPaths).toHaveBeenCalledWith(["C:/in/a.jpg", "C:/in/b.jpg"]);
     expect(body().querySelector("form[data-intake-note]")).not.toBeNull();
   });
 
@@ -372,6 +593,26 @@ describe("intake", () => {
     expect(review).toHaveBeenCalledWith([{ ids: ["n1", "e"], certainty: "same" }]);
   });
 
+  it("under Show only this board a picture of another one is not named, shown or merged into (P10-6)", async () => {
+    store.boards = [{ id: "h", name: "Harbour", referenceIds: ["r1"] }];
+    store.setScope("h");
+    const twice: [string, string][] = [["C:/in/a.jpg", "e"], ["C:/in/b.jpg", "r1"], ["C:/in/c.jpg", "n1"]];
+    vi.mocked(api.importBytes).mockResolvedValueOnce(result({ added: ["n1"], similar: [["n1", "e"]], duplicates: twice }, [ref("n1")]));
+    paste(document.body, [{ type: "image/png", file: new File([new Uint8Array([1])], "x.png", { type: "image/png" }) }], { "text/uri-list": "https://ex.org/x.png" });
+    await flush();
+    await flush();
+    const rows = () => [...body().querySelectorAll(".intake-dups li")].map((li) => li.textContent);
+    expect(rows()).toEqual([
+      "a is the same picture as one that is not on this board. Add anyway",
+      "b is the same picture as Plate r1. Add anyway Show Merge",
+      "c is the same picture as Plate n1. Add anyway Show Merge", // added just now
+    ]);
+    expect(body().innerHTML).not.toContain("Plate e");
+    store.setScope(null);
+    expect(rows()[0]).toBe("a is the same picture as Plate e. Add anyway Show Merge");
+    expect(body().textContent).toContain("Plate n1 is the same picture as Plate e, in a different file.");
+  });
+
   it("two files with one name are told apart by their type, in both kinds of row", async () => {
     store.apply(change([ref("e", { title: "sky", file: "images/e.hdr" })]));
     const twin = ref("n1", { title: "sky", file: "images/n1.exr" });
@@ -438,15 +679,15 @@ describe("intake", () => {
 describe("dupRows", () => {
   const rep = (id: string): ImportReport => ({ added: [], duplicates: [["C:/in/x.jpg", id]], skipped: [] });
   it("an existing reference lacking the carried sourceUrl gives merge", () => {
-    expect(dupRows(rep("e"), store, { sourceUrl: "https://ex.org/x.png" })).toEqual([
+    expect(dupRows(rep("e"), store, [{ sourceUrl: "https://ex.org/x.png" }])).toEqual([
       { index: 0, file: "x", existingId: "e", title: "Plate e", action: "merge", fills: ["sourceUrl"], added: false },
     ]);
   });
   it("no metadata gives show", () => {
-    expect(dupRows(rep("e"), store, {})).toEqual([{ index: 0, file: "x", existingId: "e", title: "Plate e", action: "show", fills: [], added: false }]);
+    expect(dupRows(rep("e"), store, [])).toEqual([{ index: 0, file: "x", existingId: "e", title: "Plate e", action: "show", fills: [], added: false }]);
   });
   it("both fields missing gives both fills; a filled field is never overwritten", () => {
-    const meta = { note: "moody", sourceUrl: "https://ex.org/x.png" };
+    const meta = [{ note: "moody", sourceUrl: "https://ex.org/x.png" }];
     expect(dupRows(rep("e"), store, meta)[0].fills).toEqual(["note", "sourceUrl"]);
     store.apply(change([ref("e", { note: "mine" })]));
     expect(dupRows(rep("e"), store, meta)[0].fills).toEqual(["sourceUrl"]);

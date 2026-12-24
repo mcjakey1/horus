@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../index.html?raw";
 import type { DragDropEvent } from "@tauri-apps/api/webview";
 import seedJson from "../src-tauri/resources/taxonomy.json";
-import type { Api, LibraryView, Reference, Tag, Taxonomy } from "./api";
+import type { Api, LibraryView, Reference, Tag, Taxonomy, VerifyReport } from "./api";
 import { boot, FIND_SIMILAR_COPY, reloadThumbs, verifyImageFiles } from "./firstrun";
 import { createStore } from "./store";
 
@@ -85,6 +85,10 @@ function fakeApi(lastLibrary: string | null): Api {
     emptyTrash: vi.fn(),
     addRepeats: vi.fn(),
     cropReference: vi.fn(),
+    moveRegion: vi.fn(),
+    showMenu: vi.fn(async () => {}),
+    setTyping: vi.fn(async () => {}),
+    stayOpen: vi.fn(async () => {}),
     findDuplicates: vi.fn(),
     mergeReferences: vi.fn(),
     lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1, height: 1, originalWidth: 1, originalHeight: 1, alpha: false })),
@@ -110,7 +114,7 @@ function fakeApi(lastLibrary: string | null): Api {
     appVersion: vi.fn(async () => "1.0.0"),
     noticesPath: vi.fn(async () => "C:/Horus/THIRD_PARTY_NOTICES.md"),
     openPath: vi.fn(async () => {}),
-    verifyImageFiles: vi.fn(async () => ({ changed: [], checked: 0, total: 0 })),
+    verifyImageFiles: vi.fn(async () => ({ changed: [], missing: [], checked: 0, total: 0 })),
     cancelVerify: vi.fn(async () => {}),
     onVerifyProgress: vi.fn(async () => () => {}),
     onImportProgress: vi.fn(async () => () => {}),
@@ -262,6 +266,8 @@ describe("first run", () => {
     const view = await done;
     await tick();
     const notice = $("#import-notice");
+    expect(notice.textContent).toContain("your library is in a folder of its own inside it: “Horus Library”"); // S2-1
+    $<HTMLButtonElement>("#import-dismiss").click();
     expect(notice.hidden).toBe(true);
     const err = { phase: "error" as const, downloadDone: 0, downloadTotal: 213373093, indexed: 0, total: 0, diskBytes: 0 };
     emit({ ...err, error: "Couldn't reach the download. Check your connection and try again." });
@@ -332,7 +338,7 @@ describe("boot wiring (Task 9)", () => {
     await new Promise((r) => setTimeout(r, 260));
     const first = view.store.refs.keys().next().value;
     expect(first).toBeDefined();
-    expect(api.similarByRef).toHaveBeenCalledWith(first);
+    expect(api.similarByRef).toHaveBeenCalledWith(first, null);
     view.destroy();
   });
 
@@ -403,6 +409,36 @@ describe("boot wiring (Task 9)", () => {
     $("#row-s").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
     expect(wiring.compare[wiring.compare.length - 1]).toEqual(["r1", "s"]);
     view.destroy();
+  });
+
+  it("Show only this board stays on after a restart, for that library, until Show all (P10-3)", async () => {
+    localStorage.clear();
+    const mk = (id: string): Reference => ({
+      id, title: `Plate ${id}`, file: `images/${id}.jpg`, hash: id, width: 3, height: 4,
+      addedAt: "2026-11-25T00:00:00Z", tags: [], thumb256: id, thumb1024: id,
+    });
+    const start = async (root: string) => {
+      document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+      const library: LibraryView = { root, references: ["a", "b"].map(mk), links: [], boards: [{ id: "h", name: "Harbour", referenceIds: ["b"] }], warning: null, taxonomyReadOnly: false };
+      const view = await boot(document.body, { ...fakeApi(root), openLibrary: vi.fn(async () => library) });
+      await view.ready;
+      return view;
+    };
+    const first = await start("C:/lib");
+    expect(first.store.scope).toBeNull();
+    first.store.setScope("h");
+    first.destroy();
+    const other = await start("C:/other");
+    expect(other.store.scope).toBeNull(); // each library has its own
+    other.destroy();
+    const again = await start("C:/lib");
+    expect(again.store.scope).toBe("h");
+    expect($("#board-scope").textContent).toContain("Harbour");
+    again.store.setScope(null);
+    again.destroy();
+    const last = await start("C:/lib");
+    expect(last.store.scope).toBeNull();
+    last.destroy();
   });
 
   it("horus:show-matches opens the Library on those pictures, from any view", async () => {
@@ -616,49 +652,64 @@ describe("Verify image files (Plan 6 Task 4)", () => {
 
   it("shows progress with Cancel, then the changed files with Show them", async () => {
     let progress: ((p: { done: number; total: number }) => void) | null = null;
-    let finish: (r: { changed: string[]; checked: number; total: number }) => void = () => {};
+    let finish: (r: VerifyReport) => void = () => {};
     const api = {
       ...fakeApi("C:/lib"),
       onVerifyProgress: vi.fn(async (cb: (p: { done: number; total: number }) => void) => ((progress = cb), () => {})),
-      verifyImageFiles: vi.fn(() => new Promise<{ changed: string[]; checked: number; total: number }>((r) => (finish = r))),
+      verifyImageFiles: vi.fn(() => new Promise<VerifyReport>((r) => (finish = r))),
     } as Api;
-    const run = verifyImageFiles(document, api, say);
+    const run = verifyImageFiles(document, api, say, (id) => `Plate ${id}`);
     await vi.waitFor(() => expect(progress).not.toBeNull());
     progress!({ done: 3, total: 10 });
     const n = document.querySelector("#import-notice")!;
     expect(n.textContent).toContain("Verifying image files 3 of 10");
     n.querySelector<HTMLButtonElement>("[data-cancel]")!.click();
     expect(api.cancelVerify).toHaveBeenCalledTimes(1);
-    finish({ changed: ["a", "b"], checked: 10, total: 10 });
+    finish({ changed: ["a", "b"], missing: ["c", "d", "e", "f<b>"], checked: 10, total: 10 });
     await run;
-    expect(n.textContent).toContain("2 image files have changed since they were added.");
-    expect(n.querySelector("[data-show-refs]")!.getAttribute("data-show-refs")).toBe("a b");
+    // S10-2, S10-3: which ones, and what to do about it.
+    expect(n.textContent).toContain("4 of 10 image files match the library.");
+    expect(n.textContent).toContain("Changed since they were added: “Plate a” and “Plate b”.");
+    expect(n.textContent).toContain("Missing, or can't be read: “Plate c”, “Plate d”, “Plate e” and 1 more.");
+    expect(n.textContent).toContain("If you still have the originals, add them again");
+    expect(n.querySelector("[data-show-refs]")!.getAttribute("data-show-refs")).toBe("a b c d e f<b>");
+  });
+
+  it("under Show only this board it names and shows that board's pictures, and counts the others (P10-6)", async () => {
+    const api = { ...fakeApi("C:/lib"), verifyImageFiles: vi.fn(async () => ({ changed: ["a", "b"], missing: ["c", "d"], checked: 9, total: 9 })) } as Api;
+    const text = () => document.querySelector("#import-notice")!.textContent;
+    await verifyImageFiles(document, api, say, (id) => (id === "a" ? "Pier" : undefined));
+    expect(text()).toContain("Changed since they were added: “Pier”, and 1 not on this board.");
+    expect(text()).toContain("Missing, or can't be read: 2 not on this board.");
+    expect(document.querySelector<HTMLElement>("[data-show-refs]")!.dataset.showRefs).toBe("a");
+    await verifyImageFiles(document, api, say, () => undefined);
+    expect(document.querySelector("[data-show-refs]")).toBeNull();
   });
 
   it("runs once at a time: a second click keeps the live progress", async () => {
-    let finish: (r: { changed: string[]; checked: number; total: number }) => void = () => {};
+    let finish: (r: VerifyReport) => void = () => {};
     const api = {
       ...fakeApi("C:/lib"),
-      verifyImageFiles: vi.fn(() => new Promise<{ changed: string[]; checked: number; total: number }>((r) => (finish = r))),
+      verifyImageFiles: vi.fn(() => new Promise<VerifyReport>((r) => (finish = r))),
     } as Api;
-    const first = verifyImageFiles(document, api, say);
-    await verifyImageFiles(document, api, say); // returns at once
+    const first = verifyImageFiles(document, api, say, (id) => `Plate ${id}`);
+    await verifyImageFiles(document, api, say, (id) => `Plate ${id}`); // returns at once
     expect(api.verifyImageFiles).toHaveBeenCalledTimes(1);
     expect(document.querySelector("#import-notice [data-cancel]")).not.toBeNull();
-    finish({ changed: [], checked: 1, total: 1 });
+    finish({ changed: [], missing: [], checked: 1, total: 1 });
     await first;
-    const again = verifyImageFiles(document, api, say); // free again once it ended
+    const again = verifyImageFiles(document, api, say, (id) => `Plate ${id}`); // free again once it ended
     expect(api.verifyImageFiles).toHaveBeenCalledTimes(2);
-    finish({ changed: [], checked: 1, total: 1 });
+    finish({ changed: [], missing: [], checked: 1, total: 1 });
     await again;
   });
 
   it("says when it was stopped, or when everything matches", async () => {
-    const api = { ...fakeApi("C:/lib"), verifyImageFiles: vi.fn(async () => ({ changed: [], checked: 4, total: 9 })) } as Api;
-    await verifyImageFiles(document, api, say);
+    const api = { ...fakeApi("C:/lib"), verifyImageFiles: vi.fn(async () => ({ changed: [], missing: [], checked: 4, total: 9 })) } as Api;
+    await verifyImageFiles(document, api, say, (id) => `Plate ${id}`);
     expect(document.querySelector("#import-notice")!.textContent).toContain("Verify stopped after 4 of 9 image files.");
-    vi.mocked(api.verifyImageFiles).mockResolvedValueOnce({ changed: [], checked: 9, total: 9 });
-    await verifyImageFiles(document, api, say);
+    vi.mocked(api.verifyImageFiles).mockResolvedValueOnce({ changed: [], missing: [], checked: 9, total: 9 });
+    await verifyImageFiles(document, api, say, (id) => `Plate ${id}`);
     expect(document.querySelector("#import-notice")!.textContent).toContain("All 9 image files match the library.");
   });
 });

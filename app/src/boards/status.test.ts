@@ -41,14 +41,15 @@ describe("mountScopeStatus", () => {
     expect(el.textContent).toBe("Board removed — showing all references");
   });
 
-  it("an undo that brings the board back clears the note (D3)", () => {
+  it("an undo that brings the board back shows only that board again (D3, P10-3)", () => {
     const store = storeWith(ten, [harbour]);
     mountScopeStatus(el, store);
     store.setScope("h");
     store.apply(change({ boards: [] }));
     expect(el.textContent).toBe("Board removed — showing all references");
     store.apply(change({ boards: [harbour] })); // the undo of the delete
-    expect(el.hidden).toBe(true);
+    expect(store.scope).toBe("h");
+    expect(el.textContent).toBe("Board: Harbour · 10 references · Show all");
   });
 
   it("counts only members still in the library, and follows a rename", () => {

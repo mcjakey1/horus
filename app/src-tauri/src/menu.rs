@@ -2,12 +2,14 @@
 //! open library in the file manager here, in Rust (it complements the in-app Library menu, C3).
 //! The Help items reach the UI as `menu://action` with their id: "play-intro", "about",
 //! "verify". On macOS, About sits in the app menu, which also keeps Quit (Cmd+Q) and an Edit
-//! menu for the text fields; Edit has no Undo or Redo, which stay the app's own keys.
+//! menu for the text fields; Edit has no Undo or Redo, which stay the app's own keys. Quit closes
+//! the window, which waits and asks as it does elsewhere: the system's own ends the app at once.
 
 use tauri::menu::{Menu, MenuBuilder, MenuEvent, MenuItemBuilder, SubmenuBuilder};
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 pub const OPEN_FOLDER: &str = "open-library-folder";
+const QUIT: &str = "quit";
 /// The ids the UI handles (`MenuId` in api.ts).
 pub const TO_UI: [&str; 3] = ["play-intro", "about", "verify"];
 
@@ -23,6 +25,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let help = help.item(&item("verify", "Verify image files…")?).build()?;
     #[cfg(target_os = "macos")]
     {
+        let quit = MenuItemBuilder::with_id(QUIT, "Quit Horus").accelerator("Cmd+Q");
         let horus = SubmenuBuilder::new(app, "Horus")
             .item(&about)
             .separator()
@@ -32,7 +35,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             .hide_others()
             .show_all()
             .separator()
-            .quit()
+            .item(&quit.build(app)?)
             .build()?;
         let edit = SubmenuBuilder::new(app, "Edit")
             .cut()
@@ -59,6 +62,10 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         }
     } else if TO_UI.contains(&id) {
         let _ = app.emit("menu://action", id);
+    } else if id == QUIT
+        && let Some(w) = app.get_webview_window("main")
+    {
+        let _ = w.close();
     }
 }
 

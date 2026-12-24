@@ -5,7 +5,7 @@ import type { Api, Change, DomainMove, OpMove, Taxonomy } from "../api";
 import type { Snapshot } from "../data";
 import { esc } from "../esc";
 import { MAX_OPS } from "../graph/constants";
-import { buildTaxGraph, type TaxNode } from "../graph/taxgraph";
+import { branchOf, buildTaxGraph, type TaxNode } from "../graph/taxgraph";
 import { EXTRA_INKS, opInk, opLabel, SEED_INK } from "../ops";
 import { tileBox, type Box } from "../reference/tile";
 import { branchLabel, confirmDelete, openMoveBranches, openMoveTags, READ_ONLY, refsUsing, Said, sayError } from "./move-tags";
@@ -31,6 +31,8 @@ export type InspectorOpts = {
   focusCanvas?(): void;
   /** The Radial's centred operation: the crumb's operation while nothing is selected (design review F6). */
   centreOp?: string;
+  /** The branch the path goes through, for a technique that is under several (F8-3). */
+  branch?: string;
 };
 
 /** Mirrors commands.rs DOMAIN_ICONS (C8); shown as their descriptions until Plan 6 draws them. */
@@ -124,7 +126,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
   if (sel && !node) sel = null; // gone since: show the operations
 
   // The path, to the depth of the selection.
-  const branchId = node?.kind === "branch" ? node.branchId : node?.kind === "tech" ? node.parents[0] : node?.kind === "ref" ? node.via.branchId : undefined;
+  const branchId = branchOf(node, (b) => b === opts.branch);
   const br = branchId ? N.branch(branchId) : undefined;
   const opId = node?.kind === "op" ? node.opId : (br?.operationId ?? (sel ? undefined : opts.centreOp));
   const refNode = node?.kind === "ref" ? node : undefined;
@@ -185,15 +187,16 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
       : `<h2 class="insp-title" tabindex="-1">${esc(d?.name ?? node.domainId)}</h2><p class="insp-desc">${esc(d?.description ?? "")}</p>`;
     body += `
       <div class="insp-list">${(g.children.get(node.id) ?? [])
-        .map((t) => selBtn(t, N.tech(t.slice(5))?.name ?? t, (g.nodes.get(t) as { count: number }).count))
+        .map((t) => selBtn(t, N.tech(t.slice(5))?.name ?? t, (g.nodes.get(t) as Extract<TaxNode, { kind: "tech" }>).by.get(node.branchId)))
         .join("")}</div>`;
     if (E) body += act("add-tech", "+ Technique…") + act("del-domain", "Delete domain…") + tail;
   } else if (node.kind === "tech") {
     const t = N.tech(node.techId)!;
+    const share = (b: string) => (node.parents.length > 1 ? node.by.get(b) : undefined); // its pictures there, when it has several places
     const tiles = members(node.id).map((id) => {
       const r = g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>;
       const ref = s.refs.get(r.refId)!;
-      return `<button class="thumb" data-open="${esc(ref.id)}" title="${esc(ref.title)}" aria-label="Open ${esc(ref.title)}"><span class="t"><span class="tplate">${opts.assetUrl ? `<img alt="" src="${esc(opts.assetUrl(ref.thumb256))}">` : ""}</span>${r.via.region ? `<span class="treg"></span>` : ""}</span></button>`;
+      return `<button class="thumb" data-open="${esc(ref.id)}" title="${esc(ref.title)}" aria-label="Open ${esc(ref.title)}"><span class="t"><span class="tplate">${opts.assetUrl ? `<img alt="" loading="lazy" src="${esc(opts.assetUrl(ref.thumb256))}">` : ""}</span>${r.via.region ? `<span class="treg"></span>` : ""}</span></button>`;
     });
     const refsHTML = `<h3 class="insp-h">References ${count(node.count)}</h3>
       ${tiles.length ? `<div class="thumbs">${tiles.join("")}</div>` : `<p class="none">No reference has this technique yet.</p>`}`;
@@ -203,13 +206,13 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
         .map((x, i) => `<span class="insp-chip">${esc(x)}<button class="insp-x" data-syn-del="${i}" aria-label="Remove synonym ${esc(x)}">×</button></span>`)
         .join("")}<button class="text-btn insp-add" data-syn-add>+ synonym</button></div>
       <h3 class="insp-h">Used under</h3><div class="insp-list insp-used">${node.parents
-        .map((b) => `<div class="insp-pair">${selBtn(`br:${b}`, N.branchLabel(b))}<button class="insp-x" data-unlink="${esc(b)}" aria-label="Stop using under ${esc(N.branchLabel(b))}"${
+        .map((b) => `<div class="insp-pair">${selBtn(`br:${b}`, N.branchLabel(b), share(b))}<button class="insp-x" data-unlink="${esc(b)}" aria-label="Stop using under ${esc(N.branchLabel(b))}"${
           node.parents.length < 2 ? ` disabled title="A technique needs at least one place"` : ""}>×</button></div>`)
         .join("")}</div>${act("also", "Also use under…")}
       ${refsHTML}${act("del-tech", "Delete technique…")}${tail}`
       : `<h2 class="insp-title" tabindex="-1">${esc(t.name)}</h2><p class="insp-desc">${esc(t.description)}</p>
       ${t.synonyms.length ? `<p class="insp-syn">${esc(t.synonyms.join(", "))}</p>` : ""}
-      <h3 class="insp-h">Used under</h3><div class="insp-list insp-used">${node.parents.map((b) => selBtn(`br:${b}`, N.branchLabel(b))).join("")}</div>
+      <h3 class="insp-h">Used under</h3><div class="insp-list insp-used">${node.parents.map((b) => selBtn(`br:${b}`, N.branchLabel(b), share(b))).join("")}</div>
       ${refsHTML}`;
   } else {
     const ref = s.refs.get(node.refId)!;
@@ -244,11 +247,12 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
 
   // Inks and tile geometry, through the CSSOM.
   if (opId) el.querySelector<HTMLElement>(".insp-crumb")!.style.setProperty("--op-text", opInk(tax, opId).text);
-  if (node?.kind === "tech")
-    for (const id of members(node.id)) {
+  if (node?.kind === "tech") {
+    const tiles = el.querySelectorAll<HTMLElement>(".thumb"); // in the members' order: a search for each is slow with thousands
+    members(node.id).forEach((id, i) => {
       const r = g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>;
       const ref = s.refs.get(r.refId)!;
-      const tile = el.querySelector<HTMLElement>(`.thumb[data-open="${CSS.escape(ref.id)}"]`)!;
+      const tile = tiles[i];
       const { plate, outline } = tileBox(ref.width / ref.height || 3 / 4, TILE, r.via.region);
       place(tile.querySelector<HTMLElement>(".tplate")!, plate);
       const reg = tile.querySelector<HTMLElement>(".treg");
@@ -256,7 +260,8 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
         place(reg, outline);
         reg.style.setProperty("--c", opInk(tax, N.branch(r.via.branchId)?.operationId ?? "").base);
       }
-    }
+    });
+  }
   el.onclick = (e) => {
     const t = e.target as Element;
     const pick = t.closest<HTMLElement>("[data-sel]");
@@ -265,7 +270,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
     if (open) return opts.openReference(open.dataset.open!);
     if (E) editClick(t);
   };
-  el.onchange = el.onsubmit = null;
+  el.onchange = el.onsubmit = el.onkeydown = null;
   el.onmousedown = E
     ? () => {
         if (pressed.has(el)) return;
@@ -332,7 +337,14 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
   };
   /** The selected technique as it is now: a queued command builds its patch from this. */
   const nowTech = (id: string) => latest.get(el)!.techniques.find((x) => x.id === id);
-  const clearSlot = () => el.querySelector(".insp-slot")?.replaceChildren();
+  /** Closes the open list or form; the keyboard goes back to the button that opened it (E1-7). */
+  const clearSlot = () => {
+    const s = el.querySelector<HTMLElement>(".insp-slot");
+    if (!s) return;
+    const had = s.contains(document.activeElement);
+    s.replaceChildren();
+    if (had) el.querySelector<HTMLElement>(`[data-act="${s.dataset.from}"]`)?.focus();
+  };
   let restoring = false; // reopening what was open: nothing takes focus
   // What the name, description and icon fields edit.
   const target =
@@ -453,7 +465,8 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
       const dom = d.addBranch;
       return void run(`branch:${dom}`, () => api.addBranch(node.opId, dom)).then((ok) => ok && clearSlot());
     }
-    if ("cancel" in d) return slot().replaceChildren();
+    if ("cancel" in d) return clearSlot();
+    if (d.act && !b.closest(".insp-slot")) slot().dataset.from = d.act;
     const pickList = (label: string, items: string) => {
       slot().dataset.slot = d.act;
       slot().innerHTML = `<div class="insp-list insp-pick" role="group" aria-label="${label}">${items}<button class="text-btn" data-cancel>Cancel</button></div>`;
@@ -489,7 +502,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
             }
             throw new Said(msg); // the form shows it as is, names resolved
           }),
-        }, (node as { branchId: string }).branchId);
+        }, (node as { branchId: string }).branchId, clearSlot);
       case "add-dom": {
         const used = new Set(tax.branches.filter((x) => x.operationId === target!.id).map((x) => x.domainId));
         return pickList("Add a domain", tax.domains
@@ -511,6 +524,12 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
       .join("")}<p class="insp-err" role="alert"></p><div class="tx-actions"><button class="fr-btn">${ok}</button><button type="button" class="text-btn" data-cancel>Cancel</button></div></form>`;
     if (!restoring) slot().querySelector<HTMLInputElement>("input")!.focus();
   }
+  el.onkeydown = (e) => {
+    if (e.key !== "Escape" || e.isComposing || !(e.target as Element).closest(".insp-slot")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearSlot();
+  };
   let submitting = false;
   el.onsubmit = (e) => {
     const f = (e.target as Element).closest<HTMLFormElement>("form[data-form]");

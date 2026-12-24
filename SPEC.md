@@ -137,7 +137,7 @@ These are the fixes from the AGY round, built into the score:
 - **Same operation × domain.** Each branch the reference is tagged under is its own entry, weighted 0.3. It is matched on the tag's recorded `branchId`, so it is never ambiguous in the DAG.
 - **Same operation only**, including partial tags. **Weight 0.** Nearly everything "stands out", so counting it would make everything look related.
 - **Normalisation: cosine similarity** (changed after AGY's review). Each reference becomes a vector with one entry per technique (its IDF weight) and one per branch (0.3), and the score is the cosine of the two vectors. Dividing by the smaller tag set, as an earlier draft did, let a 1-tag reference score 1.0 against a 6-tag reference; cosine scores that pair at about 0.4.
-- **Links drawn by the artist.** Always shown, and listed first. They are not mixed into the score.
+- **Links drawn by the artist.** Always shown, and listed first. They are not mixed into the score. One exception (2026-12-24): under "Show only this board", a link to a picture that is not on the board is only counted, because the board may be on a client's screen.
 - **Settings.** Strong defaults, with no sliders in the UI. The weights live in a constants file.
 
 The score drives the ranked "Related" list, the Galaxy clustering and the edge thickness.
@@ -156,7 +156,7 @@ The default view on launch is the **Reference view**, once the library has any r
 | **Galaxy** | See the whole library's shape | A force layout driven by the correlation scores, so clusters mean something. Edges appear only on hover or selection, which keeps it from turning into a hairball. |
 | **Radial** | A different look at one operation | A thin layout mode over the same graph, not a separate system. |
 | **Library** | Triage and manage references | One grid with four lists: Inbox (untagged), All, Trash and the matches of a search. Keyboard-driven tagging (§6); one selection model for bulk tagging, boards, details and Trash (artist update, 2026-12-23). |
-| **Boards** | Working sets for a piece | A named subset, "Show only this board", "Present" (full screen, one at a time) and "Export board to folder" (a new dated folder each time). |
+| **Boards** | Working sets for a piece | A named subset, "Show only this board" (since 2026-12-24 it limits every view and list but the Trash, and stays on after a restart until "Show all"), "Present" (full screen, one at a time) and "Export board to folder" (a new dated folder each time). |
 | **Lightbox** | Study the pixels | Full resolution, zoom, value toggle, region overlays. |
 | **Intro card** | First impression | Plays once on first launch and can be replayed from a menu. Any key or click skips it. It uses our own identity. |
 

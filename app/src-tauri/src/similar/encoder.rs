@@ -24,6 +24,8 @@ pub trait Embedder: Send + Sync {
 
 #[derive(Debug)]
 pub enum LoadError {
+    /// The ORT library's file is not there.
+    NoLib(String),
     /// The ORT library or its environment.
     Lib(String),
     /// The .onnx files, the tokenizer or the layout.
@@ -99,6 +101,9 @@ fn environment(ort_lib: &Path) -> Result<&'static Environment, LoadError> {
             "not an absolute path: {}",
             ort_lib.display()
         )));
+    }
+    if !ort_lib.is_file() {
+        return Err(LoadError::NoLib(ort_lib.display().to_string()));
     }
     // B4: Windows only searches ort/ for onnxruntime.dll's own dependencies when the DLL is
     // loaded this way first. Harmless since the G9 ruling (the VC++ runtime is the system's).
@@ -407,7 +412,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope").join("onnxruntime.dll");
         let r = SiglipEncoder::load(&missing, dir.path(), &SIGLIP_B16_Q8, 2);
-        assert!(matches!(r, Err(LoadError::Lib(_))), "{:?}", r.err());
+        assert!(matches!(r, Err(LoadError::NoLib(_))), "{:?}", r.err());
         // A bare name would let Windows pick System32's own ORT: refused before loading anything.
         let r = SiglipEncoder::load(Path::new("onnxruntime.dll"), dir.path(), &SIGLIP_B16_Q8, 2);
         assert!(matches!(r, Err(LoadError::Lib(_))), "{:?}", r.err());

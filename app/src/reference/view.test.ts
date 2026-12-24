@@ -128,6 +128,10 @@ function fakeApi(): Api {
     emptyTrash: vi.fn(),
     addRepeats: vi.fn(),
     cropReference: vi.fn(),
+    moveRegion: vi.fn(),
+    showMenu: vi.fn(async () => {}),
+    setTyping: vi.fn(async () => {}),
+    stayOpen: vi.fn(async () => {}),
     findDuplicates: vi.fn(),
     mergeReferences: vi.fn(),
     lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 300, height: 400, originalWidth: 300, originalHeight: 400, alpha: false })),
@@ -153,7 +157,7 @@ function fakeApi(): Api {
     appVersion: vi.fn(async () => "1.0.0"),
     noticesPath: vi.fn(async () => "C:/Horus/THIRD_PARTY_NOTICES.md"),
     openPath: vi.fn(async () => {}),
-    verifyImageFiles: vi.fn(async () => ({ changed: [], checked: 0, total: 0 })),
+    verifyImageFiles: vi.fn(async () => ({ changed: [], missing: [], checked: 0, total: 0 })),
     cancelVerify: vi.fn(async () => {}),
     onVerifyProgress: vi.fn(async () => () => {}),
     onImportProgress: vi.fn(async () => () => {}),
@@ -258,7 +262,7 @@ describe("Reference view", () => {
 
   it("t12: the tabs and what names them are in plain words", () => {
     expect([...document.querySelectorAll(".m-tab")].map((t) => t.firstChild!.textContent!.trim())).toEqual(["Tags", "Related", "Links"]);
-    expect($("#pane-callouts .filter-by").getAttribute("aria-label")).toBe("Filter the Related list by Silhouette");
+    expect($("#pane-callouts .filter-by").getAttribute("aria-label")).toBe("Filter by this: Silhouette"); // the words on it come first (E2-4)
   });
 
   it("shows the link count on the Links tab", () => {
@@ -289,25 +293,6 @@ describe("Reference view", () => {
   it("toggles Value view once per v key", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "v" }));
     expect(document.querySelector<HTMLInputElement>("#value")!.checked).toBe(true);
-  });
-
-  it("Import images calls importPaths, applies its change and summarises (no reopen)", async () => {
-    vi.mocked(api.pickImages).mockResolvedValueOnce(["C:/in/x.jpg", "C:/in/y.psd"]);
-    const D = ref("d", "Plate D", []);
-    vi.mocked(api.importPaths).mockResolvedValueOnce(
-      imported([D], [["C:/in/y.psd", { kind: "unsupported", detail: "unrecognised file type" }]]),
-    );
-    document.querySelector<HTMLButtonElement>('[data-import="files"]')!.click();
-    await settle();
-    expect(api.importPaths).toHaveBeenCalledWith(["C:/in/x.jpg", "C:/in/y.psd"]);
-    expect(api.openLibrary).not.toHaveBeenCalled();
-    expect(store.refs.has("d")).toBe(true);
-    expect(store.canUndo).toBe(true); // the import is an undo step
-    expect(document.querySelector("#lib-count")?.textContent).toBe("4 references");
-    const notice = document.querySelector<HTMLElement>("#import-notice")!;
-    expect(notice.hidden).toBe(false);
-    expect(notice.textContent).toContain("Added 1 to the Inbox · 1 file skipped");
-    expect(notice.textContent).toContain("y.psd not a type Horus reads");
   });
 
   it("ignores a search response that arrives after the field was cleared", async () => {
@@ -356,13 +341,15 @@ describe("Reference view", () => {
     expect($("#ref-id").textContent).toBe("c");
     store.apply({ ...none, removed: ["c"] }); // then the empty state
     await settle();
-    expect($("#pane-callouts").textContent).toContain("No references yet.");
+    for (const pane of ["#pane-callouts", "#pane-ranked", "#pane-links"]) expect($(pane).textContent).toBe("No pictures yet. Drop, paste or open a folder to add references."); // S3-1
+    expect([...document.querySelectorAll<HTMLButtonElement>(".lab-actions button")].every((b) => b.disabled)).toBe(true);
     expect($("#plate").innerHTML).toBe("");
     expect($("#ref-id").textContent).toBe("");
     expect($("#lib-count").textContent).toBe("0 references");
     store.apply({ ...none, references: [B] }); // an undo brings one back
     await settle();
     expect($("#ref-id").textContent).toBe("b");
+    expect([...document.querySelectorAll<HTMLButtonElement>(".lab-actions button")].some((b) => b.disabled)).toBe(false);
   });
 
   it("reset_switches_library", async () => {
@@ -442,7 +429,7 @@ describe("Reference view", () => {
     n.querySelector("[data-body]")!.innerHTML = `<p>1 image file has changed. <button type="button" data-show-refs="b gone">Show them</button></p>`;
     n.hidden = false;
     $<HTMLButtonElement>("[data-show-refs]").click();
-    expect($("#pane-ranked").textContent).toContain("Changed since added");
+    expect($("#pane-ranked").textContent).toContain("Changed or missing image files");
     expect([...document.querySelectorAll<HTMLElement>("#pane-ranked .row:not(.linked)")].map((r) => r.dataset.go)).toEqual(["b"]);
   });
 
@@ -541,9 +528,13 @@ describe("Reference view", () => {
     vi.mocked(api.trashReferences).mockResolvedValue(gone);
     vi.mocked(api.restoreReferences).mockResolvedValue({ ...none, references: [B] });
     $<HTMLButtonElement>(".lab-actions .trash-open").click();
+    const ask = $("[role=alertdialog]"); // as the Library asks (O5-3)
+    expect(ask.textContent).toContain("It is on Harbour <i> and will leave that board.");
+    expect(api.trashReferences).not.toHaveBeenCalled();
+    ask.querySelector<HTMLButtonElement>("[data-yes]")!.click();
     await settle();
     expect(api.trashReferences).toHaveBeenCalledWith(["b"]);
-    expect($("#import-notice").textContent).toContain("Moved “Plate B” to the Trash. It is off the board “Harbour <i>” too.");
+    expect($("#import-notice").textContent).toContain("Moved “Plate B” to the Trash.");
     expect($('.cell[data-level="ref"] [data-v]').textContent).toBe("Plate A"); // where the artist came from
     $<HTMLButtonElement>("#import-notice [data-restore]").click();
     await settle();
@@ -1036,7 +1027,7 @@ describe("Reference view", () => {
     await settle();
     vi.mocked(api.related).mockClear();
     const q = $<HTMLInputElement>("#q");
-    vi.mocked(api.search).mockResolvedValue(found([{ kind: "reference", id: "b" }]));
+    vi.mocked(api.search).mockResolvedValue(found([{ kind: "reference", id: "b", field: "title" }]));
     q.value = "plate b";
     q.dispatchEvent(new Event("input"));
     await settle();
@@ -1078,6 +1069,7 @@ describe("Reference view", () => {
     store.apply({ ...none, references: [ref("u", "Plate U", [tag("u1", "sequence", "rhythm", "sequence-x")])] });
     await settle();
     expect($("#pane-ranked").textContent).toContain("Plate U"); // U is now in S.ranked
+    expect($('#pane-ranked .row[data-go="u"] .sc').textContent).toBe(""); // it matches, but shares nothing: no "0.00"
     // U loses the filtered technique: it shares nothing with the focus, but it was ranked
     store.apply({ ...none, references: [ref("u", "Plate U", [tag("u1", "infer")])] });
     await settle();
@@ -1110,9 +1102,12 @@ describe("Reference view", () => {
     expect($("#ref-id").textContent).toBe("a");
   });
 
-  it("view_keys_sleep_while_another_view_shows", () => {
+  it("view_keys_sleep_while_another_view_shows, all but V: Value view is one switch for every view", () => {
     document.body.dataset.view = "inbox";
-    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true }));
+    const v = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true }));
+    v();
+    expect($<HTMLInputElement>("#value").checked).toBe(true);
+    v();
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "t", bubbles: true }));
     delete document.body.dataset.view;
     expect($<HTMLInputElement>("#value").checked).toBe(false);
@@ -1200,7 +1195,7 @@ describe("Reference view", () => {
   });
 
   it("s3: choosing a result leaves the search box, so the next key is a shortcut", async () => {
-    await searchFor("plate b", [{ kind: "reference", id: "b" }]);
+    await searchFor("plate b", [{ kind: "reference", id: "b", field: "title" }]);
     press("Enter");
     await settle();
     expect(document.activeElement).not.toBe($("#q"));
@@ -1227,18 +1222,18 @@ describe("Reference view", () => {
   });
 
   it("d3 d9: the Reference view gives search its board, and says which field matched", async () => {
-    store.apply({ ...none, references: [{ ...B, creator: "Claude Monet", folder: "Harbour/night" }], boards: [{ id: "bd", name: "Night", referenceIds: ["b"] }] });
+    store.apply({ ...none, references: [{ ...B, creator: "Claude Monet", folder: "Harbour/night", note: "Gulls at dusk" }], boards: [{ id: "bd", name: "Night", referenceIds: ["b"] }] });
     store.setScope("bd");
-    await searchFor("monet", [{ kind: "reference", id: "b" }]);
+    await searchFor("monet", [{ kind: "reference", id: "b", field: "creator" }]);
     expect(api.search).toHaveBeenLastCalledWith("monet", "bd");
     const why = () => $('#q-results li[data-r="b"] small').textContent;
     expect(why()).toBe("artist: Claude Monet");
-    await searchFor("harbour", [{ kind: "reference", id: "b" }]);
+    await searchFor("harbour", [{ kind: "reference", id: "b", field: "folder" }]);
     expect(why()).toBe("folder: Harbour/night");
-    await searchFor("plate b", [{ kind: "reference", id: "b" }]);
+    await searchFor("plate b", [{ kind: "reference", id: "b", field: "title" }]);
     expect(why()).toBe("title");
-    await searchFor("sil", [SIL, { kind: "reference", id: "b" }]);
-    expect(why()).toBe("tagged Silhouette");
+    await searchFor("gulls", [SIL, { kind: "reference", id: "b", field: "note" }]);
+    expect(why()).toBe("note: Gulls at dusk");
   });
 
   it("t4: a tag chip and its region box light each other", () => {
@@ -1268,7 +1263,7 @@ describe("Reference view", () => {
       expect(document.querySelector(panel)).toBeNull();
       expect($("#pane-ranked").hidden).toBe(false);
       press(k);
-      await searchFor("plate a", [{ kind: "reference", id: "a" }]); // the picture already open
+      await searchFor("plate a", [{ kind: "reference", id: "a", field: "title" }]); // the picture already open
       $('#q-results li[data-r="a"]').click();
       expect(document.querySelector(panel)).toBeNull();
     }
@@ -1292,15 +1287,6 @@ describe("notices", () => {
     expect(notice.querySelector("b")).toBeNull();
     document.querySelector<HTMLButtonElement>("#import-dismiss")!.click();
     expect(notice.hidden).toBe(true);
-
-    // An import no longer reopens the library (B4): the notice shows its own summary.
-    vi.mocked(api.pickImages).mockResolvedValueOnce(["C:/in/x.jpg"]);
-    vi.mocked(api.importPaths).mockResolvedValueOnce(imported([ref("d", "Plate D", [])]));
-    document.querySelector<HTMLButtonElement>('[data-import="files"]')!.click();
-    await settle();
-    expect(notice.hidden).toBe(false);
-    expect(notice.textContent).toContain("Added 1 to the Inbox");
-    expect(api.openLibrary).not.toHaveBeenCalled();
     view.destroy();
   });
 
@@ -1400,6 +1386,23 @@ describe("links you draw", () => {
     const ids = [...document.querySelectorAll<HTMLElement>("#pane-ranked .row")].map((r) => r.dataset.go);
     expect(ids).toEqual(["c", "b"]);
     expect($("#pane-ranked .row.linked").textContent).toContain("0.50");
+  });
+
+  it("Related is one Tab stop, and the arrow keys go through it (E1-6)", async () => {
+    await mount();
+    const rows = () => [...document.querySelectorAll<HTMLElement>("#pane-ranked .row")];
+    const press = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    $('.m-tab[data-pane="ranked"]').click();
+    expect(rows().map((r) => r.tabIndex)).toEqual([0, -1]);
+    rows()[0].focus();
+    press("ArrowDown");
+    expect([document.activeElement, ...rows().map((r) => r.tabIndex)]).toEqual([rows()[1], -1, 0]);
+    press("ArrowDown"); // the last one
+    expect(document.activeElement).toBe(rows()[1]);
+    press("Home");
+    expect([document.activeElement, ...rows().map((r) => r.tabIndex)]).toEqual([rows()[0], 0, -1]);
+    press("End");
+    expect(document.activeElement).toBe(rows()[1]);
   });
 
   it("keeps 'Linked by you' under a technique filter", async () => {
@@ -1539,7 +1542,7 @@ describe("links you draw", () => {
       expect(document.querySelector(".link-editor")).not.toBeNull();
     });
 
-    it("dropping on the focus itself opens nothing", async () => {
+    it("dropping on the focus itself opens nothing, and says why (F10-1)", async () => {
       await mount();
       const handle = $(".lab-actions .link-handle");
       const self = document.createElement("div");
@@ -1550,6 +1553,14 @@ describe("links you draw", () => {
       fire(handle, "pointermove", 200, 120);
       fire(handle, "pointerup", 200, 120);
       expect(document.querySelector(".link-editor")).toBeNull();
+      expect($("#import-notice").textContent).toContain("A reference can't link to itself.");
+      $("#import-dismiss").click();
+      await new Promise((r) => setTimeout(r, 0));
+      document.elementFromPoint = vi.fn(() => $("#plate")); // the picture on the grey card is the same one
+      fire(handle, "pointerdown", 10, 10);
+      fire(handle, "pointermove", 200, 120);
+      fire(handle, "pointerup", 200, 120);
+      expect($("#import-notice").hidden).toBe(false);
     });
 
     it("registers no dragstart listener anywhere", async () => {
@@ -1585,20 +1596,25 @@ describe("board scope in the Reference view", () => {
     await settle();
   };
 
-  it("Ranked keeps only members; a linked non-member stays, marked Not on this board", async () => {
+  it("Ranked and Links keep only members; a link to another picture is only counted (P10-6)", async () => {
     await scope(["a"]);
     expect(document.querySelector('#pane-ranked .row:not(.linked)[data-go="b"]')).toBeNull();
-    const linked = $('#pane-ranked .row.linked[data-go="c"]');
-    expect(linked.textContent).toContain("Not on this board");
     expect($("#pane-ranked .pane-note").textContent).toContain("0 related");
+    for (const pane of ["#pane-ranked", "#pane-links"]) {
+      expect(document.querySelector(`${pane} [data-go="c"]`)).toBeNull();
+      expect($(pane).textContent).toContain("1 link to a picture that is not on this board.");
+      expect($(pane).textContent).not.toContain("Plate C");
+      expect($(pane).textContent).not.toContain("same mood"); // nor the reason typed for it
+    }
     await scope(["a", "b", "c"]);
     expect(document.querySelector('#pane-ranked .row:not(.linked)[data-go="b"]')).not.toBeNull();
-    expect($('#pane-ranked .row.linked[data-go="c"]').textContent).not.toContain("Not on this board");
+    expect($('#pane-ranked .row.linked[data-go="c"]').textContent).toContain("Plate C");
+    expect($("#pane-links").textContent).not.toContain("not on this board");
   });
 
   it("search reference hits keep only members", async () => {
     await scope(["a"]);
-    vi.mocked(api.search).mockResolvedValueOnce(found([{ kind: "reference", id: "b" }, { kind: "reference", id: "a" }]));
+    vi.mocked(api.search).mockResolvedValueOnce(found([{ kind: "reference", id: "b", field: "title" }, { kind: "reference", id: "a", field: "title" }]));
     const q = $<HTMLInputElement>("#q");
     q.value = "plate";
     q.dispatchEvent(new Event("input"));
@@ -1607,19 +1623,49 @@ describe("board scope in the Reference view", () => {
     expect(hits).toEqual(["a"]);
   });
 
-  it("a focused non-member stays focused and shows the Not on this board chip", async () => {
+  it("shows a picture of the board in place of one that is not on it (P10-4); one opened all the same says so", async () => {
     expect($("#lab .off-board").hidden).toBe(true);
     await scope(["b"]);
-    expect($("#ref-id").title).toBe("a"); // still focused
+    expect($("#ref-id").title).toBe("b");
+    expect($("#lab .off-board").hidden).toBe(true);
+    view.show("a"); // a duplicate's Show, say
+    await settle();
     expect($("#lab .off-board").hidden).toBe(false);
     store.setScope(null);
     await settle();
     expect($("#lab .off-board").hidden).toBe(true);
   });
 
+  it("an empty board shows no picture at all, and Show all comes back to the one before (P10-6)", async () => {
+    expect($("#lib-count").textContent).toBe("3 references");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true }));
+    await scope([]);
+    expect([$("#plate").innerHTML, $("#ref-id").title, $("#lib-count").textContent]).toEqual(["", "", "0 references"]);
+    expect($("#pane-callouts").textContent).toBe("The board “Harbour” has no pictures yet. Show all pictures");
+    expect($("[data-scope-clear]")).not.toBeNull();
+    expect(document.querySelector(".board-menu")).toBeNull(); // it was for the picture that left
+    store.setScope(null);
+    await settle();
+    expect([$("#ref-id").title, $("#lib-count").textContent]).toEqual(["a", "3 references"]);
+  });
+
+  it("a search row says only the reason of a link inside the board (P10-6)", async () => {
+    const [link] = store.links;
+    store.apply({ ...none, links: [...store.links, { ...link, id: "L2", fromRef: "a", toRef: "b", why: "for the rival" }] });
+    await scope(["a", "c"]);
+    vi.mocked(api.search).mockResolvedValueOnce(found([{ kind: "reference", id: "a", field: "link" }]));
+    const q = $<HTMLInputElement>("#q");
+    q.value = "for mood";
+    q.dispatchEvent(new Event("input"));
+    await settle();
+    expect($('#q-results [data-r="a"]').textContent).toContain("your link: same mood");
+  });
+
   // ---------- fix round 1 (C1, S1): board Changes reach the Reference view ----------
   it("C1: deleting the scoped board through a Change restores Ranked and drops the chip", async () => {
     await scope(["b"]);
+    view.show("a");
+    await settle();
     expect($("#lab .off-board").hidden).toBe(false);
     store.apply({ ...none, boards: [] }); // a delete (or an undo of the creation): the store clears the scope
     await settle();
@@ -1630,6 +1676,9 @@ describe("board scope in the Reference view", () => {
 
   it("C1: putting the focus on the scoped board through a Change drops the chip", async () => {
     await scope(["b"]);
+    view.show("a");
+    await settle();
+    expect($("#lab .off-board").hidden).toBe(false);
     store.apply({ ...none, boards: [{ id: "h", name: "Harbour", referenceIds: ["b", "a"] }] });
     await settle();
     expect($("#lab .off-board").hidden).toBe(true);

@@ -6,7 +6,8 @@ use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
-/// Over IPC: `{"kind":"technique","id","operationId","count"}` or `{"kind":"reference","id"}`.
+/// Over IPC: `{"kind":"technique","id","operationId","count"}` or
+/// `{"kind":"reference","id","field"}`.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(
     tag = "kind",
@@ -21,7 +22,24 @@ pub enum Hit {
     },
     Reference {
         id: String,
+        field: Field,
     },
+}
+
+/// Where a reference holds the words, the most telling first: a picture by Dürer comes before
+/// one whose note mentions him.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub enum Field {
+    Title,
+    Creator,
+    Folder,
+    Year,
+    Credit,
+    Source,
+    Note,
+    /// The why of one of its links.
+    Link,
 }
 
 /// Over IPC (api.ts `SearchResult`).
@@ -51,11 +69,44 @@ const MIN_SPACED_CHARS: usize = 4;
 const ONE_SLIP_CHARS: usize = 5;
 const TWO_SLIPS_CHARS: usize = 8;
 
-/// NFC, lowercase, every run of non-alphanumeric characters to one space, trimmed.
+/// Left out when nothing fits with them: "the Hokusai with the wave".
+const SMALL_WORDS: [&str; 36] = [
+    "a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "the", "to", "with", //
+    "avec", "de", "des", "du", "et", "la", "le", "les", "par", //
+    "das", "dem", "den", "der", "die", "mit", "und", "von", //
+    "con", "del", "el", "las", "los", "y",
+];
+
+/// British to American, so both find the same.
+const SPELLINGS: [(&str, &str); 4] = [
+    ("colour", "color"),
+    ("grey", "gray"),
+    ("centred", "centered"),
+    ("centre", "center"),
+];
+
+/// Letters that are not a plain letter with an accent.
+fn plain_letter(c: char) -> &'static str {
+    match c {
+        'ß' => "ss",
+        'æ' => "ae",
+        'œ' => "oe",
+        'ø' => "o",
+        'ł' => "l",
+        'đ' | 'ð' => "d",
+        'þ' => "th",
+        'ı' => "i",
+        _ => "",
+    }
+}
+
+/// Lowercase without accents, in one spelling, every run of non-alphanumeric characters to one
+/// space, trimmed: not every keyboard has an É. Only accents go (U+0300 to U+036F), never the
+/// marks that make another letter in Japanese or Hindi.
 pub fn normalise(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
     // Nearly every field is plain ASCII, and search reads all of them on every keystroke.
     if s.is_ascii() {
-        let mut out = String::with_capacity(s.len());
         for w in s.split(|c: char| !c.is_ascii_alphanumeric()) {
             if !w.is_empty() && !out.is_empty() {
                 out.push(' ');
@@ -63,13 +114,25 @@ pub fn normalise(s: &str) -> String {
             out.push_str(w);
         }
         out.make_ascii_lowercase();
-        return out;
+    } else {
+        let s = s.to_lowercase();
+        let accent = |c: &char| ('\u{300}'..='\u{36f}').contains(c);
+        for c in s.nfd().filter(|c| !accent(c)).nfc() {
+            match plain_letter(c) {
+                "" if c.is_alphanumeric() => out.push(c),
+                "" if out.ends_with(' ') || out.is_empty() => {}
+                "" => out.push(' '),
+                plain => out.push_str(plain),
+            }
+        }
+        out.truncate(out.trim_end().len());
     }
-    let s = s.nfc().collect::<String>().to_lowercase();
-    s.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    for (british, american) in SPELLINGS {
+        if out.contains(british) {
+            out = out.replace(british, american);
+        }
+    }
+    out
 }
 
 /// `phrase` appears in `hay` as whole words. Both are already normalised.
@@ -194,26 +257,39 @@ impl Query {
     }
 }
 
-/// Everything the artist can find a reference by, normalised: the title first, then its folder,
-/// creator, credit, year, source, note and the whys of its links.
-fn fields(r: &Reference, whys: &[&str]) -> Vec<String> {
+/// Everything the artist can find a reference by, normalised.
+fn fields(r: &Reference, whys: &[&str]) -> Vec<(Field, String)> {
     let site = r.source_url.as_deref().map(|u| {
         let u = u.split_once("://").map_or(u, |(_, rest)| rest);
         u.strip_prefix("www.").unwrap_or(u)
     });
     let more = [
-        r.folder.as_deref(),
-        r.creator.as_deref(),
-        r.credit.as_deref(),
-        r.year.as_deref(),
-        site,
-        r.note.as_deref(),
+        (Field::Title, Some(r.title.as_str())),
+        (Field::Creator, r.creator.as_deref()),
+        (Field::Folder, r.folder.as_deref()),
+        (Field::Year, r.year.as_deref()),
+        (Field::Credit, r.credit.as_deref()),
+        (Field::Source, site),
+        (Field::Note, r.note.as_deref()),
     ];
-    let more = more.into_iter().flatten().chain(whys.iter().copied());
-    std::iter::once(r.title.as_str())
-        .chain(more)
-        .map(normalise)
+    let more = more.into_iter().filter_map(|(f, s)| Some((f, s?)));
+    more.chain(whys.iter().map(|w| (Field::Link, *w)))
+        .map(|(f, s)| (f, normalise(s)))
         .collect()
+}
+
+/// How a reference stands among those found, best first: a real match, not another form of the
+/// words or the words here and there; then who and what it is, facts about it, and what the
+/// artist wrote.
+type Rank = (bool, u8, Fit, Field);
+
+fn rank(fit: Fit, field: Field) -> Rank {
+    let kind = match field {
+        Field::Title | Field::Creator => 0,
+        Field::Folder | Field::Year | Field::Credit | Field::Source => 1,
+        Field::Note | Field::Link => 2,
+    };
+    (fit >= Fit::Apart, kind, fit, field)
 }
 
 /// Idea search, run on every keystroke. The query and every field are `normalise`d first. With
@@ -230,45 +306,65 @@ fn fields(r: &Reference, whys: &[&str]) -> Vec<String> {
 /// matched one. Otherwise it is the operation the library tags it under most, and failing
 /// that, the first operation it sits under in taxonomy order. Techniques are ranked by fit
 /// (the name before a synonym), then description words, then operation only; then by how many
-/// references are tagged with them; ties keep taxonomy order. References are ranked by fit, a
-/// title before the other fields; ties keep library order.
+/// references are tagged with them; ties keep taxonomy order. References are ordered by `Rank`;
+/// ties keep library order.
 ///
-/// Only when nothing at all matches are the words replaced by their closest spelling in the
-/// library and the taxonomy, and `corrected` says so.
+/// Only when nothing at all matches are the `SMALL_WORDS` left out, and if that finds nothing
+/// either, the others replaced by their closest spelling in the library and the taxonomy.
+/// `corrected` says so.
 pub fn search(tax: &Taxonomy, data: &LibraryData, q: &str, board: Option<&Board>) -> SearchResult {
     let q = normalise(&q.chars().take(MAX_QUERY_CHARS).collect::<String>());
-    if q.chars().count() < MIN_QUERY_CHARS {
+    // One character of a script without spaces is a word of its own.
+    if q.chars().count() < MIN_QUERY_CHARS && !q.chars().any(unspaced) {
         return SearchResult::default();
     }
     let members: Option<HashSet<&str>> =
         board.map(|b| b.reference_ids.iter().map(String::as_str).collect());
-    let shown = |r: &&Reference| members.as_ref().is_none_or(|m| m.contains(r.id.as_str()));
-    let refs: Vec<&Reference> = data.references.iter().filter(shown).collect();
+    let on = |id: &str| members.as_ref().is_none_or(|m| m.contains(id));
+    let refs = data.references.iter().filter(|r| on(&r.id));
+    let refs: Vec<&Reference> = refs.collect();
     let mut whys: HashMap<&str, Vec<&str>> = HashMap::new();
     for l in &data.links {
+        // Words about a picture that is not on the board are not the board's.
+        if !(on(&l.from_ref) && on(&l.to_ref)) {
+            continue;
+        }
         for end in [&l.from_ref, &l.to_ref] {
             whys.entry(end).or_default().push(&l.why);
         }
     }
-    let texts: Vec<Vec<String>> = refs
+    let texts: Vec<Vec<(Field, String)>> = refs
         .iter()
         .map(|r| fields(r, whys.get(r.id.as_str()).map_or(&[], Vec::as_slice)))
         .collect();
-    let found = matches(tax, &refs, &texts, &q);
-    if found.techniques > 0 || !found.references.is_empty() {
-        return found;
-    }
-    let Some(better) = closest(tax, &texts, &q) else {
-        return found;
+    let ask = |q: &str| {
+        let found = matches(tax, &refs, &texts, q);
+        (found.techniques > 0 || !found.references.is_empty()).then_some(found)
     };
-    let mut again = matches(tax, &refs, &texts, &better);
-    if again.techniques > 0 || !again.references.is_empty() {
-        again.corrected = Some(better);
+    if let Some(found) = ask(&q) {
+        return found;
     }
-    again
+    let again = |better: String| {
+        let mut found = ask(&better)?;
+        found.corrected = Some(better);
+        Some(found)
+    };
+    let big = q.split(' ').filter(|w| !SMALL_WORDS.contains(w));
+    let big = big.collect::<Vec<_>>().join(" ");
+    let words = if big.is_empty() { &q } else { &big };
+    let without = (*words != q).then(|| words.clone());
+    let found = without.and_then(again);
+    found
+        .or_else(|| closest(tax, &texts, words).and_then(again))
+        .unwrap_or_default()
 }
 
-fn matches(tax: &Taxonomy, refs: &[&Reference], texts: &[Vec<String>], q: &str) -> SearchResult {
+fn matches(
+    tax: &Taxonomy,
+    refs: &[&Reference],
+    texts: &[Vec<(Field, String)>],
+    q: &str,
+) -> SearchResult {
     let query = Query::new(q);
     let field = |s: &str| {
         let s = normalise(s);
@@ -355,22 +451,23 @@ fn matches(tax: &Taxonomy, refs: &[&Reference], texts: &[Vec<String>], q: &str) 
     techs.sort_by_key(|t| t.0); // stable: ties keep taxonomy order
 
     let each: Vec<Query> = q.split(' ').map(Query::new).collect();
-    let mut found: Vec<((Fit, bool), &str)> = vec![];
+    let mut found: Vec<(Rank, &str)> = vec![];
     for (r, texts) in refs.iter().zip(texts) {
-        let fits = texts.iter().enumerate();
-        let best = fits.filter_map(|(i, s)| Some((query.fit(s)?, i > 0))).min();
+        let fits = texts.iter();
+        let fits = fits.filter_map(|(field, s)| Some(rank(query.fit(s)?, *field)));
+        // Each word somewhere: as good as the least telling place that one of them needs.
         let apart = || {
-            let all = each.len() > 1
-                && each.iter().all(|w| {
-                    texts
-                        .iter()
-                        .any(|s| w.fit(s).is_some_and(|f| f <= Fit::Form))
-                });
-            all.then_some((Fit::Apart, true))
+            let place = |w: &Query| {
+                let has = |s: &str| w.fit(s).is_some_and(|f| f <= Fit::Form);
+                let here = texts.iter().filter(|(_, s)| has(s));
+                here.map(|(field, _)| *field).min()
+            };
+            let all: Option<Vec<Field>> = each.iter().map(place).collect();
+            Some(rank(Fit::Apart, all?.into_iter().max()?))
         };
-        let best = match best {
-            Some(b) if b.0 < Fit::Apart => Some(b),
-            b => apart().or(b),
+        let best = match fits.min() {
+            Some(b) if b.2 < Fit::Apart => Some(b),
+            b => apart().filter(|_| each.len() > 1).or(b),
         };
         found.extend(best.map(|b| (b, r.id.as_str())));
     }
@@ -378,7 +475,10 @@ fn matches(tax: &Taxonomy, refs: &[&Reference], texts: &[Vec<String>], q: &str) 
 
     let techniques = techs.len();
     let first = found.iter().take(MAX_REFERENCES);
-    let first = first.map(|(_, id)| Hit::Reference { id: id.to_string() });
+    let first = first.map(|(rank, id)| Hit::Reference {
+        id: id.to_string(),
+        field: rank.3,
+    });
     SearchResult {
         techniques,
         hits: techs
@@ -395,7 +495,7 @@ fn matches(tax: &Taxonomy, refs: &[&Reference], texts: &[Vec<String>], q: &str) 
 /// The query with each word that is found nowhere replaced by the closest one that is. `None`
 /// when a word has no close one. A word with a digit in it is a number or a shot name: its
 /// neighbours are other shots, never a correction.
-fn closest(tax: &Taxonomy, texts: &[Vec<String>], q: &str) -> Option<String> {
+fn closest(tax: &Taxonomy, texts: &[Vec<(Field, String)>], q: &str) -> Option<String> {
     let names = tax.techniques.iter();
     let names = names.flat_map(|t| std::iter::once(&t.name).chain(&t.synonyms));
     let ops = tax
@@ -403,7 +503,9 @@ fn closest(tax: &Taxonomy, texts: &[Vec<String>], q: &str) -> Option<String> {
         .iter()
         .flat_map(|o| [&o.name, &o.plain_label]);
     let tax_words: Vec<String> = names.chain(ops).map(|s| normalise(s)).collect();
-    let all = tax_words.iter().chain(texts.iter().flatten());
+    let all = tax_words
+        .iter()
+        .chain(texts.iter().flatten().map(|(_, s)| s));
     // Sorted, so the first of two equally close words is always the same one.
     let vocabulary: BTreeSet<&str> = all.flat_map(|s| s.split(' ')).collect();
     let digit = |w: &str| w.contains(|c: char| c.is_ascii_digit());
@@ -578,8 +680,14 @@ mod tests {
         assert_eq!(
             hits,
             vec![
-                Hit::Reference { id: "r2".into() },
-                Hit::Reference { id: "r3".into() }
+                Hit::Reference {
+                    id: "r2".into(),
+                    field: Field::Link
+                },
+                Hit::Reference {
+                    id: "r3".into(),
+                    field: Field::Link
+                }
             ]
         );
     }
@@ -596,8 +704,12 @@ mod tests {
             serde_json::json!({"kind": "technique", "id": "chiaroscuro", "operationId": "differentiate", "count": 2})
         );
         assert_eq!(
-            serde_json::to_value(Hit::Reference { id: "r1".into() }).unwrap(),
-            serde_json::json!({"kind": "reference", "id": "r1"})
+            serde_json::to_value(Hit::Reference {
+                id: "r1".into(),
+                field: Field::Creator
+            })
+            .unwrap(),
+            serde_json::json!({"kind": "reference", "id": "r1", "field": "creator"})
         );
     }
 
@@ -626,7 +738,7 @@ mod tests {
     fn ref_ids(hits: &[Hit]) -> Vec<&str> {
         hits.iter()
             .filter_map(|h| match h {
-                Hit::Reference { id } => Some(id.as_str()),
+                Hit::Reference { id, .. } => Some(id.as_str()),
                 Hit::Technique { .. } => None,
             })
             .collect()
@@ -711,6 +823,10 @@ mod tests {
         assert_eq!(search(&seed(), &lib, "a"), vec![]);
         assert_eq!(search(&seed(), &lib, " a! "), vec![]);
         assert_eq!(ref_ids(&search(&seed(), &lib, "ab")), ["r1"]);
+        // S6-3: a script without spaces has words of one character.
+        let lib = refs_lib(vec![reference("r2", "神奈川沖浪裏 波", vec![])]);
+        assert_eq!(ref_ids(&search(&seed(), &lib, "波")), ["r2"]);
+        assert_eq!(ref_ids(&search(&seed(), &lib, "浪")), ["r2"]);
     }
 
     #[test]
@@ -960,6 +1076,19 @@ mod tests {
             matches!(&r.hits[0], Hit::Technique { count: 1, .. }),
             "{r:?}"
         );
+        // A link's words: only when both its pictures are on the board.
+        lib.links = [("r6", "r7", "same curve"), ("r7", "r0", "other client")]
+            .map(|(from, to, why)| crate::model::Link {
+                id: why.into(),
+                from_ref: from.into(),
+                to_ref: to.into(),
+                why: why.into(),
+            })
+            .into();
+        let hits = |q: &str| super::search(&seed(), &lib, q, Some(&board)).references;
+        assert_eq!(hits("same curve"), ["r6", "r7"]);
+        assert!(hits("other client").is_empty());
+        assert_eq!(found(&lib, "other client").references, ["r0", "r7"]);
     }
 
     #[test]
@@ -1026,7 +1155,91 @@ mod tests {
         assert_eq!(r.references, ["r3", "r2", "r1", "r4", "r0", "r5"]);
         let mut lib = lib_of(&["Harbour night", "Pier", "Harbour"]);
         lib.references[1].note = Some("harbour".into());
-        assert_eq!(found(&lib, "harbour").references, ["r2", "r1", "r0"]);
+        assert_eq!(found(&lib, "harbour").references, ["r2", "r0", "r1"]);
+    }
+
+    #[test]
+    fn who_made_it_comes_before_who_is_only_mentioned() {
+        let mut lib = lib_of(&[
+            "Young man",
+            "Harbour",
+            "Melencolia",
+            "Study",
+            "D\u{fc}rer's hare",
+        ]);
+        lib.references[0].note = Some("colours as in D\u{fc}rer".into());
+        lib.references[1].folder = Some("After D\u{fc}rer".into());
+        lib.references[2].creator = Some("Albrecht D\u{fc}rer".into());
+        let r = found(&lib, "durer");
+        assert_eq!(r.references, ["r4", "r2", "r1", "r0"]);
+        let places: Vec<Field> = r
+            .hits
+            .iter()
+            .filter_map(|h| match h {
+                Hit::Reference { field, .. } => Some(*field),
+                Hit::Technique { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            places,
+            [Field::Title, Field::Creator, Field::Folder, Field::Note]
+        );
+        // Here and there: as good as the least telling place that is needed.
+        lib.references[3].creator = Some("Hokusai".into());
+        lib.references[3].note = Some("a wave".into());
+        lib.references[0].title = "The wave".into();
+        lib.references[0].creator = Some("Hokusai".into());
+        assert_eq!(found(&lib, "hokusai wave").references, ["r0", "r3"]);
+    }
+
+    #[test]
+    fn accents_and_spelling_make_no_difference() {
+        for (a, b) in [
+            ("\u{c9}douard Manet", "Edouard  manet"),
+            ("G\u{e9}r\u{f4}me", "gerome"),
+            ("caf\u{e9}", "Cafe\u{301}"),
+            ("Stra\u{df}e", "strasse"),
+            ("S\u{f8}ren \u{c6}gidius", "soren aegidius"),
+            ("complementary colours", "Complementary-colors"),
+            ("greyscale, centred", "grayscale centered"),
+            ("city centre", "city center"),
+        ] {
+            assert_eq!(normalise(a), normalise(b));
+        }
+        // A mark that makes another letter stays: ga is not ka, nor is ki kaa.
+        assert_ne!(normalise("\u{304c}"), normalise("\u{304b}"));
+        assert_ne!(normalise("\u{915}\u{93f}"), normalise("\u{915}\u{93e}"));
+        assert_eq!(normalise("\u{304b}\u{3099}"), "\u{304c}");
+        assert_eq!(normalise(" \u{ab}\u{c9}t\u{e9}\u{bb} \u{2026}"), "ete");
+        for (q, id) in [
+            ("complementary colours", "complementary-pairing"),
+            ("warm colors", "warm-and-cool-split"),
+            ("selective colour", "saturation-blocking"),
+        ] {
+            assert!(
+                technique_ids(&search(&seed(), &empty(), q)).contains(&id),
+                "{q}"
+            );
+        }
+    }
+
+    #[test]
+    fn small_words_never_stop_a_search() {
+        let mut lib = lib_of(&["Under the Wave", "The Bedroom"]);
+        lib.references[0].creator = Some("Katsushika Hokusai".into());
+        lib.references[1].creator = Some("Vincent van Gogh".into());
+        for (q, id, corrected) in [
+            ("the Hokusai with the wave", "r0", Some("hokusai wave")),
+            ("wave by Hokusai", "r0", Some("wave hokusai")),
+            ("the bedroom by van Gogh", "r1", Some("bedroom van gogh")),
+            ("the bedrom by van Gogh", "r1", Some("bedroom van gogh")),
+            ("under the wave", "r0", None),
+        ] {
+            let r = found(&lib, q);
+            assert_eq!(r.references, [id], "{q}");
+            assert_eq!(r.corrected.as_deref(), corrected, "{q}");
+        }
+        assert_eq!(found(&lib, "with by").references, Vec::<String>::new());
     }
 
     #[test]

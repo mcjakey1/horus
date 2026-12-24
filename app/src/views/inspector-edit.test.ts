@@ -339,6 +339,23 @@ describe("inspector editing", () => {
     expect(opts.apply).toHaveBeenCalledTimes(1);
   });
 
+  it("Escape and Cancel close a small form and give the keyboard back to its button (E1-7)", () => {
+    render({ kind: "branch", id: "br:group.social" });
+    const opener = button(el, "+ Technique…")!;
+    const form = () => el.querySelector<HTMLFormElement>("form.tx-tech");
+    const heard = vi.fn();
+    document.body.addEventListener("keydown", heard);
+    opener.focus();
+    opener.click();
+    key(form()!.querySelector<HTMLInputElement>('[name="name"]')!, "Escape");
+    expect([form(), document.activeElement]).toEqual([null, opener]);
+    expect(heard).not.toHaveBeenCalled(); // the drawing behind keeps its selection
+    document.body.removeEventListener("keydown", heard);
+    opener.click();
+    button(form()!, "Cancel")!.click();
+    expect([form(), document.activeElement]).toEqual([null, opener]);
+  });
+
   it("a second click while a command is in flight sends nothing (one click, one undo step)", async () => {
     let finish!: (c: Change) => void;
     api.updateOperation.mockImplementationOnce(() => new Promise<Change>((r) => (finish = r)));

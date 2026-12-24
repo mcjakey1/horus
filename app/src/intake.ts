@@ -1,11 +1,12 @@
-// Intake (SPEC §2, §6.5, §9): drag-and-drop, paste and the Inbox's file pickers. Every route
+// Intake (SPEC §2, §6.5, §9): drag-and-drop, paste, and the file pickers of the Inbox and the
+// status bar. Every route waits in one queue, so a picture lands in the library it was meant for,
 // applies the import's Change to the store (B4) and ends in the same notice: "Added N to the
 // Inbox", an optional note field, and a row per duplicate (Show, or Merge its empty fields).
 // Intake never asks the artist to classify anything, and never fetches a URL.
 import type { DragDropEvent } from "@tauri-apps/api/webview";
 import type { Api, DupGroup, FieldPatch, IntakeMeta, ImportReport, ImportResult } from "./api";
 import { esc } from "./esc";
-import { clearOnUndo, IMPORTED, type Imported, importProgress, intakeHTML, markImport, nameAmong, stem } from "./importer";
+import { clearOnUndo, fileName, importProgress, intakeHTML, keptNote, markImport, nameAmong, noteSaved, type SavedNote, stem, summaryHTML } from "./importer";
 import { isTextEntry } from "./keys";
 import type { Store } from "./store";
 import { presetFrom } from "./tagging/model";
@@ -21,8 +22,8 @@ export type IntakeDeps = {
   /** Pictures that look the same as ones the library had: the artist reviews them side by side. */
   review?(groups: DupGroup[]): void;
 };
-/** `index`: its place in `report.duplicates`; `file`: the name it came with; `names`: both names with their file types, when only those tell them apart; `added`: "Add anyway" made it its own reference. */
-export type DupRow = { index: number; file: string; existingId: string; title: string; action: "show" | "merge"; fills: ("note" | "sourceUrl")[]; added: boolean; names?: [string, string] };
+/** `index`: its place in `report.duplicates`; `file`: the name it came with; `names`: both names with their file types, when only those tell them apart; `added`: "Add anyway" made it its own reference; `hidden`: "Show only this board" hides the existing one, so nothing is said of it (P10-6). */
+export type DupRow = { index: number; file: string; existingId: string; title: string; action: "show" | "merge"; fills: ("note" | "sourceUrl")[]; added: boolean; names?: [string, string]; hidden?: true };
 /** What `getCurrentWebview()` offers; the payload's position is in physical pixels. */
 export type DropWin = { onDragDropEvent(cb: (e: { payload: DragDropEvent }) => void): Promise<() => void> };
 
@@ -40,21 +41,26 @@ export function dropHit(doc: Document, pos: { x: number; y: number }): Element |
 }
 
 export const NO_IMAGE = "Paste the image itself — Horus doesn't download from the web.";
+/** Pictures added this close to the ones before, in ms, are one import to the artist: they share one
+ * notice and one note (S5-1), and what the first ones said stays (S4-3). */
+const BATCH = 15_000;
 const FIELDS = ["note", "sourceUrl"] as const;
 const isHttp = (s?: string | null): s is string => !!s && /^https?:\/\//i.test(s.trim());
 
 /** One row per file that was already there (s1). Merge only fills what the existing one lacks
- * (Decision 1), and shows once per reference. `again`: row index to the id "Add anyway" gave it. */
-export function dupRows(report: ImportReport, store: Store, meta: IntakeMeta, again: Map<number, string> = new Map()): DupRow[] {
+ * (Decision 1), and shows once per reference. `metas`: what each duplicate came with. `again`: row
+ * index to the id "Add anyway" gave it. */
+export function dupRows(report: ImportReport, store: Store, metas: IntakeMeta[], again: Map<number, string> = new Map()): DupRow[] {
   const merging = new Set<string>();
   return report.duplicates.flatMap(([path, id], index) => {
     const r = store.refs.get(id);
     if (!r) return [];
-    const fills = merging.has(id) ? [] : FIELDS.filter((k) => meta[k]?.trim() && !r[k]?.trim());
+    const hidden = !store.inScope(id) && !report.added.includes(id);
+    const fills = hidden || merging.has(id) ? [] : FIELDS.filter((k) => metas[index]?.[k]?.trim() && !r[k]?.trim());
     if (fills.length) merging.add(id);
     const mine = again.get(index);
     const came = { title: stem(path), file: path }, name = nameAmong(came, [r]);
-    return [{ index, file: stem(path), existingId: id, title: r.title, action: fills.length ? "merge" : "show", fills, added: mine !== undefined && store.refs.has(mine), ...(name === came.title ? {} : { names: [name, nameAmong(r, [came])] as [string, string] }) }];
+    return [{ index, file: stem(path), existingId: id, title: r.title, action: fills.length ? "merge" : "show", fills, added: mine !== undefined && store.refs.has(mine), ...(hidden ? { hidden } : name === came.title ? {} : { names: [name, nameAmong(r, [came])] as [string, string] }) }];
   });
 }
 
@@ -68,10 +74,14 @@ export function folderOf(path: string, roots: string[]): string | undefined {
   return parts.filter((x) => x && !x.endsWith(":")).join("/") || undefined; // a whole drive has no name
 }
 
-/** The page the image came from, if the clipboard says (never fetched). DOMParser loads nothing. */
-function sourceUrlOf(dt: DataTransfer): string | undefined {
+/** The copied picture as its page had it. DOMParser loads nothing. */
+function imgOf(dt: DataTransfer): Element | null {
   const html = dt.getData("text/html");
-  const src = html ? new DOMParser().parseFromString(html, "text/html").querySelector("img[src]")?.getAttribute("src") : null;
+  return html ? new DOMParser().parseFromString(html, "text/html").querySelector("img[src]") : null;
+}
+/** The page the image came from, if the clipboard says (never fetched). */
+function sourceUrlOf(dt: DataTransfer): string | undefined {
+  const src = imgOf(dt)?.getAttribute("src");
   if (isHttp(src)) return src.trim();
   return dt
     .getData("text/uri-list")
@@ -80,51 +90,149 @@ function sourceUrlOf(dt: DataTransfer): string | undefined {
     .find((l) => !l.startsWith("#") && isHttp(l));
 }
 
-/** Call it to unwire. `idle()` resolves once every queued intake has finished (I3). */
-export type Intake = (() => void) & { idle(): Promise<void> };
+/** Browsers call every copied picture "image.png" (S5-3). What its page says of it, or else the end of
+ * its address, is a better name; Rust takes the type from the content. */
+function pastedName(f: File, alt: string, url = ""): string {
+  if (f.name && !/^image\.\w+$/i.test(f.name)) return f.name;
+  let end = stem(url.replace(/[?#].*$/, "").replace(/^\w+:\/\/[^/]*\/?/, ""));
+  try {
+    end = decodeURIComponent(end);
+  } catch {} // a stray % is part of the name
+  const name = [alt, end].map((s) => s.replace(/[\s\\/:*?"<>|\u0000-\u001f]+/g, " ").trim().slice(0, 80).trim()).find(Boolean);
+  return name ? `${name}.png` : f.name || "pasted.png";
+}
+
+/** One notice's import, or several that came close together. */
+type Batch = {
+  report: ImportReport;
+  metas: IntakeMeta[]; // what each of `report.duplicates` came with
+  roots: string[];
+  again: Map<number, string>;
+  at: number; // when its last import ended
+  saved?: SavedNote; // its note
+  before: string; // what became of the words typed for the pictures before these
+};
+
+/** Call it to unwire. */
+export type Intake = (() => void) & {
+  /** An import is running or waiting. */
+  busy(): boolean;
+  /** Runs `job`, a library switch, once every queued import has finished (I3). What those imports
+   * said, and a note typed for the pictures on show, stay on show after it, also when the other library
+   * did not open. While `job` runs there is no library to add a picture to. */
+  thenSwitch(job: () => Promise<void>): Promise<void>;
+};
 
 export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps): Intake {
   const { api, store } = deps;
   // The latest notice's import, for its note field and duplicate rows; gone after a library switch.
-  let last: { report: ImportReport; meta: IntakeMeta; roots: string[]; again: Map<number, string>; saved?: string } | null = null;
+  let last: Batch | null = null;
   // Imports run one at a time, in arrival order: a paste or drop during an import waits its turn
   // (SPEC §2's "20 screenshots in two minutes"), never dropped.
   let queue: Promise<unknown> = Promise.resolve();
   let pending = 0; // intakes queued or running; while any, a close waits for them (R2)
+  let ended: string[] | null = null; // while a switch waits: what each import said at its end
+  let switching = false;
 
-  /** Rewrites the notice, keeping its lists open and the keyboard in it. */
-  const render = () => {
+  /** Its summary is what the notice says now. */
+  const onShow = () => {
+    const notice = doc.querySelector<HTMLElement>("#import-notice");
+    return !!last && !!notice && !notice.hidden && notice.dataset.kind === "import";
+  };
+  const noteField = () => doc.querySelector<HTMLInputElement>("#import-notice form[data-intake-note] [name=note]");
+
+  /** Rewrites the notice, keeping its lists open, the words typed in it and the keyboard. `why`:
+   * something that went wrong since. */
+  const render = (why = "") => {
     if (!last) return;
-    const { report, meta, again, saved } = last;
+    const { report, metas, again, saved, before } = last;
     const notice = doc.querySelector("#import-notice");
     const lists = () => [...(notice?.querySelectorAll<HTMLDetailsElement>("details[data-keep]") ?? [])];
     const was = new Map(lists().map((d) => [d.dataset.keep, d.open]));
+    const running = notice?.querySelector(".progress-line"), old = noteField();
+    const typed = old && { value: old.value, at: old.selectionStart, on: old === doc.activeElement };
     const had = !!notice?.querySelector("[data-body]")?.contains(doc.activeElement);
     const similar = (report.similar ?? []).flatMap(([a, b]): [string, string][] => {
       const [x, y] = [store.refs.get(a), store.refs.get(b)];
-      return x && y ? [[nameAmong(x, [y]), nameAmong(y, [x])]] : [];
+      return x && y && store.inScope(b) ? [[nameAmong(x, [y]), nameAmong(y, [x])]] : [];
     });
-    deps.notice(intakeHTML(report, { dups: dupRows(report, store, meta, again), similar }, saved));
+    // New pictures are on no board yet, so under "Show only this board" the Library doesn't show them.
+    const only = report.added.some((id) => !store.inScope(id)) && store.boards.find((b) => b.id === store.scope);
+    deps.notice(
+      why + before + intakeHTML(report, { dups: dupRows(report, store, metas, again), similar }, saved) +
+        (only ? `<p>Horus shows only the board “${esc(only.name)}” now. <button type="button" class="text-btn" data-scope-clear>Show all</button></p>` : ""),
+    );
+    if (running) notice!.querySelector("[data-body]")!.prepend(running);
     for (const d of lists()) d.open = was.get(d.dataset.keep) ?? d.open;
-    if (had) (notice!.querySelector<HTMLElement>("[data-dup-again]") ?? notice!.querySelector<HTMLElement>("#import-dismiss"))?.focus();
+    const now = noteField();
+    if (typed && now) now.value = typed.value;
+    if (typed?.on && now) now.focus(), now.setSelectionRange(typed.at, typed.at);
+    else if (had) (notice!.querySelector<HTMLElement>("[data-dup-again]") ?? notice!.querySelector<HTMLElement>("#import-dismiss"))?.focus();
     markImport(doc, report.added); // an undo of this import clears it (D9)
   };
-  const failed = (what: string) => (err: unknown) => deps.notice(`<p>${esc(what)}: ${esc(String(err))}</p>`);
-  function shown(report: ImportReport, meta: IntakeMeta, roots: string[] = []) {
+  const failure = (what: string, err: unknown) => `<p>${esc(what)}: ${esc(String(err))}</p>`;
+  const failed = (what: string) => (err: unknown) => deps.notice(failure(what, err));
+  function shown(report: ImportReport, meta: IntakeMeta, roots: string[], before: string) {
     const notice = doc.querySelector("#import-notice [data-body]");
-    if (notice) notice.innerHTML = ""; // a new import's lists start as they should
-    last = { report, meta, roots, again: new Map() };
+    notice?.replaceChildren(...notice.querySelectorAll("[data-save-failed]")); // a new import's lists start as they should
+    last = { report, metas: report.duplicates.map(() => meta), roots: [...roots], again: new Map(), at: Date.now(), before };
     render();
+  }
+  /** Puts the next import's report under the one on show. */
+  function join(b: Batch, r: ImportReport, meta: IntakeMeta, roots: string[]) {
+    const a = b.report, sum = <T>(x: T[] = [], y: T[] = []) => [...x, ...y];
+    const left = !a.cancelled ? r.left : !r.cancelled ? a.left : a.left === undefined || r.left === undefined ? undefined : a.left + r.left;
+    b.report = {
+      added: sum(a.added, r.added),
+      duplicates: sum(a.duplicates, r.duplicates),
+      skipped: sum(a.skipped, r.skipped),
+      warnings: sum(a.warnings, r.warnings),
+      restored: sum(a.restored, r.restored),
+      similar: sum(a.similar, r.similar),
+      cancelled: a.cancelled || r.cancelled,
+      left,
+    };
+    b.metas.push(...r.duplicates.map(() => meta));
+    b.roots.push(...roots);
+    b.at = Date.now();
+    render();
+  }
+  /** One call for the whole batch: one undo step. A picture that got a note of its own meanwhile keeps
+   * it. Rejects when no picture has the note. */
+  async function saveNote(b: Batch, note: string): Promise<SavedNote> {
+    const all = b.report.added.flatMap((id) => store.refs.get(id) ?? []);
+    const ids = all.filter((r) => !r.note?.trim()).map((r) => r.id);
+    if (!ids.length) throw !all.length ? "the pictures are not in the library any more" : all.length === 1 ? "the picture has a note already" : "the pictures have notes already";
+    store.apply(await api.setField(ids, { note }));
+    b.metas = b.metas.map((m) => ({ ...m, note })); // now intake metadata: a duplicate may merge it
+    return (b.saved = { text: note, kept: all.length - ids.length });
+  }
+  const notSaved = (note: string, err: unknown) => `<p>Your note “${esc(note)}” was not saved: ${esc(String(err))}</p>`;
+  /** Saves the words typed for the pictures on show with them: they are theirs (S5-2). Says what became
+   * of them. Not before their turn: in their field a close sees them, and asks. */
+  async function keepWords(): Promise<string> {
+    const field = noteField(), words = field?.value.trim(), theirs = last;
+    if (!words || !theirs) return "";
+    field!.form!.remove();
+    return saveNote(theirs, words).then(
+      (s) => `<p class="intake-saved">Your note “${esc(words)}” is saved with the pictures added before.${keptNote(s)}</p>`,
+      (err) => notSaved(words, err),
+    );
   }
 
   /** Queues one intake behind any running one. */
-  function run(meta: IntakeMeta, steps: (() => Promise<ImportResult>)[], roots?: string[]): Promise<string[] | null> {
+  function run(meta: IntakeMeta, steps: (() => Promise<ImportResult>)[], roots: string[] = []): Promise<string[] | null> {
     if (!steps.length) return Promise.resolve(null);
+    if (switching) {
+      deps.notice(`<p>Another library is opening. Add the pictures again when it is on the screen.</p>`);
+      return Promise.resolve(null);
+    }
     // ponytail: a close that lands before this IPC does can still win; a sync flag would need
     // a Rust-side queue.
     if (pending++ === 0) void api.intakeBusy(true).catch(() => {});
     const job = queue
-      .then(() => runNow(meta, steps, roots))
+      .then(keepWords) // before the next ones come
+      .then((before) => runNow(meta, steps, roots, before))
       .finally(() => {
         if (--pending === 0) void api.intakeBusy(false).catch(() => {});
       });
@@ -133,11 +241,13 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
   }
 
   /** Runs one intake's imports in order, applying each Change, then shows one notice for them all. Never rejects. */
-  async function runNow(meta: IntakeMeta, steps: (() => Promise<ImportResult>)[], roots?: string[]): Promise<string[] | null> {
-    const progress = importProgress(doc, api); // "Importing N of M" and Cancel (Plan 6 D15)
+  async function runNow(meta: IntakeMeta, steps: (() => Promise<ImportResult>)[], roots: string[], before: string): Promise<string[] | null> {
+    const joins = () => !before && onShow() && last!.saved === undefined;
+    const near = joins() && Date.now() - last!.at < BATCH ? last : null;
+    const progress = importProgress(doc, api, !!near); // "Importing N of M" and Cancel (Plan 6 D15)
     const all: ImportReport = { added: [], duplicates: [], skipped: [], warnings: [], restored: [], similar: [] };
     try {
-      for (const step of steps) {
+      for (const [k, step] of steps.entries()) {
         const r = await step();
         store.apply(r.change);
         all.added.push(...r.report.added);
@@ -148,15 +258,21 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
         all.similar!.push(...(r.report.similar ?? []));
         if (r.report.cancelled || progress.cancelled) {
           all.cancelled = true; // the rest of this intake stays out too
+          if (r.report.left !== undefined) all.left = r.report.left + steps.length - 1 - k; // one picture a step
           break;
         }
       }
       progress.done();
-      shown(all, meta, roots);
+      if (near && near === last && joins()) join(near, all, meta, roots);
+      else shown(all, meta, roots, (before += await keepWords())); // typed since, below another text
+      ended?.push(before + summaryHTML(all));
       return all.added;
     } catch (err) {
       progress.done();
-      failed("The import did not finish")(err);
+      const why = failure("The import did not finish", err);
+      if (near && near === last && joins()) render(why);
+      else deps.notice(before + why);
+      ended?.push(why);
       return null;
     }
   }
@@ -179,6 +295,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
   const onPaste = (e: ClipboardEvent) => {
     const dt = e.clipboardData;
     if (!dt) return;
+    if (isTextEntry(e.target) && dt.getData("text/plain")) return; // Word and Excel copy a picture of the words too
     const files = [...dt.items]
       .filter((i) => i.kind === "file" && i.type.startsWith("image/"))
       .map((i) => i.getAsFile())
@@ -188,32 +305,36 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
       return;
     }
     e.preventDefault();
-    const url = sourceUrlOf(dt);
+    const url = sourceUrlOf(dt), alt = imgOf(dt)?.getAttribute("alt") ?? "";
     const meta: IntakeMeta = url ? { sourceUrl: url } : {};
     void run(
       meta,
-      files.map((f) => async () => api.importBytes(f.name || "pasted.png", new Uint8Array(await f.arrayBuffer()), meta)),
+      files.map((f) => async () => api.importBytes(pastedName(f, alt, url), new Uint8Array(await f.arrayBuffer()), meta)),
     );
   };
 
-  // ---------- the notice's note field and duplicate rows; the Inbox's pickers ----------
+  // ---------- the notice's note field and duplicate rows; the pickers ----------
   const onSubmit = (e: Event) => {
     const form = (e.target as Element).closest?.<HTMLFormElement>("form[data-intake-note]");
     if (!form) return;
     e.preventDefault();
-    const note = (form.elements.namedItem("note") as HTMLInputElement | null)?.value.trim();
+    const field = noteField(), note = field?.value.trim();
     const cur = last;
-    if (!note || !cur) return;
-    const ids = cur.report.added.filter((id) => store.refs.has(id));
-    const done = () => {
-      if (last !== cur) return;
-      cur.meta = { ...cur.meta, note }; // now intake metadata: a duplicate may merge it
-      cur.saved = note;
-      render();
-    };
-    if (!ids.length) return done();
-    // One call for the whole batch: one undo step.
-    api.setField(ids, { note }).then((c) => (store.apply(c), done()), failed("The note was not saved"));
+    if (!field || !note || !cur) return;
+    field.value = ""; // an import that starts now must not save it again
+    const mine = () => last === cur && onShow();
+    saveNote(cur, note).then(
+      (s) => {
+        if (mine()) render();
+        else if (form.isConnected && !field.value) form.outerHTML = noteSaved(s); // below another text, which stays
+      },
+      (err) => {
+        const now = noteField();
+        if (now && !now.value) now.value = note; // given back
+        if (mine()) render(notSaved(note, err));
+        else deps.notice(notSaved(note, err));
+      },
+    );
   };
 
   /** "Add anyway" (s1): the same picture as a reference of its own, under the file's own name. One undo step. */
@@ -221,7 +342,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
   function addAgain(index: number | null) {
     const cur = last;
     if (!cur || adding) return;
-    const rows = dupRows(cur.report, store, cur.meta, cur.again).filter((d) => !d.added && (index === null || d.index === index));
+    const rows = dupRows(cur.report, store, cur.metas, cur.again).filter((d) => !d.added && (index === null || d.index === index));
     if (!rows.length) return;
     const items = rows.map((d) => {
       const folder = folderOf(cur.report.duplicates[d.index][0], cur.roots);
@@ -238,7 +359,8 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
 
   const onClick = (e: Event) => {
     const t = e.target as Element;
-    const pick = t.closest<HTMLElement>("[data-intake]")?.dataset.intake;
+    const { intake, import: bar } = t.closest<HTMLElement>("[data-intake], [data-import]")?.dataset ?? {};
+    const pick = intake ?? bar; // the Inbox's buttons, and the status bar's
     if (pick === "files") return void api.pickImages().then(importPaths);
     if (pick === "folder") return void api.pickFolder("Add a folder of images").then((p) => importPaths(p ? [p] : []));
     const showId = t.closest<HTMLElement>("[data-dup-show]")?.dataset.dupShow;
@@ -249,10 +371,10 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     const mergeId = t.closest<HTMLElement>("[data-dup-merge]")?.dataset.dupMerge;
     if (!mergeId || !last) return;
     const cur = last;
-    const row = dupRows(cur.report, store, cur.meta).find((d) => d.existingId === mergeId && d.action === "merge");
+    const row = dupRows(cur.report, store, cur.metas).find((d) => d.existingId === mergeId && d.action === "merge");
     if (!row) return;
     const patch: FieldPatch = {};
-    for (const k of row.fills) patch[k] = cur.meta[k]!.trim(); // only the empty fields; absent keys keep theirs
+    for (const k of row.fills) patch[k] = cur.metas[row.index][k]!.trim(); // only the empty fields; absent keys keep theirs
     api.setField([mergeId], patch).then(
       (c) => {
         store.apply(c);
@@ -262,28 +384,43 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     );
   };
 
-  const onImported = (e: Event) => {
-    const { report, roots } = (e as CustomEvent<Imported>).detail;
-    shown(report, {}, roots);
-  };
   const unsubscribe = store.subscribe((c) => {
     if (c.reset) last = null; // the old library's ids mean nothing now
-    // An undone "Add anyway" can be offered again, while its summary is on show.
-    const notice = doc.querySelector<HTMLElement>("#import-notice");
-    if (last && notice?.dataset.kind === "import" && !notice.hidden && [...last.again.values()].some((id) => c.removed.includes(id))) render();
+    if (!last || !onShow()) return;
+    // While its summary is on show: an undone "Add anyway" can be offered again, and the scope is what it says.
+    const undone = [...last.again.values()].some((id) => c.removed.includes(id));
+    // One of several imports undone: the notice is about the rest. With none left it goes (clearOnUndo).
+    const left = last.report.added.filter((id) => !c.removed.includes(id));
+    const fewer = left.length > 0 && left.length < last.report.added.length;
+    if (fewer) last.report.added = left;
+    if (undone || fewer || c.scope || c.scopeCleared) render();
   });
 
-  /** Waits until the queue stops growing; `runNow` never rejects. */
-  async function idle() {
-    let q;
+  async function thenSwitch(job: () => Promise<void>) {
+    const from = fileName(store.root);
+    ended = [];
+    let q; // until the queue stops growing; `runNow` never rejects
     do await (q = queue);
     while (q !== queue);
+    const said = ended.join("");
+    ended = null;
+    switching = true;
+    let notes = "";
+    try {
+      notes = await keepWords();
+      await job();
+    } finally {
+      switching = false;
+    }
+    if (!said && !notes) return;
+    const notice = doc.querySelector<HTMLElement>("#import-notice");
+    const now = notice && !notice.hidden ? notice.querySelector("[data-body]")!.innerHTML : ""; // the new library's own warnings, or why it did not open
+    deps.notice(`${now}${notes}${said && `<p>The import into “${esc(from)}” is done:</p>${said}`}`);
   }
 
   doc.addEventListener("paste", onPaste);
   doc.addEventListener("submit", onSubmit);
   doc.addEventListener("click", onClick);
-  doc.addEventListener(IMPORTED, onImported);
   const offUndo = clearOnUndo(doc, store);
   const off = () => {
     offUndo();
@@ -292,7 +429,6 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     doc.removeEventListener("paste", onPaste);
     doc.removeEventListener("submit", onSubmit);
     doc.removeEventListener("click", onClick);
-    doc.removeEventListener(IMPORTED, onImported);
   };
-  return Object.assign(off, { idle });
+  return Object.assign(off, { busy: () => pending > 0, thenSwitch });
 }

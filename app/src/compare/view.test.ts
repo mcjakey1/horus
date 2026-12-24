@@ -281,5 +281,10 @@ describe("Compare", () => {
     expect(link.textContent).toBe("Linked by you: “Same harbour light”");
     expect(link.compareDocumentPosition($(".cmp-shared")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect($(".cmp-score").textContent).toBe("not related by technique");
+    key("Escape");
+    vi.mocked(api.scorePair).mockResolvedValueOnce(scored(0.04)); // under what the Related list shows (F5-3)
+    open("a", "b");
+    await tick();
+    expect($(".cmp-score").textContent).toBe("not related by technique");
   });
 });

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod trash;
-pub use trash::{merge_references, restore, to_trash};
+pub use trash::{close_gaps, merge_references, restore, to_trash};
 
 /// The reference fields the artist edits: Plan 2's note and source URL, and Plan 6 Task 3c's
 /// title, creator, year and credit (R27, user ruling; CROSS-PLAN-AUDIT #23).
@@ -259,6 +259,8 @@ pub struct Touched {
     pub links: bool,
     pub boards: bool,
     pub trash: bool,
+    /// A reference went in before the end of the list.
+    pub order: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -524,6 +526,7 @@ fn run(
         Edit::InsertReferences { refs, .. } => {
             check_insert(data.references.len(), &refs)
                 .map_err(|r| EditError::UnknownReference(r.id.clone()))?;
+            touched.order = refs.iter().any(|(i, _)| *i < data.references.len());
             for (i, r) in refs.iter().cloned() {
                 data.references.insert(i, r);
             }
@@ -1116,6 +1119,7 @@ fn merge(into: &mut Touched, from: Touched) {
     into.links |= from.links;
     into.boards |= from.boards;
     into.trash |= from.trash;
+    into.order |= from.order;
 }
 
 #[cfg(test)]

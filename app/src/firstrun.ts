@@ -8,8 +8,8 @@ import { noticeIn } from "./importer";
 import { dockPicker, mountInbox } from "./inbox/view";
 import { openDuplicates } from "./duplicates/view";
 import { type DropWin, wireIntake } from "./intake";
-import { wireUndoKeys } from "./keys";
-import { mountLibraryMenu } from "./library-menu";
+import { guardRepeats, wireUndoKeys } from "./keys";
+import { mountLibraryMenu, ownFolder, SEEDING } from "./library-menu";
 import { mountReference } from "./reference/view";
 import { mountSaveDialog, wireSaveStatus } from "./save-dialog";
 import { storeSource } from "./data";
@@ -25,7 +25,7 @@ import { CATCH_ALL, FIND_SIMILAR_COPY, fmtBytes } from "./settings/find-similar"
 import { mountSettings } from "./settings/panel";
 import { playIntro, shouldPlayIntro } from "./intro/intro";
 import { demoCredits, FONTS, mountAbout } from "./about";
-import { showProgress } from "./importer";
+import { showProgress, someOf } from "./importer";
 
 const reducedMotion = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -42,6 +42,8 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   // A reload mid-queue leaves Rust's intake flag set, so every close would wait: clear it first,
   // before first run can wait on the artist. It also takes a close owed before the reload.
   void api.intakeBusy(false).catch(() => {});
+  void api.setTyping(false).catch(() => {});
+  const unwireSaveStatus = wireSaveStatus(root, api); // from the start: making a library takes a while too (S1-2)
   // Plan 6 Task 2: subscribed before any open (its rebuild can end before the views exist);
   // ids heard that early wait in `early` until the views are up.
   let early: [string[], RebuiltSize[]?][] | null = [];
@@ -64,13 +66,17 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     try {
       lib = await api.openLibrary(settings.lastLibrary);
     } catch (err) {
-      error = `Horus could not open your last library at ${settings.lastLibrary}. ${String(err)} If you moved it, open it from its new place.`;
+      // Only a library that is not there can have moved; a damaged one still stands where it was (S8-2).
+      const gone = /not a Horus library/i.test(String(err));
+      error = `Horus could not open your last library at ${settings.lastLibrary}. ${String(err)}${gone ? " If you moved it, open it from its new place." : ""}`;
     }
   }
   lib ??= await firstRun(root, api, { error, askFindSimilar: (settings?.findSimilar ?? "unset") === "unset" });
   const store = createStore(lib, await api.getTaxonomy());
+  restoreScope(store); // before any view shows a picture
   const notice = noticeIn(root);
   const unwire = wireUndoKeys(document, api, store, notice);
+  const unguard = guardRepeats(document, store);
   // Plan 4 Task 7: the one Compare opener (R22). Closing it never navigates (review I2): from the
   // Reference view it just closes over the view underneath; the Galaxy's call passes an onClose.
   const openCompare = makeOpenCompare(root, api, store);
@@ -85,6 +91,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     openCompare: (a, b) => openCompare(a, b), // no onClose: Esc only closes; filter and pins stay
     onShow: (id) => ((lastShown = id), similar?.show(id)),
     similar: () => similar?.search(),
+    soFar: () => similar?.soFar() ?? null,
   });
   // The graph views' read-only data seam; Tasks 6-8 pass it to their views.
   const source = storeSource(store);
@@ -142,14 +149,14 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     // ponytail: several new references each keep their preset; the Inbox lands on the last one
     openPicker: (o) => {
       if (o.preset?.length) dock?.remember(o.refId, o.preset);
+      if (!store.inScope(o.refId)) return; // "Show only this board" stays on: the notice says where it is
       landOn = o.refId;
       shell.select("inbox"); // the Inbox's show lands on landOn, a re-select included
       landOn = null;
     },
   });
-  const menu = mountLibraryMenu(root.querySelector<HTMLElement>("#library-menu")!, api, store, notice, unIntake.idle);
+  const menu = mountLibraryMenu(root.querySelector<HTMLButtonElement>("#library-menu")!, api, store, notice, unIntake);
   const unmountSaveDialog = mountSaveDialog(root, api);
-  const unwireSaveStatus = wireSaveStatus(root, api);
   const settingsPanel = mountSettings(root, api); // Plan 5 Task 6: the top bar's gear
   similar = wireSimilar(root, api, store, win ?? null, {
     search: view.search,
@@ -176,26 +183,41 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     about?.close(); // its holdModal would keep the notice inert and catch the intro's keys
     if (id === "play-intro") void playIntro(root, { reducedMotion: reducedMotion() }); // introSeen stays
     else if (id === "about") void openAbout();
-    else if (id === "verify") void verifyImageFiles(root, api, notice);
+    else if (id === "verify") void verifyImageFiles(root, api, notice, (id) => (store.inScope(id) ? (store.refs.get(id)?.title ?? id) : undefined));
   }).then((u) => (destroyed ? u() : (unMenu = u)));
   // Plan 6 Task 2: a rebuilt thumbnail replaces the broken image wherever it shows.
   onRebuilt = (ids, sizes) => reloadThumbs(root, api, store, ids, sizes);
   early.forEach((e) => onRebuilt(...e));
   early = null;
+  // Last, so a library switch reaches every view before its scope does.
+  const unKeep = store.subscribe((c) => {
+    if (c.reset) restoreScope(store);
+    else if (store.scope !== null) localStorage.setItem(scopeKey(store), store.scope);
+    else if (c.scope || c.scopeCleared) localStorage.removeItem(scopeKey(store));
+  });
   return {
     ...view,
     store,
     source,
     destroy: () =>
-      (unwire(), document.removeEventListener(SHOW_MATCHES, onMatches), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
+      (unwire(), unguard(), unKeep(), document.removeEventListener(SHOW_MATCHES, onMatches), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
   };
 }
 
+/** "Show only this board" stays on until Show all, a restart included, for each library: what one
+ * client sees never changes by itself (P10-3). */
+const scopeKey = (store: Store) => `only-board:${store.root}`;
+function restoreScope(store: Store) {
+  const id = localStorage.getItem(scopeKey(store));
+  if (id && store.boards.some((b) => b.id === id)) store.setScope(id);
+}
+
 /** Help > Verify image files…: progress and Cancel in the notice (D15's surface), then one line.
- * The ids it finds go to "Show them", like a missing original's. */
+ * The ids it finds go to "Show them", like a missing original's. `title`: none for a picture that
+ * "Show only this board" hides, which is only counted (P10-6). */
 let verifying = false;
 
-export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html: string) => void) {
+export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html: string) => void, title: (id: string) => string | undefined) {
   if (verifying) return; // one run: a second click would replace the live progress and Cancel
   verifying = true;
   const prog = showProgress(root, "Verifying image files", () => void api.cancelVerify().catch(() => {}));
@@ -203,12 +225,21 @@ export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html
   try {
     const r = await api.verifyImageFiles();
     prog.stop();
-    const n = r.changed.length;
+    const ids = [...r.changed, ...r.missing], shown = ids.filter((id) => title(id) !== undefined);
+    const named = (of: string[]) => {
+      const known = of.flatMap((id) => title(id) ?? []), rest = of.length - known.length;
+      return [known.length ? someOf(known) : "", rest ? `${rest} not on this board` : ""].filter(Boolean).join(", and ");
+    };
     if (r.checked < r.total) notice(`<p>Verify stopped after ${r.checked} of ${r.total} image files.</p>`);
-    else if (!n) notice(`<p>All ${r.total} image files match the library.</p>`);
+    else if (!ids.length) notice(`<p>All ${r.total} image files match the library.</p>`);
     else
       notice(
-        `<p>${n} image ${n === 1 ? "file has" : "files have"} changed since ${n === 1 ? "it was" : "they were"} added. <button type="button" class="text-btn" data-show-refs="${esc(r.changed.join(" "))}">Show them</button></p>`,
+        `<p>${r.total - ids.length} of ${r.total} image files match the library.</p>` +
+          (r.changed.length ? `<p>Changed since ${r.changed.length === 1 ? "it was" : "they were"} added: ${named(r.changed)}.</p>` : "") +
+          (r.missing.length ? `<p>Missing, or can't be read: ${named(r.missing)}.</p>` : "") +
+          `<p>If you still have ${ids.length === 1 ? "the original, add it" : "the originals, add them"} again: Horus puts ${ids.length === 1 ? "it" : "them"} back in place.${
+            shown.length ? ` <button type="button" class="text-btn" data-show-refs="${esc(shown.join(" "))}">Show ${shown.length === 1 ? "it" : "them"}</button>` : ""
+          }</p>`,
       );
   } catch (err) {
     prog.stop();
@@ -294,13 +325,16 @@ export function firstRun(
   const demo = $<HTMLInputElement>("#fr-demo");
   const go = $<HTMLButtonElement>("#fr-go");
   const status = $("#fr-status");
-  const S = { mode: null as "create" | "open" | null, path: null as string | null, answered: !askFindSimilar, findSimilar: null as "on" | "off" | null, busy: false };
+  const S = { mode: null as "create" | "open" | null, path: null as string | null, answered: !askFindSimilar, findSimilar: null as "on" | "off" | null, busy: false, failed: false };
   const sync = () => {
     go.disabled = S.busy || !S.path || !S.answered;
+    // S1-1: a grey Begin says what it waits for.
+    if (!S.busy && !S.failed) status.textContent = !S.path ? "Step 1: choose where your library is." : !S.answered ? "Step 3: choose Turn on now or Not now." : "";
     demo.disabled = S.busy || S.mode === "open";
     $("#fr-demo-step").classList.toggle("is-off", S.mode === "open");
     el.querySelectorAll<HTMLButtonElement>(".fr-btn").forEach((b) => (b.disabled = S.busy));
   };
+  sync();
 
   if (askFindSimilar) {
     // R12: the download size (always the model's total), then the existing RAM line.
@@ -344,7 +378,7 @@ export function firstRun(
         const p = $("#fr-path");
         p.textContent = `${pick === "create" ? "New library in" : "Open"} ${path}`;
         p.hidden = false;
-        status.textContent = "";
+        S.failed = false;
       } else if (fs) {
         el.querySelectorAll("[data-fs]").forEach((b) => b.setAttribute("aria-pressed", String(b === t.closest("[data-fs]"))));
         S.answered = true;
@@ -355,11 +389,13 @@ export function firstRun(
         S.busy = true;
         sync();
         const seeding = S.mode === "create" && demo.checked;
-        status.textContent = seeding ? "Creating the library and importing the demo set. This can take a minute." : "Opening the library…";
+        status.textContent = seeding ? SEEDING : "Opening the library…";
         try {
           const lib = S.mode === "create" ? await api.createLibrary(S.path, demo.checked) : await api.openLibrary(S.path);
           el.remove();
           shell.forEach((x) => (x.inert = false));
+          const own = S.mode === "create" && ownFolder(S.path, lib.root);
+          if (own) noticeIn(root)(own);
           // "on": similarEnable saves it before it starts the download.
           if (S.findSimilar === "on") enableInBackground(root, api);
           else if (S.findSimilar === "off") {
@@ -374,6 +410,7 @@ export function firstRun(
         } catch (err) {
           status.textContent = String(err);
           S.busy = false;
+          S.failed = true; // the reason stays until another folder is chosen
         }
       }
       sync();

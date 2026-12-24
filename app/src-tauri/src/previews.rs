@@ -29,7 +29,7 @@ pub fn current(root: &Path) -> bool {
 }
 
 pub fn set_current(root: &Path) -> io::Result<()> {
-    fs::create_dir_all(root.join("thumbs"))?;
+    crate::library::make_dir(root, "thumbs")?;
     crate::library::write_atomic(&version_path(root), VERSION.to_string().as_bytes())
 }
 

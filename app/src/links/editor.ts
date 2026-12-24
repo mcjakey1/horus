@@ -1,7 +1,8 @@
 // Plan 4 Task 4: links the artist draws, with a "why" note (SPEC §4). Links are always shown,
 // listed first, and never part of any score. One link per unordered pair (Decision 2).
-import type { Api, Link, Scored } from "../api";
+import type { Api, Link, Scored, SearchResult } from "../api";
 import { esc } from "../esc";
+import { tooShort } from "../search";
 import type { Store } from "../store";
 
 /** The "Linked by you" group first, then the scored rest with the linked ones removed, so no
@@ -31,6 +32,10 @@ export function linkErrorCopy(err: unknown): string {
 }
 
 let uid = 0;
+const SHOWN = 50; // the most pictures the box lists
+/** Reasons begun and not saved, until Horus closes: opening another picture closes the form, and never
+ * loses the words (F10-2). Kept under the library and the link, or the two pictures. */
+const drafts = new Map<string, { toRef: string | null; why: string }>();
 
 /** The link editor: a new link from `fromRef` (to `toRef`, or picked in the combobox), or an
  * edit of `linkId`. It closes itself after a save. */
@@ -41,6 +46,7 @@ export function mountLinkEditor(
   opts: { fromRef: string; toRef?: string; linkId?: string },
 ): { close(): void; el: HTMLElement } {
   const name = `le${++uid}`;
+  const library = store.root; // the one these words are for: a switch closes the box once the next one is open
   const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
   const title = (id: string) => store.refs.get(id)?.title ?? id;
   const st = {
@@ -76,17 +82,28 @@ export function mountLinkEditor(
   const save = $<HTMLButtonElement>(".le-save");
   const msg = $(".le-msg");
 
-  /** References the combobox offers: not the focus, not already linked to it. */
-  const candidates = (q: string) => {
-    const linked = new Set(store.linksFor(opts.fromRef).map(otherOf));
-    const needle = q.trim().toLowerCase();
-    return [...store.refs.values()].filter(
-      (r) =>
-        r.id !== opts.fromRef &&
-        !linked.has(r.id) &&
-        (!needle || r.title.toLowerCase().includes(needle) || (r.note ?? "").toLowerCase().includes(needle)),
-    );
-  };
+  let seq = 0; // drops the answers to earlier words
+  let found: SearchResult | null = null; // what the words found, best first; null while there are none
+  let stale = false; // the rows still up are for the words before these: no key chooses one
+  let asked = false; // Enter came before these words' answer: its first row is chosen when it lands
+  /** The words go to the search at the top of the window: this box finds what that one does (F10-1),
+   * and under "Show only this board" it keeps to that board too (P10-5). */
+  function ask() {
+    const q = $<HTMLInputElement>(".le-q").value;
+    const mine = ++seq;
+    const show = (r: SearchResult | null) => {
+      if (mine !== seq || st.toRef) return; // typed on, or chosen
+      found = r;
+      st.active = 0;
+      stale = false;
+      renderOpts();
+      if (asked) chooseActive();
+    };
+    stale = true;
+    asked = false;
+    if (tooShort(q)) show(null);
+    else api.search(q, store.scope).then(show, () => show({ hits: [], techniques: 0, references: [] }));
+  }
 
   function renderPick() {
     const pick = $(".le-pick");
@@ -96,23 +113,21 @@ export function mountLinkEditor(
     }
     pick.innerHTML = `
       <input class="le-q" type="text" role="combobox" aria-expanded="true" aria-autocomplete="list"
-        aria-controls="${name}-opts" aria-label="Find a reference by title or note" placeholder="Find a reference…">
-      <ul class="le-opts" id="${name}-opts" role="listbox" aria-label="References"></ul>`;
+        aria-controls="${name}-opts" aria-label="Find a reference by artist, title, folder, note or technique" placeholder="Find a reference…">
+      <ul class="le-opts" id="${name}-opts" role="listbox" aria-label="References"></ul>
+      <p class="le-none" role="status"></p>`;
     const q = $<HTMLInputElement>(".le-q");
-    q.addEventListener("input", () => {
-      st.active = 0;
-      renderOpts();
-    });
+    q.addEventListener("input", ask);
     q.addEventListener("keydown", (e) => {
       const n = $(".le-opts").children.length;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        if (n) st.active = (st.active + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+        if (n && !stale) st.active = (st.active + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
         renderOpts();
       } else if (e.key === "Enter" && !e.isComposing) {
         e.preventDefault();
-        const id = $(".le-opts").children[st.active]?.getAttribute("data-r");
-        if (id) choose(id);
+        asked = stale;
+        if (!stale) chooseActive();
       }
     });
     $(".le-opts").addEventListener("click", (e) => {
@@ -124,10 +139,17 @@ export function mountLinkEditor(
 
   function renderOpts() {
     const q = $<HTMLInputElement>(".le-q");
-    const list = candidates(q.value).slice(0, 50);
+    const linked = new Set(store.linksFor(opts.fromRef).map(otherOf));
+    const all = (found?.references ?? [...store.refs.keys()]).filter((id) => id !== opts.fromRef && store.refs.has(id) && store.inScope(id));
+    const free = all.filter((id) => !linked.has(id));
+    const list = free.slice(0, SHOWN);
     $(".le-opts").innerHTML = list
-      .map((r, k) => `<li role="option" id="${name}-o${k}" data-r="${esc(r.id)}" aria-selected="${k === st.active}"><img src="${esc(api.assetUrl(r.thumb256))}" alt="" loading="lazy">${esc(r.title)}</li>`)
+      .map((id, k) => `<li role="option" id="${name}-o${k}" data-r="${esc(id)}" aria-selected="${k === st.active}"><img src="${esc(api.assetUrl(store.refs.get(id)!.thumb256))}" alt="" loading="lazy">${esc(title(id))}</li>`)
       .join("");
+    const had = all.filter((id) => linked.has(id)).slice(0, 3).map(title);
+    $(".le-none").textContent = !list.length
+      ? had.length ? `Already linked: ${had.join(", ")}.` : found ? `Nothing else matches “${q.value.trim()}”.` : `There is no other picture ${store.scope === null ? "" : "on this board "}to link.`
+      : [found?.corrected ? `Showing results for “${found.corrected}”.` : "", free.length > SHOWN ? `The first ${SHOWN} of ${free.length}. Type to narrow them.` : ""].filter(Boolean).join(" ");
     if (list.length) {
       const id = `${name}-o${Math.min(st.active, list.length - 1)}`;
       q.setAttribute("aria-activedescendant", id);
@@ -135,6 +157,10 @@ export function mountLinkEditor(
     } else q.removeAttribute("aria-activedescendant");
   }
 
+  function chooseActive() {
+    const id = $(".le-opts").children[st.active]?.getAttribute("data-r");
+    if (id) choose(id);
+  }
   function choose(id: string) {
     st.toRef = id;
     renderPick();
@@ -164,7 +190,7 @@ export function mountLinkEditor(
         ? await api.updateLink(st.linkId, why.value)
         : await api.addLink(opts.fromRef, st.toRef!, why.value);
       store.apply(change);
-      close();
+      close(false);
     } catch (err) {
       msg.textContent = linkErrorCopy(err);
       const code = String(err);
@@ -180,7 +206,7 @@ export function mountLinkEditor(
 
   why.addEventListener("input", sync);
   save.addEventListener("click", () => void submit());
-  $(".le-cancel").addEventListener("click", () => close());
+  $(".le-cancel").addEventListener("click", () => close(false));
   el.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -189,15 +215,35 @@ export function mountLinkEditor(
     }
   });
 
+  // "Show only this board", and "Show all", change what there is to link while the box is open.
+  const unsubscribe = store.subscribe((c) => {
+    if (!c.scope && !c.scopeCleared) return;
+    if (st.toRef) return void (store.inScope(st.toRef) || close()); // its other picture is hidden now
+    ask();
+    renderOpts(); // at once, what the words found before is less the hidden ones
+  });
   let open = true;
-  function close() {
+  /** `keep`: an unfinished reason waits for the next time. Only a save and Cancel are done with it. */
+  function close(keep = true) {
     if (!open) return;
     open = false;
+    unsubscribe();
+    if (begun) drafts.delete(begun);
+    if (keep && why.value.trim() && why.value !== (existing()?.why ?? "")) drafts.set(draftKey(st.toRef), { toRef: st.toRef, why: why.value });
     el.remove();
     if (opener?.isConnected) opener.focus();
   }
 
-  if (st.linkId) why.value = existing()?.why ?? "";
+  if (st.linkId) why.value = why.defaultValue = existing()?.why ?? "";
+  const draftKey = (to: string | null) => `${library}|${opts.linkId ?? `${opts.fromRef}>${to ?? ""}`}`;
+  // Opened for one picture or link: its own draft. Opened to choose one: the last draft from here.
+  const begun = opts.linkId || st.toRef ? draftKey(st.toRef) : [...drafts.keys()].reverse().find((k) => k.startsWith(draftKey(null)) && store.inScope(drafts.get(k)!.toRef ?? opts.fromRef));
+  const draft = begun ? drafts.get(begun) : undefined;
+  if (draft) {
+    if (draft.toRef && store.refs.has(draft.toRef)) st.toRef = draft.toRef;
+    why.value = draft.why;
+    msg.textContent = "Here is the reason you had begun.";
+  }
   renderPick();
   renderCurrent();
   sync();

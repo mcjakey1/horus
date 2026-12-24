@@ -17,10 +17,22 @@ export function domainChoice(tax: Taxonomy, opId: string, techId: string): { bra
   return bs.length === 1 ? { branchId: bs[0].id } : { ask: bs };
 }
 
-// Mirrors search.rs `normalise`: Rust's char::is_alphanumeric is Alphabetic or N, and
-// Alphabetic (unlike \p{L}) keeps combining vowel signs such as Devanagari U+093E.
+// Mirrors search.rs `normalise`: no accents, one spelling. Rust's char::is_alphanumeric is
+// Alphabetic or N, and Alphabetic (unlike \p{L}) keeps combining vowel signs such as Devanagari U+093E.
+const PLAIN: Record<string, string> = { ß: "ss", æ: "ae", œ: "oe", ø: "o", ł: "l", đ: "d", ð: "d", þ: "th", ı: "i" };
 const normalise = (s: string) =>
-  s.normalize("NFC").toLowerCase().replace(/[^\p{Alphabetic}\p{N}]+/gu, " ").trim();
+  s
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFC")
+    .replace(/[ßæœøłđðþı]/g, (c) => PLAIN[c])
+    .replace(/[^\p{Alphabetic}\p{N}]+/gu, " ")
+    .trim()
+    .replace(/colour/g, "color")
+    .replace(/grey/g, "gray")
+    .replace(/centred/g, "centered")
+    .replace(/centre/g, "center");
 const hasPhrase = (hay: string, phrase: string) => phrase !== "" && ` ${hay} `.includes(` ${phrase} `);
 
 // Mirrors search.rs `stem`: "lines", "lined" and "lining" meet at "lin".

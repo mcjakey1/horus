@@ -2,6 +2,7 @@
 // of the window goes inert while it is open, and Tab wraps inside it; Esc or Close returns focus to
 // whatever opened it. Find similar is its one section; it follows `similar://status` while open.
 import type { Api } from "../api";
+import { endNotice } from "../importer";
 import { holdModal } from "../modal";
 import { renderFindSimilar } from "./find-similar";
 
@@ -74,7 +75,7 @@ export function mountSettings(root: HTMLElement, api: Api): { open(section?: "fi
   const notice = root.querySelector<HTMLElement>("#import-notice");
   notice?.addEventListener("click", (e) => {
     if (!(e.target as Element).closest("[data-open-settings]")) return;
-    notice.hidden = true;
+    endNotice(notice);
     open("find-similar");
   });
   return { open, close };

@@ -109,6 +109,24 @@ describe("Find duplicates (p12)", () => {
     expect(document.activeElement).toBe($("#from"));
   });
 
+  it("under Show only this board only pictures of that board are compared (P10-6)", async () => {
+    const { store } = open(two);
+    store.boards = [{ id: "h", name: "Harbour", referenceIds: ["a", "c", "d"] }];
+    store.setScope("h");
+    await flush();
+    expect($$("[data-tick]").map((b) => b.dataset.tick)).toEqual(["c", "d"]);
+    store.boards = [{ id: "h", name: "Harbour", referenceIds: ["a", "c"] }];
+    store.setScope("h");
+    expect($$(".dup-group")).toHaveLength(0);
+  });
+
+  it("under Show only this board an import's new picture shows beside the one it looks like", () => {
+    const { store } = open(null, [{ ids: ["a", "b"], certainty: "same" }, { ids: ["c", "d"], certainty: "same" }]);
+    store.boards = [{ id: "h", name: "Harbour", referenceIds: ["b"] }];
+    store.setScope("h");
+    expect($$("[data-tick]").map((b) => b.dataset.tick)).toEqual(["a", "b"]); // d is on another board: nothing of that pair
+  });
+
   it("says when there is nothing", async () => {
     open([]);
     await flush();

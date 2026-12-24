@@ -96,7 +96,7 @@ type Obj = {
   body?: PixiNS.Container; // the tile or shape drawn in "thumb" LOD
   sprite?: PixiNS.Sprite;
   outline?: PixiNS.Graphics;
-  label?: PixiNS.Text; // a label node's text, or a taxonomy node's name (hidden when tiny)
+  name?: PixiNS.Text; // a taxonomy node's name, in the layer of names (hidden when tiny)
 };
 
 // ---------- the scene ----------
@@ -140,8 +140,9 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
   const world = new PIXI.Container();
   const edgeLayer = new PIXI.Graphics();
   const nodeLayer = new PIXI.Container();
+  const nameLayer = new PIXI.Container(); // above every picture: no picture covers a name (F8-2)
   const marks = new PIXI.Graphics(); // selection, hover and the drag ghost, above the nodes
-  world.addChild(edgeLayer, nodeLayer, marks);
+  world.addChild(edgeLayer, nodeLayer, nameLayer, marks);
   app.stage.addChild(world);
 
   let nodes = new Map<string, SceneNode>();
@@ -218,6 +219,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
   function dropObj(id: string) {
     const o = objs.get(id);
     if (!o) return;
+    o.name?.destroy();
     o.root.destroy({ children: true }); // sprites only borrow cache textures: never destroy those here
     objs.delete(id);
   }
@@ -225,6 +227,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
   function clearObjs() {
     for (const o of objs.values()) {
       if (o.sprite) o.sprite.texture = PIXI.Texture.EMPTY;
+      o.name?.destroy();
       o.root.destroy({ children: true });
     }
     objs.clear();
@@ -249,18 +252,18 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     root.position.set(n.x, n.y);
     const o: Obj = { root };
     if (n.kind === "label") {
-      o.label = new PIXI.Text({
+      const t = new PIXI.Text({
         text: n.text,
         style: { fontFamily: n.font === "serif" ? "Source Serif 4, Georgia, serif" : "Red Hat Mono, monospace", fontSize: 13, fill: resolveColor(n.color) },
       });
-      o.label.anchor.set(0.5, 0);
-      root.addChild(o.label);
+      t.anchor.set(0.5, 0);
+      root.addChild(t);
     } else {
       o.dot = new PIXI.Sprite(dotTexture());
       o.dot.anchor.set(0.5);
       root.addChild(o.dot);
       if (n.kind === "ref") {
-        if (n.faint) root.alpha = 0.5;
+        if (n.dim || n.faint) root.alpha = n.dim ? 0.15 : 0.5; // off the scoped board: only a trace of it (F7-1)
       } else makeBody(o, n);
     }
     return o;
@@ -297,8 +300,8 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
         stroke: { color: resolveColor("var(--shell)"), width: 4, join: "round" }, padding: 4 } }); // padding: the halo never crops a last glyph
       t.anchor.set(0.5, 0);
       // Placed per frame in update(): the offset is screen px (design review F5).
-      body.addChild(t);
-      o.label = t;
+      nameLayer.addChild(t);
+      o.name = t;
     }
     o.body = body;
     o.root.addChild(body);
@@ -355,6 +358,7 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       const o = objs.get(id);
       if (!o) continue;
       o.root.visible = false;
+      if (o.name) o.name.visible = false;
       if (o.sprite) o.sprite.texture = PIXI.Texture.EMPTY; // hidden sprites never hold a texture
     }
     let loading = false;
@@ -376,17 +380,18 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
       o.dot.visible = !thumb;
       o.dot.scale.set(1 / cam.scale); // a 3 px dot at every zoom
       if (o.body) o.body.visible = thumb;
-      if (o.label && thumb && n.kind !== "ref") {
+      if (o.name) o.name.visible = false; // until labelsShown has chosen
+      if (o.name && thumb && n.kind !== "ref") {
         // A taxonomy name, LABEL_PX tall on screen at every zoom; which ones show is decided by
         // overlap once every name on screen is known (design review F5).
         // The gap and the Tree's row stagger are screen px too, so rows never collapse at fit.
         const dy = 4 + (n.labelRow ?? 0) * LABEL_ROW_PX;
-        o.label.scale.set(LABEL_PX / (LABEL_FONT * cam.scale));
-        o.label.position.set(0, n.size / 2 + dy / cam.scale);
+        o.name.scale.set(LABEL_PX / (LABEL_FONT * cam.scale));
+        o.name.position.set(n.x, n.y + n.size / 2 + dy / cam.scale);
         // The selected and hovered names always show (rank -1).
         const rank = id === selected || id === hovered ? -1 : n.kind === "op" ? 0 : n.kind === "branch" ? 1 : 2;
-        names.push({ id, x: (n.x - cam.x) * cam.scale, y: (n.y + n.size / 2 - cam.y) * cam.scale + dy - 2, w: o.label.width * cam.scale + 4, h: LABEL_PX * 1.25 + 4, rank }); // 2 px margin all round: names that only touch hide by rank too (F3)
-        named.set(id, o.label);
+        names.push({ id, x: (n.x - cam.x) * cam.scale, y: (n.y + n.size / 2 - cam.y) * cam.scale + dy - 2, w: o.name.width * cam.scale + 4, h: LABEL_PX * 1.25 + 4, rank }); // 2 px margin all round: names that only touch hide by rank too (F3)
+        named.set(id, o.name);
       }
       if (n.kind === "ref" && o.sprite) {
         if (!thumb) {
@@ -622,6 +627,18 @@ function buildScene(PIXI: Pixi, app: PixiNS.Application, host: HTMLElement, api:
     })
     : null;
   resize?.observe(host);
+  // The window went to a sharper screen, or the scaling changed (E6-1): draw at its resolution, names too.
+  const watchDpr = () => {
+    if (typeof matchMedia !== "function") return;
+    matchMedia(`(resolution: ${globalThis.devicePixelRatio || 1}dppx)`).addEventListener("change", () => {
+      app.renderer.resolution = globalThis.devicePixelRatio || 1;
+      app.resize();
+      clearObjs();
+      redraw();
+      watchDpr();
+    }, { once: true, signal });
+  };
+  watchDpr();
   // I1: a lost context shows the fallback sentence over this view only; a restore rebuilds.
   const unwireContext = wireContextLoss(canvas, host, {
     lost: () => {

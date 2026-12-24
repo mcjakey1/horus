@@ -5,13 +5,14 @@ use crate::correlate::{Edge, Index, Scored};
 use crate::demo::{self, DemoExample};
 use crate::edit::{self, Edit, EditError, Field, Touched, new_id};
 use crate::export::{self, ExportReport};
-use crate::history::History;
+use crate::history::{self, History};
 use crate::hooks;
 use crate::import::{self, ImportReport};
 use crate::integrity::{self, IntegrityReport};
 use crate::library::{Library, LibraryError, SUBFOLDER, thumb_path_in};
 use crate::model::{Board, LibraryData, Link, Reference, Region, Tag, Trashed};
 use crate::pending::{self, Pending};
+use crate::place::{self, Place};
 use crate::previews;
 use crate::saver::{self, Debounce, SAVE_DEBOUNCE_MS};
 use crate::search::{self, SearchResult};
@@ -32,6 +33,8 @@ pub mod library_edit;
 #[cfg(test)]
 mod pictures_tests;
 pub mod similar;
+#[cfg(test)]
+mod story_tests;
 pub mod taxonomy_edit;
 
 /// The open library and everything that lives and dies with it.
@@ -55,8 +58,17 @@ pub struct AppState {
     skip_close_flush: AtomicBool,
     /// A close came while an import ran: the import's end closes the window (I1).
     close_owed: AtomicBool,
+    /// When a close began to wait (`window_close`).
+    close_since: Mutex<Option<Instant>>,
     /// The UI's intake queue has work Rust has not seen yet: a close waits for it to drain (R2).
     intake_busy: AtomicBool,
+    /// Text stands in a field and is saved nowhere: a close waits until the window has saved it
+    /// or asked about it.
+    typing: AtomicBool,
+    /// Exports that are copying: a close waits, so that no folder is left half full.
+    exporting: AtomicUsize,
+    /// Where the window was last (`place`).
+    pub place: Mutex<Option<Place>>,
     /// Plan 6 D15: Cancel on the import notice; the running import stops before its next file.
     import_cancel: AtomicBool,
     /// Imports queue here for their whole run: thumbnail temp names are fixed per hash.
@@ -97,7 +109,11 @@ impl AppState {
             saver: Condvar::new(),
             skip_close_flush: AtomicBool::new(false),
             close_owed: AtomicBool::new(false),
+            close_since: Mutex::new(None),
             intake_busy: AtomicBool::new(false),
+            typing: AtomicBool::new(false),
+            exporting: AtomicUsize::new(0),
+            place: Mutex::new(None),
             import_cancel: AtomicBool::new(false),
             import_gate: Mutex::new(()),
             gate_waiting: AtomicUsize::new(0),
@@ -113,6 +129,13 @@ impl AppState {
             verify_running: AtomicBool::new(false),
             verify_cancel: AtomicBool::new(false),
         }
+    }
+
+    /// What a close waits for, apart from the import gate.
+    fn busy(&self) -> bool {
+        self.intake_busy.load(Ordering::SeqCst)
+            || self.typing.load(Ordering::SeqCst)
+            || self.exporting.load(Ordering::SeqCst) > 0
     }
 }
 
@@ -178,7 +201,8 @@ pub struct LibraryView {
     warning: Option<String>,
     /// Demo-seed problems (unknown names, skipped images); also joined into `warning`.
     seed_warnings: Vec<String>,
-    /// The taxonomy is the bundled seed, shown because the library's files are damaged.
+    /// The taxonomy is the bundled seed, shown because the library's files are damaged and can't
+    /// be written.
     taxonomy_read_only: bool,
     /// Plan 6 Task 2: what the open found on disk; `None` when nothing.
     integrity: Option<IntegrityReport>,
@@ -190,6 +214,8 @@ pub struct LibraryView {
 pub struct Change {
     pub references: Vec<ReferenceView>,
     pub removed: Vec<String>,
+    /// Every reference's id in library order, only when one came back before the end of it.
+    pub order: Option<Vec<String>>,
     /// Only when the taxonomy changed.
     pub taxonomy: Option<Taxonomy>,
     /// The new item's id (technique, operation or domain).
@@ -203,6 +229,8 @@ pub struct Change {
     pub boards: Option<Vec<Board>>,
     /// The full Trash, only when it changed (or a board it names did).
     pub trash: Option<Vec<TrashItem>>,
+    /// What an undo took back or a redo did again, for the footer (`history::name`).
+    pub step: Option<String>,
     pub can_undo: bool,
     pub can_redo: bool,
 }
@@ -368,17 +396,20 @@ pub enum CloseDecision {
     Close,
     /// The flush failed with this reason: keep the window open and ask.
     Prevent(String),
-    /// An import is running, or the UI's intake queue has work: keep the window open; the
-    /// import's end (or the queue's drain) closes it.
+    /// An import or an export is running, the UI's intake queue has work, or a field holds text
+    /// that is not saved: keep the window open; whichever of them ends last closes it.
     Wait,
 }
 
 const NO_LIBRARY: &str = "No library is open.";
 const TAX_BACKUP: &str = "taxonomy.json could not be read, so Horus opened its backup \
      (taxonomy.bak.json). Your most recent technique changes may be missing.";
-const TAX_READ_ONLY: &str = "The library's technique list (taxonomy.json) is damaged and has \
-     no usable backup. Horus is showing the starting technique list; your file has been left \
-     untouched.";
+const TAX_SEED: &str = "The library's technique list (taxonomy.json) was missing or damaged and \
+     had no usable backup, so Horus put its starting list back. Techniques you made yourself are \
+     not in it. If the file was damaged, it is kept as taxonomy.damaged.json.";
+const TAX_READ_ONLY: &str = "The library's technique list (taxonomy.json) is missing or damaged, \
+     and Horus can't write a new one in the library folder. You see the starting technique list, \
+     and techniques can't be changed until the folder can be written to.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -406,12 +437,17 @@ impl<R: Runtime> Drop for Gate<'_, R> {
     }
 }
 
-/// Takes a close owed meanwhile, unless the UI's intake queue still has work (R2): its drain
-/// takes it instead. `close()` re-raises CloseRequested, so the normal flush (and the B5 dialog
-/// if it fails) applies. Callers clear their own busy state first and hold no lock.
+/// Takes a close owed meanwhile, unless the UI's intake queue still has work (R2), an export
+/// runs, typed text is not saved or somebody holds the import gate: the end of that takes it
+/// instead. `close()` re-raises CloseRequested, so the normal flush (and the B5 dialog if it
+/// fails) applies. Callers clear their own busy state first and hold no lock.
 fn take_owed_close<R: Runtime>(app: &AppHandle<R>) {
     let st = app.state::<AppState>();
-    if !st.intake_busy.load(Ordering::SeqCst)
+    let gate = st.import_gate.try_lock();
+    let held = matches!(gate, Err(TryLockError::WouldBlock));
+    drop(gate);
+    if !st.busy()
+        && !held
         && st.close_owed.swap(false, Ordering::SeqCst)
         && let Some(w) = app.get_webview_window("main")
     {
@@ -422,7 +458,7 @@ fn take_owed_close<R: Runtime>(app: &AppHandle<R>) {
 pub(crate) fn library_error(e: LibraryError) -> String {
     match e {
         LibraryError::AlreadyALibrary => {
-            "That folder already contains a Horus library. Open it instead.".into()
+            "That folder already contains a Horus library. Open it instead, or choose another folder.".into()
         }
         LibraryError::NotALibrary => "That folder is not a Horus library.".into(),
         LibraryError::SubfolderNotEmpty => concat!(
@@ -433,13 +469,17 @@ pub(crate) fn library_error(e: LibraryError) -> String {
         .into(),
         LibraryError::NewerVersion => "This library was saved by a newer version of Horus.".into(),
         LibraryError::Corrupt { .. } => {
-            "The library file is damaged and its backup could not be read either.".into()
+            "The library file (library.json) is damaged and its backup could not be read either. Your pictures are still in the library's \"images\" folder. To go on, create a new library in another folder and add that \"images\" folder to it. Names, tags and boards are lost, unless library.json can be repaired.".into()
         }
         // Plan 6 D13: a plain hint for the artist; the OS text goes to stderr only.
         LibraryError::Io(e) => {
             eprintln!("Library I/O error: {e}");
-            "Could not read or write the library. Check that the library folder isn't read-only and that the disk has space.".into()
+            "Could not read or write the library. Check that the library folder isn't read-only, that the disk has space and that no other program is using the library's files.".into()
         }
+        LibraryError::Gone(root) => format!(
+            "Your library folder is not at {} any more. If you renamed or moved it, or took its drive out, put it back. Or close Horus and open the library from its new place.",
+            root.display()
+        ),
         LibraryError::InvalidFile(_) => "That image file name is not valid.".into(),
     }
 }
@@ -490,7 +530,7 @@ fn finish_save(st: &AppState, number: u64, write: saver::Write) -> Result<(), St
         return Ok(()); // the switch waited for the write, and saved what it could not
     };
     match saved {
-        Ok(()) => o.lib.recovered_from_backup = false,
+        Ok(library) => o.lib.recovered_from_backup &= !library,
         Err(e) if saver::failed(&mut o.debounce) => return Err(e),
         Err(_) => {} // a close or an import has saved them meanwhile
     }
@@ -524,7 +564,7 @@ fn upgrade_taxonomy(tax: &mut Taxonomy, root: &Path, seed: &Path) {
 }
 
 /// Shared tail of create and open, under the state lock: load the taxonomy (falling back to
-/// its backup, then to the read-only seed), index, allow the library's image folders in the
+/// its backup, then to the seed), index, allow the library's image folders in the
 /// asset scope, flush the library it replaces, and make it the open one with a fresh history.
 fn install<R: Runtime>(
     app: &AppHandle<R>,
@@ -535,18 +575,27 @@ fn install<R: Runtime>(
 ) -> Result<LibraryView, String> {
     let st = app.state::<AppState>();
     let mut warnings = seed_warnings.clone();
+    // Kept by the next save (`keep_damaged`).
+    let kept = |name: &str| {
+        if lib.root.join(format!("{name}.json")).is_file() {
+            format!(" Horus keeps the damaged file as {name}.damaged.json.")
+        } else {
+            String::new()
+        }
+    };
     if lib.recovered_from_backup {
-        warnings.push(
+        warnings.push(format!(
             "library.json could not be read, so Horus opened its backup (library.bak.json). \
-             Your most recent changes may be missing."
-                .to_string(),
-        );
+             Your most recent changes may be missing.{}",
+            kept("library")
+        ));
     }
     // A damaged taxonomy never blocks opening.
     let (mut tax, tax_source) = Taxonomy::load_with_fallback(&lib.root, &st.seed_taxonomy)?;
     match tax_source {
         TaxSource::File => {}
-        TaxSource::Backup => warnings.push(TAX_BACKUP.into()),
+        TaxSource::Backup => warnings.push(format!("{TAX_BACKUP}{}", kept("taxonomy"))),
+        TaxSource::Seed => warnings.push(TAX_SEED.into()),
         TaxSource::SeedReadOnly => warnings.push(TAX_READ_ONLY.into()),
     }
     if let Err(errs) = tax.validate() {
@@ -774,7 +823,7 @@ fn scan(lib: &Library) -> IntegrityReport {
     pending::settle(&lib.root, &lib.data);
     let report = IntegrityReport {
         swept_tmp: swept,
-        ..integrity::check(lib)
+        ..integrity::check_and_tidy(lib)
     };
     // What is offered now is found by its date, or because the backup was opened. The next save
     // ends both, so it goes on the list and stays on offer until it is in the library.
@@ -914,6 +963,11 @@ fn rebuild<R: Runtime>(
                     eprintln!("Couldn't read {} or write its thumbnails: {e}", item.file);
                 }
             }
+            // A close waits for the gate and would find it taken for the next one each time.
+            // The next open goes on from here.
+            if st.close_owed.load(Ordering::SeqCst) && !st.busy() {
+                return;
+            }
         }
         // The new sizes are saved before the batch counts as done: a stop in between only
         // means it is made again.
@@ -1003,6 +1057,8 @@ pub fn open_root<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
 pub struct VerifyReport {
     /// Reference ids whose original no longer matches its hash.
     pub changed: Vec<String>,
+    /// Reference ids whose original is not there or can't be read.
+    pub missing: Vec<String>,
     pub checked: usize,
     pub total: usize,
 }
@@ -1037,7 +1093,7 @@ pub fn verify_image_files<R: Runtime>(app: AppHandle<R>) -> Result<VerifyReport,
         return Err(NO_LIBRARY.into());
     };
     let mut last: Option<Instant> = None;
-    let (changed, checked) = integrity::verify_with(&lib, &st.verify_cancel, &mut |done, total| {
+    let found = integrity::verify_with(&lib, &st.verify_cancel, &mut |done, total| {
         if done == total || last.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) {
             last = Some(Instant::now());
             let _ = app.emit(
@@ -1047,8 +1103,9 @@ pub fn verify_image_files<R: Runtime>(app: AppHandle<R>) -> Result<VerifyReport,
         }
     });
     Ok(VerifyReport {
-        changed,
-        checked,
+        changed: found.changed,
+        missing: found.missing,
+        checked: found.checked,
         total: lib.data.references.len(),
     })
 }
@@ -1195,15 +1252,21 @@ fn change(o: &Open, touched: &Touched, created: Option<String>) -> Change {
     // A board's new name shows in the Trash too.
     let named = || o.lib.data.trash.iter().any(|t| !t.boards.is_empty());
     let trash = touched.trash || (touched.boards && named());
+    let order = || {
+        let all = visible(&o.lib);
+        all.references.iter().map(|r| r.id.clone()).collect()
+    };
     Change {
         references,
         removed,
+        order: touched.order.then(order),
         taxonomy: touched.taxonomy.then(|| o.tax.clone()),
         created,
         made_partial: 0,
         links: touched.links.then(|| o.lib.data.links.clone()),
         boards: touched.boards.then(|| o.lib.data.boards.clone()),
         trash: trash.then(|| trash_view(&o.lib)),
+        step: None,
         can_undo: o.history.can_undo(),
         can_redo: o.history.can_redo(),
     }
@@ -1305,6 +1368,12 @@ fn step<R: Runtime>(app: &AppHandle<R>, redo: bool) -> Result<Change, String> {
     let change = {
         let mut open = lock(&st.open);
         let o = open.as_mut().ok_or(NO_LIBRARY)?;
+        // Named in the state the step left: before it is undone, or once it is done again.
+        let name = |o: &Open| {
+            let last = o.history.last()?;
+            Some(history::name(last, &o.lib.data, &o.tax))
+        };
+        let undone = name(o).filter(|_| !redo);
         let (data, tax) = (&mut o.lib.data, &mut o.tax);
         let touched = if redo {
             o.history.redo(data, tax)
@@ -1312,7 +1381,10 @@ fn step<R: Runtime>(app: &AppHandle<R>, redo: bool) -> Result<Change, String> {
             o.history.undo(data, tax)
         };
         match touched.map_err(|e| e.to_string())? {
-            Some(t) => settle(o, &t, None),
+            Some(t) => Change {
+                step: undone.or_else(|| name(o)),
+                ..settle(o, &t, None)
+            },
             None => return Ok(change(o, &Touched::default(), None)),
         }
     };
@@ -1617,6 +1689,7 @@ pub fn export_board<R: Runtime>(
     dest: String,
 ) -> Result<ExportReport, String> {
     let st = app.state::<AppState>();
+    let _busy = Exporting::start(&app);
     let (root, board, refs) = {
         let open = lock(&st.open);
         let o = open.as_ref().ok_or(NO_LIBRARY)?;
@@ -1630,7 +1703,31 @@ pub fn export_board<R: Runtime>(
             refs.cloned().collect::<Vec<_>>(),
         )
     };
-    export::export_board(&root, &board, &refs, &absolute(&dest)?, &export::today())
+    let out = export::export_board(&root, &board, &refs, &absolute(&dest)?, &export::today());
+    // A close that waited would take away the word that something is missing (as R1).
+    if !out.as_ref().is_ok_and(|r| r.skipped.is_empty()) {
+        drop_owed_close(&app);
+    }
+    out
+}
+
+/// A running export. Its end takes a close owed meanwhile.
+struct Exporting<'a, R: Runtime>(&'a AppHandle<R>);
+
+impl<'a, R: Runtime> Exporting<'a, R> {
+    fn start(app: &'a AppHandle<R>) -> Self {
+        let st = app.state::<AppState>();
+        st.exporting.fetch_add(1, Ordering::SeqCst);
+        Exporting(app)
+    }
+}
+
+impl<R: Runtime> Drop for Exporting<'_, R> {
+    fn drop(&mut self) {
+        let st = self.0.state::<AppState>();
+        st.exporting.fetch_sub(1, Ordering::SeqCst);
+        take_owed_close(self.0);
+    }
 }
 
 /// The score of any two visible references, with no `MIN_SCORE` cut (Compare). A hidden or
@@ -1648,8 +1745,15 @@ pub fn score_pair<R: Runtime>(app: AppHandle<R>, a: String, b: String) -> Result
     Ok(o.index.score(find(&a)?, find(&b)?))
 }
 
-/// The longest side the lightbox shows at full size; a larger original gets a preview.
+/// The longest side of a preview the lightbox makes: of a picture the webview can't read, or
+/// of one that is too large for it.
 pub const LIGHTBOX_MAX_SIDE: u32 = 8192;
+
+/// How large a picture the webview shows itself: any camera's, at about half a GB for the
+/// largest. Making a preview of one takes many seconds.
+fn webview_shows(width: u32, height: u32) -> bool {
+    width.max(height) <= 16_384 && u64::from(width) * u64::from(height) <= 120_000_000
+}
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1677,8 +1781,8 @@ pub enum Note {
     Converted,
 }
 
-/// What the lightbox loads: the original when the webview shows it right (`Decoded.browser`,
-/// longest side at most `LIGHTBOX_MAX_SIDE`) or it moves, else an sRGB PNG decoded once into
+/// What the lightbox loads: the original when the webview shows it right (`Decoded.browser` and
+/// `webview_shows`) or it moves, else an sRGB PNG decoded once into
 /// `<cache_dir>/lightbox/`, outside the library. The reference is resolved under the lock; the
 /// decode runs off it, off the main thread. IPC args: `{ refId }`.
 #[tauri::command(async)]
@@ -1744,7 +1848,7 @@ fn lightbox_from(original: &Path, r: &Reference, cache: &Path) -> Result<Lightbo
     if original.extension().is_some_and(|e| e == "jpg")
         && let Ok(bytes) = std::fs::read(original)
         && let Some((width, height)) = crate::decode::browser_jpeg(&bytes)
-        && width.max(height) <= LIGHTBOX_MAX_SIDE
+        && webview_shows(width, height)
     {
         return Ok(LightboxSource {
             path: original_path,
@@ -1761,7 +1865,7 @@ fn lightbox_from(original: &Path, r: &Reference, cache: &Path) -> Result<Lightbo
     let d = import::decode_srgb(original).map_err(|s| format!("{s:?}"))?;
     let (w, h) = import::fit(d.width, d.height, LIGHTBOX_MAX_SIDE);
     let whole = (w, h) == (d.width, d.height);
-    let full = d.animated || (d.browser && whole);
+    let full = d.animated || (d.browser && webview_shows(d.width, d.height));
     let io = |e: std::io::Error| e.to_string();
     std::fs::create_dir_all(cache).map_err(io)?;
     // Through a temp file and a rename: a crash never leaves a half-written preview.
@@ -1782,7 +1886,8 @@ fn lightbox_from(original: &Path, r: &Reference, cache: &Path) -> Result<Lightbo
         let rgba = if whole {
             d.rgba
         } else {
-            image::imageops::resize(&d.rgba, w, h, image::imageops::FilterType::Lanczos3)
+            // Less than half the time of Lanczos, for a picture that is only made a little smaller.
+            image::imageops::resize(&d.rgba, w, h, image::imageops::FilterType::Triangle)
         };
         write(&png, &|mut to| {
             rgba.write_to(&mut to, image::ImageFormat::Png)
@@ -1909,14 +2014,17 @@ fn run_import<R: Runtime>(
     // Taken before the hash snapshot, so a queued import sees the previous one's results.
     // Every exit releases it and takes a close owed meanwhile (I1).
     let gate = hold_gate(app);
-    let (root, known, stored) = {
+    let (root, number, known, stored) = {
         let open = lock(&st.open);
-        let lib = &open.as_ref().ok_or(NO_LIBRARY)?.lib;
-        let trashed = lib.data.trash.iter().map(|t| &t.reference);
-        let files = trashed.chain(&lib.data.references);
+        let o = open.as_ref().ok_or(NO_LIBRARY)?;
+        let trashed = o.lib.data.trash.iter().map(|t| &t.reference);
+        let files = trashed.chain(&o.lib.data.references);
         let files = files.map(|r| (r.hash.clone(), r.file.clone())).collect();
-        (lib.root.clone(), known_hashes(lib), files)
+        (o.lib.root.clone(), o.number, known_hashes(&o.lib), files)
     };
+    if !root.is_dir() {
+        return Err(library_error(LibraryError::Gone(root)));
+    }
     // A Cancel from before this import (or for an earlier one) never stops it.
     st.import_cancel.store(false, Ordering::SeqCst);
     let mut last: Option<Instant> = None;
@@ -1939,6 +2047,16 @@ fn run_import<R: Runtime>(
             }
             !st.import_cancel.load(Ordering::SeqCst)
         });
+    // What was shown of a file that has been put right can come from the damaged one.
+    for (hash, d) in std::mem::take(&mut intake.mended) {
+        for file in library_edit::lightbox_files(&st.cache_dir.join("lightbox"), &hash) {
+            let _ = std::fs::remove_file(file);
+        }
+        let mut sizes = vec![];
+        let ids = correct(&st, number, &hash, &d, &mut sizes);
+        st.saver.notify_one(); // a corrected size is saved with nothing else to save
+        let _ = app.emit("library://thumbs-rebuilt", Rebuilt { ids, sizes });
+    }
     let change = loop {
         let mut open = lock(&st.open);
         let Some(o) = open.as_mut().filter(|o| o.lib.root == root) else {
@@ -2083,9 +2201,9 @@ fn paste<R: Runtime>(
 /// window stays open on the failure (R1, round 2). The intake is busy during a paste, so no gate
 /// has taken the close yet.
 fn drop_owed_close<R: Runtime>(app: &AppHandle<R>) {
-    app.state::<AppState>()
-        .close_owed
-        .store(false, Ordering::SeqCst);
+    let st = app.state::<AppState>();
+    st.close_owed.store(false, Ordering::SeqCst);
+    *lock(&st.close_since) = None;
 }
 
 /// The last path component, with `< > : " / \ | ? *` and control characters as `_`. Nothing
@@ -2145,15 +2263,18 @@ pub fn search<R: Runtime>(
 
 #[tauri::command]
 pub fn get_settings<R: Runtime>(app: AppHandle<R>) -> Result<Settings, String> {
-    let st = app.state::<AppState>();
-    let _guard = lock(&st.settings);
-    Ok(settings::load(&st.config_dir))
+    Ok(load_settings(&app.state::<AppState>()))
 }
 
 /// `s` is a patch: absent or null fields keep their stored value.
 #[tauri::command]
 pub fn set_settings<R: Runtime>(app: AppHandle<R>, s: SettingsPatch) -> Result<(), String> {
-    update_settings(&app.state::<AppState>(), s)
+    let theme = s.theme;
+    update_settings(&app.state::<AppState>(), s)?;
+    if let (Some(theme), Some(w)) = (theme, app.get_webview_window("main")) {
+        place::dress(&w, theme);
+    }
+    Ok(())
 }
 
 /// Total physical memory in whole GB, for the first-run Find similar step. `None` if unknown.
@@ -2166,16 +2287,25 @@ pub fn system_ram_gb() -> Option<u64> {
 }
 
 /// The background saver: flushes the open library once its debounce is due. It waits on the
-/// `saver` Condvar, with the deadline as the timeout, and with none when idle or after a
-/// failed flush (held until the next edit), so it never spins. Emits `save-status`.
+/// `saver` Condvar, with the deadline as the timeout, and with none when idle, so it never spins.
+/// Emits `save-status`, but not for another try that fails too: that says nothing new, and a
+/// notice that was closed stays closed.
 pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let st = app.state::<AppState>();
+        let mut told = false; // that it can't save
         let mut open = lock(&st.open);
         loop {
             let now = Instant::now();
             open = match open.as_ref().and_then(|o| o.debounce.deadline()) {
+                // An import, say, saved what this one could not: what the window says is over.
+                None if told => {
+                    drop(open);
+                    let _ = app.emit("save-status", serde_json::json!({ "ok": true }));
+                    told = false;
+                    lock(&st.open)
+                }
                 None => st.saver.wait(open).unwrap_or_else(PoisonError::into_inner),
                 // A newer edit moves the deadline, so it is re-read after every wake.
                 Some(due) if due > now => {
@@ -2183,6 +2313,8 @@ pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
                     woke.unwrap_or_else(PoisonError::into_inner).0
                 }
                 Some(_) => {
+                    // The first try may have been another's (a rebuild), which tells nobody.
+                    told &= open.as_ref().is_some_and(|o| o.debounce.retrying());
                     let begun = open.as_mut().map(|o| (o.number, begin_save(o)));
                     drop(open); // never write library.json or emit under the state lock
                     let saved = match begun {
@@ -2190,11 +2322,15 @@ pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
                         Some((_, Err(e))) => Err(e),
                         _ => Ok(()),
                     };
+                    let failed = saved.is_err();
                     let status = match saved {
                         Ok(()) => serde_json::json!({ "ok": true }),
                         Err(message) => serde_json::json!({ "ok": false, "message": message }),
                     };
-                    let _ = app.emit("save-status", status);
+                    if !failed || !told {
+                        let _ = app.emit("save-status", status);
+                    }
+                    told = failed;
                     lock(&st.open)
                 }
             };
@@ -2211,7 +2347,7 @@ pub fn close_decision(st: &AppState) -> CloseDecision {
     }
     // Owed before the try: an import that ends in between still sees it (no lost wake-up).
     st.close_owed.store(true, Ordering::SeqCst);
-    if st.intake_busy.load(Ordering::SeqCst) {
+    if st.busy() {
         return CloseDecision::Wait; // a paste queued in the UI has not reached Rust yet (R2)
     }
     let _gate = match st.import_gate.try_lock() {
@@ -2220,10 +2356,35 @@ pub fn close_decision(st: &AppState) -> CloseDecision {
         Ok(g) => g,
     };
     st.close_owed.store(false, Ordering::SeqCst);
+    flush_to_close(st)
+}
+
+fn flush_to_close(st: &AppState) -> CloseDecision {
     match lock(&st.open).as_mut().map(flush_open) {
         Some(Err(reason)) => CloseDecision::Prevent(reason),
         _ => CloseDecision::Close,
     }
+}
+
+/// How long a close waits before another one goes ahead.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The window's close button. A copy to a drive that is gone, or a window that hangs, would keep
+/// Horus open for good: after `PATIENCE` another close waits for nothing. But never past the
+/// window's question about typed text (`set_typing`).
+pub fn window_close(st: &AppState) -> CloseDecision {
+    let mut since = lock(&st.close_since);
+    if !st.close_owed.load(Ordering::SeqCst) {
+        *since = None; // no close waits: an import that could not save gave it up (`add_saved`)
+    }
+    if since.is_some_and(|at| at.elapsed() >= PATIENCE) {
+        *since = None;
+        return exit_decision(st);
+    }
+    let decision = close_decision(st);
+    let waits = decision == CloseDecision::Wait;
+    *since = waits.then(|| since.unwrap_or_else(Instant::now));
+    decision
 }
 
 /// The UI's intake queue went busy (`true`) or drained (`false`). A close owed while it was
@@ -2236,15 +2397,83 @@ pub fn intake_busy<R: Runtime>(app: AppHandle<R>, busy: bool) {
     take_owed_close(&app);
 }
 
+/// A field got or lost text that is saved nowhere. Losing the last of it takes an owed close.
+/// With text there the window says so again at every close: it asks about it, and only from its
+/// answer on is the time that the close waits counted. IPC args: `{ on }`.
+#[tauri::command]
+pub fn set_typing<R: Runtime>(app: AppHandle<R>, on: bool) {
+    let st = app.state::<AppState>();
+    st.typing.store(on, Ordering::SeqCst);
+    let waits = !on && st.close_owed.load(Ordering::SeqCst);
+    let mut since = lock(&st.close_since);
+    *since = waits.then(|| since.unwrap_or_else(Instant::now));
+    drop(since);
+    take_owed_close(&app);
+}
+
+/// "Keep writing", to the question whether typed text may be lost: the window stays.
+#[tauri::command]
+pub fn stay_open<R: Runtime>(app: AppHandle<R>) {
+    drop_owed_close(&app);
+}
+
+/// The app ends without its window (macOS, or a sign-out), or without waiting any longer: what
+/// can be saved is saved, at once. The next open offers an import that this cuts short.
+pub fn exit_decision(st: &AppState) -> CloseDecision {
+    keep_place(st);
+    if st.skip_close_flush.load(Ordering::SeqCst) {
+        return CloseDecision::Close;
+    }
+    flush_to_close(st)
+}
+
+/// Remembers where the window is for the next start. Not worth a word when it fails.
+pub fn keep_place(st: &AppState) {
+    let window = *lock(&st.place);
+    if window.is_some() && window != load_settings(st).window {
+        let patch = SettingsPatch {
+            window,
+            ..SettingsPatch::default()
+        };
+        if let Err(e) = update_settings(st, patch) {
+            eprintln!("Couldn't remember the window's place: {e}");
+        }
+    }
+}
+
+/// Where the window was when Horus closed.
+pub fn last_place(st: &AppState) -> Option<Place> {
+    load_settings(st).window
+}
+
+pub fn theme(st: &AppState) -> settings::Theme {
+    load_settings(st).theme
+}
+
+fn load_settings(st: &AppState) -> Settings {
+    let _guard = lock(&st.settings);
+    settings::load(&st.config_dir)
+}
+
+/// The menu bar would stand above a picture that fills the screen, so Present takes it away and
+/// puts it back. IPC args: `{ on }`.
+#[tauri::command]
+pub fn show_menu<R: Runtime>(window: tauri::WebviewWindow<R>, on: bool) -> Result<(), String> {
+    let done = match on {
+        true => window.show_menu(),
+        false => window.hide_menu(),
+    };
+    done.map_err(|e| e.to_string())
+}
+
 /// The save-failure dialog's "Try again". On a good flush Rust closes the window itself, so
-/// the UI needs no window-destroy permission.
+/// the UI needs no window-destroy permission. It waits for no copy: one that hangs may be why the
+/// dialog is there (`window_close`), and nothing in it would say so.
 #[tauri::command]
 pub fn retry_save<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let st = app.state::<AppState>();
-    match close_decision(&st) {
-        CloseDecision::Prevent(reason) => return Err(reason),
-        CloseDecision::Wait => return Ok(()), // the running import's end closes the window
-        CloseDecision::Close => {}
+    if let CloseDecision::Prevent(reason) = exit_decision(&st) {
+        return Err(reason);
     }
     st.skip_close_flush.store(true, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("main") {
@@ -2455,7 +2684,10 @@ mod tests {
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"lastLibrary": null, "theme": "system", "findSimilar": "unset", "introSeen": false})
+            serde_json::json!({
+                "lastLibrary": null, "theme": "system", "findSimilar": "unset",
+                "findSimilarPaused": false, "introSeen": false, "window": null
+            })
         );
     }
 
@@ -2510,7 +2742,7 @@ mod tests {
         let e = created();
         assert_eq!(
             create_library(e.handle(), e.lib.clone(), false).unwrap_err(),
-            "That folder already contains a Horus library. Open it instead."
+            "That folder already contains a Horus library. Open it instead, or choose another folder."
         );
         let empty = Path::new(&e.lib)
             .join("images")
@@ -2540,15 +2772,24 @@ mod tests {
     #[test]
     fn create_refuses_existing_library_with_open_hint() {
         let e = created();
-        let hint = "That folder already contains a Horus library. Open it instead.";
+        let hint = "That folder already contains a Horus library. Open it instead, or choose another folder.";
         assert_eq!(
             create_library(e.handle(), e.lib.clone(), false).unwrap_err(),
             hint
         );
         // The same answer when the library sits in the "Horus Library" subfolder.
         let pics = pictures(&e).to_string_lossy().into_owned();
-        create_library(e.handle(), pics.clone(), false).unwrap();
-        assert_eq!(create_library(e.handle(), pics, false).unwrap_err(), hint);
+        let new = create_library(e.handle(), pics.clone(), false).unwrap();
+        assert_eq!(
+            create_library(e.handle(), pics.clone(), false).unwrap_err(),
+            hint
+        );
+        // One that can't be opened: the way on, not "open it" (S8-2).
+        for name in ["library.json", "library.bak.json"] {
+            fs::write(new.root.join(name), "{").unwrap();
+        }
+        let why = create_library(e.handle(), pics, false).unwrap_err();
+        assert!(why.contains("library in another folder"), "{why}");
     }
 
     #[test]
@@ -2791,7 +3032,9 @@ mod tests {
         );
         let hits = search(e.handle(), "evil plate".into(), None).unwrap().hits;
         assert!(
-            !hits.contains(&Hit::Reference { id: "bad".into() }),
+            !hits
+                .iter()
+                .any(|h| matches!(h, Hit::Reference { id, .. } if id == "bad")),
             "{hits:?}"
         );
         // Hidden, not dropped: the next save (an import) keeps the entry.
@@ -3228,6 +3471,7 @@ mod tests {
             taxonomy: false,
             links: false,
             boards: false,
+            order: false,
         };
         let c = change(open.as_ref().unwrap(), &touched, None);
         assert!(c.references.is_empty());
@@ -3456,22 +3700,26 @@ mod tests {
         assert!(!cache_of(&e).exists(), "the grant came before the folder");
         let outside = tempfile::tempdir().unwrap();
         let wide = outside.path().join("wide.png");
-        image::RgbImage::from_pixel(9000, 2, image::Rgb([10, 120, 200]))
-            .save(&wide)
-            .unwrap();
-        let p = wide.to_string_lossy().into_owned();
-        let res = tauri::async_runtime::block_on(import_paths(e.handle(), vec![p], None, None));
-        let id = res.unwrap().report.added[0].clone();
-
-        let got = lightbox_source(e.handle(), id).unwrap();
-        assert!(!got.full, "a PNG over 8192 px gets a preview");
+        let shown = |side: u32| {
+            image::RgbImage::from_pixel(side, 4, image::Rgb([10, 120, 200]))
+                .save(&wide)
+                .unwrap();
+            let p = wide.to_string_lossy().into_owned();
+            let res = tauri::async_runtime::block_on(import_paths(e.handle(), vec![p], None, None));
+            lightbox_source(e.handle(), res.unwrap().report.added[0].clone()).unwrap()
+        };
+        let got = shown(17_000);
+        assert!(!got.full, "a PNG over 16384 px gets a preview");
         assert_eq!((got.width, got.height), (LIGHTBOX_MAX_SIDE, 2));
-        assert_eq!((got.original_width, got.original_height), (9000, 2));
+        assert_eq!((got.original_width, got.original_height), (17_000, 4));
         assert_eq!(got.note, Some(Note::Reduced));
         let png = PathBuf::from(&got.path);
         assert!(png.starts_with(cache_of(&e)) && png.is_file());
         assert_eq!(image::image_dimensions(&png).unwrap(), (8192, 2));
         assert!(e.app.asset_protocol_scope().is_allowed(&png));
+        // P4-1: a 60 megapixel picture took 10 seconds to be made smaller than it was.
+        let got = shown(9000);
+        assert_eq!((got.full, got.width, got.note), (true, 9000, None));
     }
 
     #[test]
@@ -3563,26 +3811,61 @@ mod tests {
         assert_eq!(saved_tag_count(&e), 1);
     }
 
-    /// Ruling 1: after a failed flush the saver waits for the next edit; it never spins.
-    #[test]
-    fn failed_background_flush_does_not_spin() {
-        let (e, id) = with_small();
+    /// Every `save-status` from now on.
+    fn statuses(e: &Env) -> Arc<Mutex<Vec<serde_json::Value>>> {
         let statuses = Arc::new(Mutex::new(vec![]));
         let seen = statuses.clone();
         e.app.listen_any("save-status", move |ev| {
             let v: serde_json::Value = serde_json::from_str(ev.payload()).unwrap();
             lock(&seen).push(v);
         });
+        statuses
+    }
+
+    /// Another save (a rebuild's, a switch's) failed first, and said nothing in the window.
+    #[test]
+    fn the_saver_says_a_failure_that_it_did_not_meet_first() {
+        let (e, id) = with_small();
+        wait_saved(&e);
+        let statuses = statuses(&e);
+        fs::create_dir(Path::new(&e.lib).join("library.json.tmp")).unwrap();
+        add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
+        let state = st(&e);
+        assert!(flush_open(lock(&state.open).as_mut().unwrap()).is_err());
+        until("a word about it", || !lock(&statuses).is_empty()); // the next try comes after seconds
+        assert_eq!(lock(&statuses)[0]["ok"], false);
+    }
+
+    /// An import, a crop or Empty Trash saves at once, and with it what the saver could not.
+    #[test]
+    fn the_saver_says_that_another_save_worked() {
+        let (e, id) = with_small();
+        wait_saved(&e);
+        let statuses = statuses(&e);
+        let blocker = Path::new(&e.lib).join("library.json.tmp");
+        fs::create_dir(&blocker).unwrap();
+        add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
+        until("the failure", || !lock(&statuses).is_empty());
+        assert_eq!(lock(&statuses)[0]["ok"], false);
+        fs::remove_dir(&blocker).unwrap();
+        let state = st(&e);
+        flush_open(lock(&state.open).as_mut().unwrap()).unwrap();
+        until("a word that it is over", || lock(&statuses).len() > 1);
+        assert_eq!(lock(&statuses)[1]["ok"], true);
+    }
+
+    /// Ruling 1: after a failed flush the saver waits for the next edit, or a few seconds (O10-2);
+    /// it never spins.
+    #[test]
+    fn failed_background_flush_does_not_spin() {
+        let (e, id) = with_small();
+        let statuses = statuses(&e);
         fs::create_dir(Path::new(&e.lib).join("library.json.tmp")).unwrap();
         add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
         poll("the saver never tried", || !lock(&statuses).is_empty());
         std::thread::sleep(Duration::from_millis(1000));
         let got = lock(&statuses).clone();
-        assert_eq!(
-            got.len(),
-            1,
-            "one try, then wait for the next edit: {got:?}"
-        );
+        assert_eq!(got.len(), 1, "one try, then a wait: {got:?}");
         assert_eq!(got[0]["ok"], false);
         let message = got[0]["message"].as_str().unwrap();
         assert!(
@@ -3591,7 +3874,12 @@ mod tests {
         );
         let state = st(&e);
         let open = lock(&state.open);
-        assert_eq!(open.as_ref().unwrap().debounce.deadline(), None);
+        let debounce = &open.as_ref().unwrap().debounce;
+        let wait = debounce.deadline().unwrap() - Instant::now();
+        assert!(
+            debounce.retrying() && wait > Duration::from_secs(2),
+            "{wait:?}"
+        );
     }
 
     #[test]
@@ -3836,8 +4124,24 @@ mod tests {
         assert!(!view.taxonomy_read_only);
         let warning = view.warning.unwrap();
         assert!(warning.contains(TAX_BACKUP), "{warning}");
+        assert!(warning.contains("taxonomy.damaged.json"), "{warning}");
 
+        // No usable backup: the starting list takes its place, and the artist goes on.
         fs::write(root.join("taxonomy.bak.json"), "{").unwrap();
+        let view = open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(!view.taxonomy_read_only);
+        let warning = view.warning.unwrap();
+        assert!(warning.contains(TAX_SEED), "{warning}");
+        assert_eq!(fs::read(root.join("taxonomy.damaged.json")).unwrap(), b"{");
+        add_technique(e.handle(), halo(), None).unwrap();
+        let view = open_library(e.handle(), e.lib.clone()).unwrap();
+        assert!(view.warning.is_none(), "{:?}", view.warning);
+
+        // The same where nothing can be written.
+        for f in ["taxonomy.json", "taxonomy.bak.json"] {
+            fs::write(root.join(f), "{").unwrap();
+        }
+        fs::create_dir(root.join("taxonomy.json.tmp")).unwrap();
         let view = open_library(e.handle(), e.lib.clone()).unwrap();
         assert!(view.taxonomy_read_only);
         let json = serde_json::to_value(&view).unwrap();
@@ -3981,14 +4285,14 @@ mod tests {
         p
     }
 
-    fn drop_thumbs(root: &Path, hash: &str) {
+    pub(super) fn drop_thumbs(root: &Path, hash: &str) {
         for size in [256, 1024] {
             fs::remove_file(thumb_path_in(root, hash, size).unwrap()).unwrap();
         }
     }
 
-    fn until(what: &str, ok: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+    pub(super) fn until(what: &str, ok: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !ok() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));

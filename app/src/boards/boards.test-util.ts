@@ -36,6 +36,7 @@ export function boardsApi(over: Partial<Api> = {}): Api {
     exportBoard: vi.fn(async () => ({ written: [], credits: "credits.txt", skipped: [], folder: "D:/out/Harbour 2026-12-23" })),
     pickFolder: vi.fn(async () => "D:/out"),
     revealFolder: vi.fn(async () => {}),
+    showMenu: vi.fn(async () => {}),
     lightboxSource: vi.fn(async (id: string) => ({ path: `full/${id}`, full: true, width: 3, height: 4, originalWidth: 3, originalHeight: 4, alpha: false })),
     ...over,
   } as unknown as Api;

@@ -37,6 +37,9 @@
 /* Always wins: the minifier folds a list with :has() into one :is(), which outweighs a plain [hidden] rule. */
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
+/* Until the theme is known the window's own ground shows (place.rs `dress`), never a white page (E6-3). */
+:root:not([data-theme]) body { background: none; }
+:root:not([data-theme]) body > * { visibility: hidden; }
 body {
   display: grid; grid-template-rows: 52px auto 1fr 36px; grid-template-columns: minmax(0, 1fr);
   background: var(--shell); color: var(--ink);
@@ -59,13 +62,14 @@ button:disabled { cursor: default; }
 .tab.is-on { color: var(--ink); box-shadow: inset 0 -2px 0 var(--ink); }
 .tab:disabled { color: var(--ink-3); }
 .count { font: 500 12px var(--mono); margin-left: 4px; }
-.search { position: relative; margin-left: auto; width: min(420px, 34vw); }
+.search { position: relative; margin-left: auto; width: min(420px, 34vw); min-width: 200px; }
 .search input { width: 100%; height: 32px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--shell); color: var(--ink); font: 14px var(--sans); }
 .search input::placeholder { color: var(--ink-3); }
 .search input::-webkit-search-cancel-button, .pk-search::-webkit-search-cancel-button, .tx-search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; cursor: pointer; background: var(--ink-2); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 14 14%27%3E%3Cpath d=%27M3 3l8 8M11 3l-8 8%27 stroke=%27black%27 stroke-width=%271.6%27/%3E%3C/svg%3E") center/contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 14 14%27%3E%3Cpath d=%27M3 3l8 8M11 3l-8 8%27 stroke=%27black%27 stroke-width=%271.6%27/%3E%3C/svg%3E") center/contain no-repeat; }
-.q-results { position: absolute; top: 38px; left: 0; right: 0; margin: 0; padding: 6px 0; list-style: none; background: var(--panel); border: 1px solid var(--line-2); box-shadow: 0 12px 28px rgb(0 0 0 / .14); z-index: 20; max-height: 60vh; overflow: auto; }
+.q-results { position: absolute; top: 38px; right: 0; width: max(100%, min(340px, 100vw - 32px)); margin: 0; padding: 6px 0; list-style: none; background: var(--panel); border: 1px solid var(--line-2); box-shadow: 0 12px 28px rgb(0 0 0 / .14); z-index: 20; max-height: 60vh; overflow: auto; }
 .q-results li { display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: baseline; padding: 8px 14px; cursor: pointer; }
 .q-results li[aria-selected="true"], .q-results li:hover { background: var(--shell); }
+.q-results li[aria-selected="true"], .le-opts [aria-selected="true"], .bd-pick[aria-current="true"] { box-shadow: inset 3px 0 0 var(--ink); } /* what is chosen: the grey alone is 1.06:1 (E1-4) */
 .q-results .sw { width: 10px; height: 10px; border-radius: 50%; align-self: center; }
 .q-results b { font: 500 15px var(--serif); }
 .q-results [data-r] b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } /* reference titles, as .row b */
@@ -125,6 +129,11 @@ body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter:
 /* one line, inside the 48px below the specimen: never over the plate. Only the credit shrinks
    (design review F2); the separator leads each later item, so the credit's ellipsis never eats it. */
 .lab-meta { max-width: calc(100% - 32px); display: flex; white-space: nowrap; overflow: hidden; }
+/* A low card, as on a small laptop with big text, gives its height to the picture (E3-4). */
+@container (max-height: 300px) {
+  .specimen { width: min(100cqw - 120px, (100cqh - 48px) * var(--ar, .75)); margin-bottom: 28px; }
+  .lab-meta { bottom: 4px; }
+}
 .lab-meta .lab-credit { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lab-meta span + span::before { content: " · "; white-space: pre; }
 /* Design review F1: the plate's actions in one row, clear of the readout. Design judgement #7:
@@ -205,6 +214,7 @@ body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter:
 .status .board-scope:has(b):not([hidden]) { display: flex; align-items: baseline; overflow: visible; white-space: pre; }
 .status .board-scope b { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .status .sim-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status .did { flex: 0 99 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
 @media (max-width: 1100px) {
   .status { gap: 10px; }
   .board-count { display: none; }
@@ -214,15 +224,21 @@ body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter:
 
 
 @media (max-width: 1100px) {
+  .top { gap: 12px; padding: 0 12px; }
+  .tab { padding: 0 8px; }
   .work { grid-template-columns: minmax(0, 1fr) 300px; }
   .cell { padding: 10px 14px; }
   .v.serif { font-size: 18px; } .v { font-size: 16px; } .v.mono { font-size: 14px; }
 }
+/* The views in a row of their own, so the search field keeps its room (E3-1). */
+@media (max-width: 900px) {
+  body { grid-template-rows: auto auto 1fr 36px; }
+  .top { flex-wrap: wrap; gap: 8px 12px; padding: 8px 16px 0; }
+  .tabs { order: 3; width: 100%; overflow-x: auto; height: 36px; }
+  .search { width: auto; flex: 1; }
+}
 @media (max-width: 760px) {
   body { grid-template-rows: auto auto auto auto; height: auto; }
-  .top { flex-wrap: wrap; gap: 12px; padding: 10px 16px; }
-  .tabs { order: 3; width: 100%; overflow-x: auto; height: 40px; }
-  .search { width: auto; flex: 1; }
   .record { grid-template-columns: 1fr 1fr; }
   .record .back { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); min-height: 40px; max-width: none; }
   .cell:nth-child(3) { border-left: 0; }
@@ -256,7 +272,7 @@ body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter:
 /* D9: bottom left, over the plate or canvas, never over the inspector's controls on the right. */
 .notice { position: fixed; left: 20px; bottom: 48px; z-index: 45; /* over the lightbox (40); dialogs raised over it use 45 too */ width: min(380px, calc(100vw - 40px)); max-height: 50vh; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 8px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line-2); box-shadow: 0 12px 28px rgb(0 0 0 / .14); font-size: 13px; }
 .notice[hidden] { display: none; }
-.notice p { margin: 0; }
+.notice p { margin: 0; overflow-wrap: anywhere; } /* a folder path has no place to break (P3-1) */
 .notice ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; color: var(--ink-2); }
 .notice li .mono { color: var(--ink); margin-right: 6px; overflow-wrap: anywhere; }
 .notice .text-btn { justify-self: start; }
@@ -290,6 +306,9 @@ body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter:
 
 /* technique picker (Plan 2 Task 8): docked in the margin, replacing the tabs while open */
 .margin:has(> .picker) > :not(.picker) { display: none; }
+/* Over Link… and Boards… the whole column scrolls: together with the tags they are higher than it (E3-2). */
+.margin:has(> .link-editor, > .board-menu) { overflow: auto; }
+.margin:has(> .link-editor, > .board-menu) > .pane { flex: none; overflow: visible; }
 .work:has(.picker) .leaders { display: none; }
 .tag-open { padding: 5px 10px; background: var(--panel); color: var(--ink); font-weight: 500; font-size: 13px; }
 .picker { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px 24px; display: flex; flex-direction: column; gap: 12px; }
@@ -363,13 +382,16 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 .lib-new p { margin: 0; color: var(--ink-2); }
 .lib-new .mono { color: var(--ink); overflow-wrap: anywhere; }
 .lib-new-actions { display: flex; gap: 12px; }
+.lib-new[inert] { opacity: .5; }
+.lib-busy { margin: 0; color: var(--ink-2); font-size: 13px; }
+.lib-busy:not(:empty) { padding: 0 14px 10px; }
 
 .inbox { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-height: 0; }
 .inbox-head { display: flex; align-items: baseline; gap: 20px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .inbox-title { margin: 0; font: 500 17px/1.25 var(--serif); }
 .inbox-actions { display: flex; gap: 14px; margin-left: auto; }
 .inbox-body { display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-height: 0; }
-.inbox-grid { overflow: auto; padding: 20px; min-height: 0; }
+.inbox-grid { overflow: auto; padding: 20px; min-height: 0; overflow-anchor: none; } /* windowed.ts keeps the place */
 .inbox-grid[hidden], .inbox-empty[hidden] { display: none; }
 .inbox-empty { margin: 0; padding: 20px; }
 .inbox-dock { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--panel); }
@@ -398,35 +420,37 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 
 /* minimal lightbox (Plan 2 Task 10; Plan 4 replaces the chrome). Positions come from the CSSOM. */
 .lb-open { padding: 5px 10px; background: var(--panel); color: var(--ink); font-weight: 500; font-size: 13px; }
-.lightbox { position: fixed; inset: 0; z-index: 40; display: grid; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: minmax(0, 1fr) 36px; background: var(--shell); }
+.lightbox { position: fixed; inset: 0; z-index: 40; display: grid; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: minmax(0, 1fr) auto; background: var(--shell); }
 .lb-stage { position: relative; margin: 20px 0 20px 20px; background: var(--card); overflow: hidden; cursor: crosshair; touch-action: none; user-select: none; }
 .lb-plate { position: absolute; box-shadow: 0 1px 2px rgb(0 0 0 / .25), 0 14px 34px rgb(0 0 0 / .22); }
 .lb-plate img { display: block; width: 100%; height: 100%; -webkit-user-drag: none; }
 .lb-box, .lb-draft, .lb-pending { position: absolute; pointer-events: none; }
 .lb-box { border: 2px dotted var(--c); box-shadow: 0 0 0 1px rgb(0 0 0 / .8), inset 0 0 0 1px var(--card-ink); } /* a region tag: dotted, in its operation ink */
+.lb-boxes.is-moving .lb-box.is-on { opacity: .35; }
+.lb-stage[data-grip="move"] { cursor: move; }
+.lb-stage[data-grip="ew"] { cursor: ew-resize; }
+.lb-stage[data-grip="ns"] { cursor: ns-resize; }
+.lb-stage[data-grip="nwse"] { cursor: nwse-resize; }
+.lb-stage[data-grip="nesw"] { cursor: nesw-resize; }
 .lb-draft { border: 1.5px solid var(--card-ink); box-shadow: 0 0 0 1.5px rgb(0 0 0 / .8); }
 .lb-pending { border: 2px dotted var(--card-ink); box-shadow: 0 0 0 1.5px rgb(0 0 0 / .8); } /* the region being tagged */
 .lb-draft[hidden], .lb-pending[hidden] { display: none; }
 .lb-side { grid-column: 2; grid-row: 1 / 3; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--panel); }
-.lb-bar { position: relative; grid-column: 1; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 0 20px; border-top: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+/* The bar never runs over the docked panel: its row grows as the buttons wrap. */
+.lb-bar { position: relative; grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; min-height: 36px; padding: 5px 20px; border-top: 1px solid var(--line); background: var(--panel); font-size: 13px; }
 /* No dock open: the side column folds away, so the image gets the width (design judgement #6). */
 .lightbox:not(:has(.lb-side > *)) .lb-side { display: none; }
 @media (min-width: 761px) {
   .lightbox:not(:has(.lb-side > *)) { grid-template-columns: minmax(0, 1fr) 0; }
   .lightbox:not(:has(.lb-side > *)) .lb-stage { margin-right: 20px; }
 }
-/* The bar never runs over the docked panel: its row grows as the buttons wrap. */
-@media (max-width: 1100px) {
-  .lightbox { grid-template-rows: minmax(0, 1fr) auto; }
-  .lb-bar { flex-wrap: wrap; min-height: 36px; padding: 6px 16px; gap: 6px 14px; }
-  .lb-close { margin-left: auto; } /* at the right, also alone in a second row */
-}
+.lb-close { margin-left: auto; } /* at the right, also alone in a second row */
 .lb-hint { margin: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px) {
   .lightbox { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto auto; }
   .lb-stage { margin: 16px; }
   .lb-side { grid-column: 1; grid-row: 2; max-height: 45vh; border-left: 0; border-top: 1px solid var(--line); }
-  .lb-bar { grid-row: 3; min-height: 36px; }
+  .lb-bar { grid-row: 3; }
 }
 
 /* Plan 3 Task 4: the graph canvas, its WebGL fallback, and the dev-only scene harness */
@@ -556,7 +580,7 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 .lb-note { position: absolute; left: 12px; bottom: 12px; margin: 0; padding: 4px 8px; background: var(--panel); color: var(--ink-2); font-size: 12px; pointer-events: none; }
 .lb-note[hidden] { display: none; }
 .lb-zoom, .lb-size { color: var(--ink-2); font: 500 12px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.lb-bar .lb-hint { flex: 1 1 auto; min-width: 0; } /* the zoom and size readouts keep their room */
+.lb-bar .lb-hint { flex: 1 1 0; min-width: 14ch; } /* it gives way first: the zoom and size readouts keep their room */
 /* Design review F10: the rest of the keys, opened above the bar. */
 .lb-keys { flex: none; color: var(--ink-2); }
 .lb-keys summary { cursor: pointer; }
@@ -576,6 +600,9 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 .le-opts [role="option"] img { flex: none; width: 36px; height: 36px; object-fit: contain; }
 .le-opts [role="option"] { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; padding: 6px 8px; cursor: pointer; font: 15px/1.3 var(--serif); }
 .le-opts [role="option"][aria-selected="true"], .le-opts [role="option"]:hover { background: var(--shell); }
+.le-opts:empty { display: none; }
+.le-none { margin: 0; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.le-none:empty { display: none; }
 .le-current { margin: 0; font: italic 400 14px/1.45 var(--serif); color: var(--ink-2); }
 .le-label { font-size: 13px; color: var(--ink-2); }
 .le-why { width: 100%; padding: 6px 8px; border: 1px solid var(--line-2); background: var(--shell); color: var(--ink); font: 15px/1.45 var(--serif); resize: vertical; }
@@ -584,7 +611,6 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 .le-save { padding: 5px 12px; border: 1px solid var(--line-2); color: var(--ink); font-weight: 500; }
 .le-save:disabled { color: var(--ink-3); }
 .group-head { margin: 12px 0 2px; font: 400 12px/1.4 var(--sans); color: var(--ink-2); }
-.row.linked .sc small { font: 12px var(--sans); color: var(--ink-2); }
 .link-new { margin: 4px 0 10px; }
 .links-msg { margin: 0; font-size: 13px; color: var(--ink); }
 .links-msg:empty { display: none; }
@@ -613,7 +639,8 @@ body[data-view="boards"] > [data-view-host="boards"] { display: grid; }
 .bd-actions [aria-pressed="true"] { text-decoration-color: currentColor; }
 /* Compare's Value view: pressed like .tree-all (design review). */
 .cmp-top [aria-pressed="true"] { text-decoration-color: currentColor; }
-.cmp-top [aria-pressed="true"]::after { content: " · on"; font: 500 11px var(--mono); color: var(--ink-2); }
+.cmp-top [aria-pressed="true"]::after, [data-value-btn][aria-pressed="true"]::after { content: " · on"; font: 500 11px var(--mono); color: var(--ink-2); }
+[data-value-btn][aria-pressed="true"] { text-decoration-color: currentColor; }
 /* Design review F11: a fixed label, with the state as a suffix like .tree-all; Delete sits apart. */
 .bd-scope[aria-pressed="true"]::after { content: " · on"; font: 500 11px var(--mono); color: var(--ink-2); }
 .bd-actions .sep { align-self: center; width: 1px; height: 16px; background: var(--line-2); }
@@ -628,9 +655,10 @@ body[data-view="boards"] > [data-view-host="boards"] { display: grid; }
 .bd-empty-hint { margin: 0; font-size: 13px; color: var(--ink-2); }
 .pane-tip { margin: 2px 0 8px; font-size: 12px; color: var(--ink-2); }
 kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2); border-radius: 2px; }
-.bd-grid { flex: 1; min-height: 0; overflow: auto; padding: 4px 4px 24px; } /* 4px: room for the focus ring */
+.bd-grid { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 4px 4px 24px; } /* 4px: room for the focus ring */
 .bd-tile { position: relative; width: var(--wg-tile); touch-action: none; cursor: grab; }
 .bd-tile:focus-visible { outline: none; }
+.bd-tile.is-at .bd-plate { outline: 2px solid var(--ink); outline-offset: 1px; } /* Present starts here */
 .bd-tile:focus-visible .bd-plate { outline: 2px solid var(--focus); outline-offset: 2px; }
 .bd-plate { position: relative; display: block; width: 100%; height: var(--wg-tile, 96px); background: var(--card); box-shadow: inset 0 0 0 1px var(--line-2); } /* 96px: the drag ghost, outside the grid */
 .bd-plate img { display: block; width: 100%; height: 100%; }
@@ -655,7 +683,6 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .details-open { padding: 5px 10px; background: var(--panel); color: var(--ink); font-weight: 500; font-size: 13px; } /* Task 3c: a chip like its row */
 .off-board { position: absolute; top: 14px; left: 16px; padding: 3px 8px; background: var(--ink); color: var(--panel); font: 500 12px var(--mono); }
 .off-board[hidden] { display: none; }
-.off-board-note { color: var(--ink-2); font-style: italic; }
 .board-scope b { font-weight: 600; }
 /* Plan 4 Task 5, fix round 1: no native image drag on board tiles (I1); the focus's boards (S1). */
 .bd-tile img { -webkit-user-drag: none; }
@@ -689,6 +716,7 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .compare li[data-tech] { cursor: default; }
 .cmp-dock:empty { display: none; }
 @media (max-width: 900px) { .cmp-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 901px) { .cmp-title { min-height: 2.6em; } } /* two lines, so both pictures start at one height (F9-2) */
 
 /* Plan 5 Task 6: the Settings panel and its Find similar section. A lifted sheet (Menu lift)
    over the dimmed window; hairlines inside; ink only, no chroma (the switch, the bar). */
@@ -730,7 +758,8 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .q-results .sim-head:hover, .q-results .sim-note:hover { background: none; }
 .q-results .sim-head { font-size: 12px; font-weight: 600; color: var(--ink); }
 .q-results .sim-note { font-size: 12px; color: var(--ink-2); }
-.q-results .sw-ref { background: var(--ink-3); }
+.q-results [data-r] { grid-template-columns: 40px 1fr auto; align-items: center; }
+.q-results .q-thumb { width: 40px; height: 40px; object-fit: contain; }
 /* The drop target sits beside the listbox (C7), directly under it (design judgement §7: to its
    left it covered the record header), while the dropdown is open or a file is dragged over the window. Square, a solid strong hairline (dashed means a partial
    tag, so -0c's dashed drop-target border is not used: design judgement #9), no shadow (it is not a
@@ -765,6 +794,7 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .intro-ops li { display: flex; align-items: center; gap: 8px; font: 500 15px/1.25 var(--serif); color: var(--t); animation: intro-up .45s var(--ease) calc(1.5s + var(--i) * .4s) both; }
 .intro-ops li::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
 .intro-note { margin: 12px 0 0; font-size: 12px; color: var(--ink-2); animation: intro-up .5s var(--ease) 3.2s both; }
+.intro-go { margin: 28px 0 0; font-weight: 500; }
 /* each operation's inks and its place in the sequence */
 .intro [data-op="diff"]  { --c: var(--diff);  --t: var(--diff-text);  --on: var(--diff-on);  --i: 0; }
 .intro [data-op="group"] { --c: var(--group); --t: var(--group-text); --on: var(--group-on); --i: 1; }
@@ -818,6 +848,8 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .lib-segs { display: flex; gap: 2px; }
 .lib-seg { padding: 4px 10px; color: var(--ink-2); font-weight: 500; white-space: nowrap; box-shadow: inset 0 -2px 0 transparent; }
 .lib-seg:hover { color: var(--ink); }
+.lib-segname { display: inline-block; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; } /* the words of the matches */
+.lib-unmatch { min-width: 24px; }
 .lib-seg[aria-pressed="true"] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--ink); }
 .lib-seg[hidden], .lib-acts[hidden], .lib-bar [hidden], .inbox-now[hidden], .inbox-void[hidden], .inbox-formats[hidden] { display: none; }
 .lib-sort { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
@@ -832,6 +864,17 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .is-sel .inbox-tick::before { border-color: var(--ink); background: var(--ink); }
 .is-sel .inbox-tick::after { content: ""; position: absolute; top: 10px; left: 13px; width: 6px; height: 10px; border: solid var(--panel); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 @media (forced-colors: active) { .inbox-tick::before, .is-sel .inbox-tick::before, .is-sel .inbox-tick::after { forced-color-adjust: none; } }
+/* A contrast theme takes shadows and pale grounds away: what is chosen has a line in its own colour (E4-1). */
+@media (forced-colors: active) {
+  :is(.tab, .m-tab, .radial-op, .lib-seg) { border-bottom: 3px solid Canvas; }
+  :is(.tab.is-on, .m-tab.is-on, .radial-op[aria-pressed="true"], .lib-seg[aria-pressed="true"]) { border-bottom-color: Highlight; }
+  :is(.q-results li, .le-opts li, .bd-pick) { border-left: 3px solid Canvas; }
+  :is(.q-results li[aria-selected="true"], .le-opts [aria-selected="true"], .bd-pick[aria-current="true"]) { border-left-color: Highlight; }
+  .text-btn[aria-pressed="false"] { text-decoration: none; }
+  .fs-knob { background: ButtonText; }
+  .fs-switch[aria-checked="true"] { background: Highlight; forced-color-adjust: none; }
+  .fs-switch[aria-checked="true"] .fs-knob { background: HighlightText; }
+}
 .inbox-now { padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .inbox-now p { margin: 0; overflow-wrap: anywhere; }
 .now-title { font: 500 17px/1.3 var(--serif); }
@@ -867,9 +910,13 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .present { position: fixed; inset: 0; z-index: 46; display: grid; grid-template-rows: minmax(0, 1fr) auto; width: 100%; height: 100%; background: #000; }
 .present[data-back="grey"] { background: var(--card); }
 .present[data-back="white"] { background: #fff; }
-.pr-stage { min-height: 0; padding: 24px; }
-.pr-stage:focus { outline: none; } /* the whole screen is the picture; its place is said in the bar */
-.pr-img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.pr-stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; padding: 24px; container-type: size; }
+.pr-stage.is-tall { display: block; overflow-y: auto; }
+.present:focus, .pr-stage:focus { outline: none; } /* the whole screen is the picture; its place is said in the bar */
+.pr-img { display: block; width: 100%; height: 100%; max-width: calc(4px * var(--w)); max-height: calc(4px * var(--h)); margin: auto; object-fit: contain; } /* an icon stays an icon: four times its size at most */
+.pr-img.is-clear { width: min(100cqw, 100cqh * var(--ar)); height: auto; margin: auto; background: var(--card); } /* the card is the picture's size */
+.is-tall .pr-img { width: 100%; height: auto; }
+.present.is-still, .present.is-still * { cursor: none; }
 .pr-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding: 8px 20px; background: var(--panel); font-size: 13px; }
 .pr-text { flex: 1 1 24ch; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .pr-title { font: 500 17px/1.3 var(--serif); }
@@ -919,7 +966,7 @@ body.value .inbox-plate img, body.value .bd-plate img, body.value .dup-plate img
 /* ---------- end of U1 ---------- */
 /* ===== Artist update, package U2 (Reference, search, lightbox, Compare, tagging, graphs) ===== */
 /* the picker: nothing shrinks, and what Apply will do stays in view under a long list */
-.picker { padding-bottom: 0; }
+.picker { padding-bottom: 0; scroll-padding-bottom: var(--bar, 64px); } /* what the keyboard is on never stops under Apply (E1-5) */
 .picker > * { flex: none; }
 .picker > :last-child { padding-bottom: 24px; }
 .pk-title { margin: 0; font: 500 18px/1.25 var(--serif); }
@@ -930,6 +977,7 @@ body.value .inbox-plate img, body.value .bd-plate img, body.value .dup-plate img
 .pk-foot { flex-wrap: wrap; justify-content: flex-end; }
 .pk-msg { flex: 1 1 100%; }
 .pk-msg:empty { display: none; }
+.pk-tip { flex: 1 1 14ch; margin: 0; color: var(--ink-2); font-size: 12px; }
 .pk-card { user-select: none; } /* a double click applies; it never selects words */
 .pk-card.is-hi { box-shadow: inset 0 0 0 1px var(--c, var(--ink)); }
 .pk-chips { border-top: 0; padding-top: 0; }

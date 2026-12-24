@@ -48,6 +48,8 @@ export type ExportReport = {
   written: string[];
   credits: string | null;
   skipped: [string, string][];
+  /** Reference ids whose copied file is not as it was when it was added. */
+  changed?: string[];
   /** The new dated subfolder the files went into, absolute. */
   folder: string;
 };
@@ -84,8 +86,9 @@ export type LibraryView = {
   integrity?: IntegrityReport | null;
 };
 
-/** Plan 6 Task 4: Help > Verify image files… `changed`: reference ids whose file no longer matches. */
-export type VerifyReport = { changed: string[]; checked: number; total: number };
+/** Help > Verify image files…, as reference ids. `changed`: the file isn't the one that was added;
+ * `missing`: it is gone or can't be read. */
+export type VerifyReport = { changed: string[]; missing: string[]; checked: number; total: number };
 
 /** Plan 6 Task 4: the Help menu's items, as Rust emits them on `menu://action`. */
 export type MenuId = "play-intro" | "about" | "verify";
@@ -161,6 +164,10 @@ export type Change = {
   boards?: Board[] | null;
   /** The full Trash, set only when it changed. */
   trash?: TrashItem[] | null;
+  /** Every reference in library order, set only when one came back before the end of it. */
+  order?: string[] | null;
+  /** What an undo or redo was about, such as "tags on 12 pictures"; null when there was nothing to do. */
+  step?: string | null;
   canUndo: boolean;
   canRedo: boolean;
 };
@@ -196,6 +203,8 @@ export type ImportReport = {
   warnings?: [string, string][];
   /** Plan 6 D15: Cancel stopped it between files; what was imported before stays. */
   cancelled?: boolean;
+  /** How many files it had not reached then. */
+  left?: number;
   /** Were in the Trash: brought back with their tags. */
   restored?: string[];
   /** [new id, existing id]: a different file with the same pixels. Both are kept. */
@@ -211,7 +220,9 @@ export type SaveStatus = { ok: boolean; message?: string };
 /** Task 6 `search`: tagged camelCase union; ≤ 8 technique hits by count, then ≤ 4 reference hits. */
 export type Hit =
   | { kind: "technique"; id: string; operationId: string; count: number }
-  | { kind: "reference"; id: string };
+  | { kind: "reference"; id: string; field: MatchField };
+/** Where a reference holds the words that were searched. */
+export type MatchField = "title" | "creator" | "folder" | "year" | "credit" | "source" | "note" | "link";
 
 /** `references`: every matching id, best first (`hits` holds the first few). `techniques`: how many
  * match in all. `corrected`: the words searched instead, when nothing matched as typed. */
@@ -308,6 +319,8 @@ export interface Api {
   emptyTrash(ids: string[]): Promise<Change>;
   /** The same picture again as a reference of its own (a repeated frame), one undo step. */
   addRepeats(items: { refId: string; title: string; folder?: string }[]): Promise<Change>;
+  /** These tags' region, moved or resized: one undo step. */
+  moveRegion(refId: string, tagIds: string[], region: Region): Promise<Change>;
   /** Saves the region as a new picture linked to its source; `Change.created` is its id. */
   cropReference(refId: string, region: Region, title: string): Promise<Change>;
   /** Compares every picture; changes nothing. */
@@ -360,12 +373,18 @@ export interface Api {
   /** Any two visible references, with no minimum-score cut. */
   scorePair(a: string, b: string): Promise<Scored>;
   lightboxSource(refId: string): Promise<LightboxSource>;
+  /** The window's own menu bar, which Windows keeps over a full screen: off while presenting. */
+  showMenu(on: boolean): Promise<void>;
   /** The intake queue went busy or drained: a close waits while it is busy (R2). */
   intakeBusy(busy: boolean): Promise<void>;
   /** The save-failure dialog's "Try again"; on success Rust closes the window. */
   retrySave(): Promise<void>;
   /** The save-failure dialog's "Quit without saving". */
   exitWithoutSaving(): Promise<void>;
+  /** A field holds text that is saved nowhere: a close waits, and asks first (`onCloseWaiting`). */
+  setTyping(on: boolean): Promise<void>;
+  /** "Keep writing": the close that waits is forgotten. */
+  stayOpen(): Promise<void>;
   onSaveStatus(cb: (s: SaveStatus) => void): Promise<() => void>;
   /** The window's close was stopped because the final save failed. */
   onSaveFailed(cb: (message: string) => void): Promise<() => void>;
@@ -382,16 +401,17 @@ export interface Api {
   /** Disable, then delete the model folder and the open library's embeddings.bin. */
   similarRemoveModel(): Promise<SimilarStatus>;
   similarPause(paused: boolean): Promise<SimilarStatus>;
-  similarByRef(id: string): Promise<SimHit[]>;
-  similarByText(q: string): Promise<SimHit[]>;
+  /** With `boardId`, here and in the two below, only that board's pictures are listed. */
+  similarByRef(id: string, boardId: string | null): Promise<SimHit[]>;
+  similarByText(q: string, boardId: string | null): Promise<SimHit[]>;
   /** An image file outside the library: decoded in memory, never imported. */
-  similarByFile(path: string): Promise<SimHit[]>;
+  similarByFile(path: string, boardId: string | null): Promise<SimHit[]>;
   /** Every phase change and progress tick (at most 4 a second). */
   onSimilarStatus(cb: (s: SimilarStatus) => void): Promise<() => void>;
 }
 
 /** What the picker offers; `import.rs` decides by content. */
-const IMAGE_EXTS = [
+export const IMAGE_EXTS = [
   "jpg", "jpeg", "png", "webp", "tif", "tiff", "gif", "bmp", "tga", "hdr", "exr", "psd", "psb", "svg", "pdf",
   "nef", "dng", "cr2", "cr3", "arw", "raf", "orf", "rw2", "pef", "srw",
 ];
@@ -427,6 +447,7 @@ export const tauriApi: Api = {
   restoreReferences: (ids) => invoke("restore_references", { ids }),
   emptyTrash: (ids) => invoke("empty_trash", { ids }),
   addRepeats: (items) => invoke("add_repeats", { items }),
+  moveRegion: (refId, tagIds, region) => invoke("move_region", { refId, tagIds, region }),
   cropReference: (refId, region, title) => invoke("crop_reference", { refId, region, title }),
   findDuplicates: () => invoke("find_duplicates"),
   mergeReferences: (keepId, dropIds) => invoke("merge_references", { keepId, dropIds }),
@@ -460,9 +481,12 @@ export const tauriApi: Api = {
   exportBoard: (boardId, dest) => invoke("export_board", { boardId, dest }),
   scorePair: (a, b) => invoke("score_pair", { a, b }),
   lightboxSource: (refId) => invoke("lightbox_source", { refId }),
+  showMenu: (on) => invoke("show_menu", { on }),
   intakeBusy: (busy) => invoke("intake_busy", { busy }),
   retrySave: () => invoke("retry_save"),
   exitWithoutSaving: () => invoke("exit_without_saving"),
+  setTyping: (on) => invoke("set_typing", { on }),
+  stayOpen: () => invoke("stay_open"),
   onSaveStatus: (cb) => listen<SaveStatus>("save-status", (e) => cb(e.payload)),
   onSaveFailed: (cb) => listen<{ message: string }>("save-failed", (e) => cb(e.payload.message)),
   onCloseWaiting: (cb) => listen("close-waiting", () => cb()),
@@ -471,9 +495,9 @@ export const tauriApi: Api = {
   similarDisable: () => invoke("similar_disable"),
   similarRemoveModel: () => invoke("similar_remove_model"),
   similarPause: (paused) => invoke("similar_pause", { paused }),
-  similarByRef: (id) => invoke("similar_by_ref", { id }),
-  similarByText: (q) => invoke("similar_by_text", { q }),
-  similarByFile: (path) => invoke("similar_by_file", { path }),
+  similarByRef: (id, boardId) => invoke("similar_by_ref", { id, boardId }),
+  similarByText: (q, boardId) => invoke("similar_by_text", { q, boardId }),
+  similarByFile: (path, boardId) => invoke("similar_by_file", { path, boardId }),
   onSimilarStatus: (cb) => listen<SimilarStatus>("similar://status", (e) => cb(e.payload)),
   recoverOrphans: () => invoke("recover_orphans"),
   onThumbsRebuilt: (cb) => listen<{ ids: string[]; sizes: RebuiltSize[] }>("library://thumbs-rebuilt", (e) => cb(e.payload.ids, e.payload.sizes)),

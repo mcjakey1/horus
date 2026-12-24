@@ -25,6 +25,8 @@ use std::sync::{Arc, Weak};
 
 /// ONNX Runtime threads per session: "low priority" (Global Constraints).
 const INTRA_THREADS: usize = 2;
+/// A query takes every match from the store: `hits` leaves some out, and cuts the list after.
+const ALL: usize = usize::MAX;
 /// Progress events at most 4 a second; phase changes always go out.
 const EMIT_EVERY: Duration = Duration::from_millis(250);
 pub const STATUS_EVENT: &str = "similar://status";
@@ -264,12 +266,13 @@ fn set_phase<R: Runtime>(app: &AppHandle<R>, run: u64, phase: Phase) -> bool {
     true
 }
 
-/// Raw text to stderr, copy to the artist (R11).
+/// Raw text to stderr, copy to the artist (R11). A pause ends with it.
 fn set_find_similar(st: &AppState, v: FindSimilar) -> Result<(), String> {
     update_settings(
         st,
         SettingsPatch {
             find_similar: Some(v),
+            find_similar_paused: Some(false),
             ..SettingsPatch::default()
         },
     )
@@ -776,11 +779,21 @@ pub fn on_change<R: Runtime>(app: &AppHandle<R>, change: &Change) {
 /// Start-up (B4): when the settings say "on", resume the `.part` download if any, load, index.
 pub fn resume_on_start<R: Runtime>(app: &AppHandle<R>) {
     let st = app.state::<AppState>();
-    if settings::load(&st.config_dir).find_similar != FindSimilar::On {
+    let settings = settings::load(&st.config_dir);
+    if settings.find_similar != FindSimilar::On {
         return;
     }
+    similar_of(app).paused = settings.find_similar_paused;
     if let Some((run, cancel)) = begin(app) {
         spawn_pipeline(app, run, cancel);
+    }
+}
+
+/// Horus ends: the pass stops within one picture, and what it has read is saved.
+pub fn finish<R: Runtime>(app: &AppHandle<R>) {
+    let indexer = similar_of(app).indexer.take();
+    if let Some(i) = indexer {
+        i.stop();
     }
 }
 
@@ -815,20 +828,26 @@ fn ready<R: Runtime>(app: &AppHandle<R>) -> Result<QueryParts, String> {
     }
 }
 
-/// Image hashes to every visible reference with that hash, in score order, minus `skip`.
+/// Image hashes to every visible reference with that hash, in score order, minus `skip`: the
+/// first `SIM_K`, of those on `board` when one is given.
 fn hits<R: Runtime>(
     app: &AppHandle<R>,
     scored: &[(String, f32)],
     skip: Option<&str>,
-) -> Vec<SimHit> {
+    board: Option<&str>,
+) -> Result<Vec<SimHit>, String> {
     let st = app.state::<AppState>();
     let open = lock(&st.open);
     let Some(o) = open.as_ref() else {
-        return vec![];
+        return Ok(vec![]);
     };
     let data = visible(&o.lib);
+    let board = board.map(|id| find_board(o, id)).transpose()?;
+    let on: Option<HashSet<&str>> =
+        board.map(|(_, b)| b.reference_ids.iter().map(String::as_str).collect());
+    let shown = |r: &&Reference| on.as_ref().is_none_or(|on| on.contains(r.id.as_str()));
     let mut by_hash: HashMap<&str, Vec<&str>> = HashMap::new();
-    for r in &data.references {
+    for r in data.references.iter().filter(shown) {
         by_hash
             .entry(r.hash.as_str())
             .or_default()
@@ -849,7 +868,7 @@ fn hits<R: Runtime>(
         })
         .collect();
     out.truncate(SIM_K);
-    out
+    Ok(out)
 }
 
 /// A file outside the library, decoded once in memory (R8): never copied or imported.
@@ -873,6 +892,7 @@ pub fn similar_status<R: Runtime>(app: AppHandle<R>) -> Result<SimilarStatus, St
 #[tauri::command(async)]
 pub fn similar_enable<R: Runtime>(app: AppHandle<R>) -> Result<SimilarStatus, String> {
     set_find_similar(&app.state::<AppState>(), FindSimilar::On)?;
+    similar_of(&app).paused = false;
     if let Some((run, cancel)) = begin(&app) {
         spawn_pipeline(&app, run, cancel);
     }
@@ -955,14 +975,26 @@ pub fn similar_pause<R: Runtime>(app: AppHandle<R>, paused: bool) -> Result<Simi
             };
         }
     }
+    let patch = SettingsPatch {
+        find_similar_paused: Some(paused),
+        ..SettingsPatch::default()
+    };
+    if let Err(e) = update_settings(&app.state::<AppState>(), patch) {
+        eprintln!("Find similar: {e}"); // it is paused now, only the next start won't know
+    }
     publish(&app, true);
     Ok(build_status(&app))
 }
 
 /// "NotIndexedYet" when the reference has no embedding yet. Never lists the query itself,
-/// but does list another reference with the same image.
+/// but does list another reference with the same image. With `board_id`, here and in the two
+/// below, only that board's pictures are listed. IPC args: `{ id, boardId }`.
 #[tauri::command(async)]
-pub fn similar_by_ref<R: Runtime>(app: AppHandle<R>, id: String) -> Result<Vec<SimHit>, String> {
+pub fn similar_by_ref<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    board_id: Option<String>,
+) -> Result<Vec<SimHit>, String> {
     let (_, store, spec) = ready(&app)?;
     let hash = {
         let st = app.state::<AppState>();
@@ -978,30 +1010,39 @@ pub fn similar_by_ref<R: Runtime>(app: AppHandle<R>, id: String) -> Result<Vec<S
     let scored = {
         let g = lock(&store);
         let q = g.get(&hash).ok_or("NotIndexedYet")?.to_vec();
-        // One extra: the query's own hash scores 1.0 and is dropped after the mapping.
-        g.top_k(&q, SIM_K + 1, spec.sim_min_image, None)
+        g.top_k(&q, ALL, spec.sim_min_image, None)
     };
-    Ok(hits(&app, &scored, Some(&id)))
+    hits(&app, &scored, Some(&id), board_id.as_deref())
 }
 
+/// IPC args: `{ q, boardId }`.
 #[tauri::command(async)]
-pub fn similar_by_text<R: Runtime>(app: AppHandle<R>, q: String) -> Result<Vec<SimHit>, String> {
+pub fn similar_by_text<R: Runtime>(
+    app: AppHandle<R>,
+    q: String,
+    board_id: Option<String>,
+) -> Result<Vec<SimHit>, String> {
     let (encoder, store, spec) = ready(&app)?;
     let v = encoder.text(&q).map_err(|e| {
         eprintln!("Find similar: the text query failed: {e}");
         copy::UNKNOWN.to_string()
     })?;
-    let scored = lock(&store).top_k(&v, SIM_K, spec.sim_min_text, None);
-    Ok(hits(&app, &scored, None))
+    let scored = lock(&store).top_k(&v, ALL, spec.sim_min_text, None);
+    hits(&app, &scored, None, board_id.as_deref())
 }
 
-/// `decode_srgb`, then `on_card`, then embed, in memory. "TooLarge" or "Unreadable" (R8).
+/// `decode_srgb`, then `on_card`, then embed, in memory. "TooLarge" or "Unreadable" (R8). IPC
+/// args: `{ path, boardId }`.
 #[tauri::command(async)]
-pub fn similar_by_file<R: Runtime>(app: AppHandle<R>, path: String) -> Result<Vec<SimHit>, String> {
+pub fn similar_by_file<R: Runtime>(
+    app: AppHandle<R>,
+    path: String,
+    board_id: Option<String>,
+) -> Result<Vec<SimHit>, String> {
     let (encoder, store, spec) = ready(&app)?;
     let v = file_vector(&encoder, Path::new(&path))?;
-    let scored = lock(&store).top_k(&v, SIM_K, spec.sim_min_image, None);
-    Ok(hits(&app, &scored, None))
+    let scored = lock(&store).top_k(&v, ALL, spec.sim_min_image, None);
+    hits(&app, &scored, None, board_id.as_deref())
 }
 
 #[cfg(test)]
@@ -1273,7 +1314,7 @@ mod tests {
         let r = rig();
         assert_eq!(r.status().phase, Phase::Off);
         assert_eq!(
-            similar_by_text(r.h(), "x".into()),
+            similar_by_text(r.h(), "x".into(), None),
             Err("FindSimilarOff".to_string())
         );
     }
@@ -1311,17 +1352,45 @@ mod tests {
                 .push(b.clone());
         }
         ready_with(&r, &[(&a.hash, at_cos(1.0, 1)), (&c.hash, at_cos(0.9, 2))]);
-        let from_c = similar_by_ref(r.h(), c.id.clone()).unwrap();
+        let from_c = similar_by_ref(r.h(), c.id.clone(), None).unwrap();
         let ids: Vec<&str> = from_c.iter().map(|h| h.id.as_str()).collect();
         assert!(
             ids.contains(&a.id.as_str()) && ids.contains(&"twin"),
             "{ids:?}"
         );
         assert!(!ids.contains(&c.id.as_str()));
-        let from_a = similar_by_ref(r.h(), a.id.clone()).unwrap();
+        let from_a = similar_by_ref(r.h(), a.id.clone(), None).unwrap();
         assert_eq!(from_a[0].id, "twin");
         assert!((from_a[0].score - 1.0).abs() < 1e-5);
         assert!(from_a.iter().all(|h| h.id != a.id));
+    }
+
+    /// 30 pictures that are not on the board, or not in the library any more, are more alike.
+    #[test]
+    fn a_board_is_searched_before_the_list_is_cut() {
+        let r = rig();
+        r.import(&["small.jpg", "p3_red.png"]);
+        let all = refs(&r);
+        let others: Vec<String> = (0..30).map(|i| format!("{i:064x}")).collect();
+        let mut vectors = vec![
+            (all[0].hash.as_str(), at_cos(1.0, 1)),
+            (all[1].hash.as_str(), at_cos(0.9, 2)),
+        ];
+        vectors.extend(others.iter().map(|h| (h.as_str(), at_cos(0.95, 3))));
+        ready_with(&r, &vectors);
+        let board = |ids: &[&str]| {
+            let name = format!("Board of {}", ids.len());
+            let ids = ids.iter().map(|id| id.to_string()).collect();
+            create_board(r.h(), name, ids).unwrap().created
+        };
+        let (one, none) = (board(&[&all[1].id]), board(&[]));
+        for board in [None, one] {
+            let found = similar_by_ref(r.h(), all[0].id.clone(), board.clone()).unwrap();
+            assert_eq!(found[0].id, all[1].id, "{board:?}");
+        }
+        let a = all[0].id.clone();
+        assert_eq!(similar_by_ref(r.h(), a, none.clone()), Ok(vec![]));
+        assert_eq!(similar_by_text(r.h(), "x".into(), none), Ok(vec![]));
     }
 
     #[test]
@@ -1338,7 +1407,7 @@ mod tests {
         assert_eq!(s.error.as_deref(), Some(want));
         assert_eq!(r.e.settings().find_similar, FindSimilar::Off);
         assert_eq!(
-            similar_by_text(r.h(), "x".into()),
+            similar_by_text(r.h(), "x".into(), None),
             Err("FindSimilarOff".to_string())
         );
     }
@@ -1392,7 +1461,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let t0 = Instant::now();
-        similar_by_text(r.h(), "a poster".into()).unwrap();
+        similar_by_text(r.h(), "a poster".into(), None).unwrap();
         let took = t0.elapsed();
         assert!(
             took < Duration::from_millis(700),
@@ -1534,15 +1603,18 @@ mod tests {
             .set_len(MAX_BYTES + 1)
             .unwrap();
         let p = |p: &Path| p.to_string_lossy().into_owned();
-        assert_eq!(similar_by_file(r.h(), p(&big)), Err("TooLarge".to_string()));
+        assert_eq!(
+            similar_by_file(r.h(), p(&big), None),
+            Err("TooLarge".to_string())
+        );
         let junk = dir.path().join("junk.jpg");
         fs::write(&junk, b"not an image").unwrap();
         assert_eq!(
-            similar_by_file(r.h(), p(&junk)),
+            similar_by_file(r.h(), p(&junk), None),
             Err("Unreadable".to_string())
         );
         assert_eq!(
-            similar_by_file(r.h(), p(&dir.path().join("missing.png"))),
+            similar_by_file(r.h(), p(&dir.path().join("missing.png")), None),
             Err("Unreadable".to_string())
         );
         // rotated.jpg is stored 64×48 with EXIF Orientation 6: its upright copy is the raw
@@ -1584,6 +1656,7 @@ mod tests {
                 .map(|x| ReferenceView::new(&root, x.clone()).unwrap())
                 .collect(),
             removed: vec![],
+            order: None,
             trash: None,
             taxonomy: None,
             created: None,
@@ -1592,6 +1665,7 @@ mod tests {
             boards: None,
             can_undo: true,
             can_redo: false,
+            step: None,
         };
         // Ready with the third already embedded, and no encoder, so no pass drains the queue.
         ready_with(&r, &[(&all[2].hash, at_cos(1.0, 1))]);
@@ -1626,9 +1700,9 @@ mod tests {
                 (&all[2].hash, at_cos(1.0, 1)),
             ],
         );
-        let text = similar_by_text(r.h(), "a cat".into()).unwrap();
+        let text = similar_by_text(r.h(), "a cat".into(), None).unwrap();
         assert!(text.iter().any(|h| h.id == all[0].id), "{text:?}");
-        let img = similar_by_ref(r.h(), all[2].id.clone()).unwrap();
+        let img = similar_by_ref(r.h(), all[2].id.clone(), None).unwrap();
         assert!(img.iter().all(|h| h.id != all[1].id), "{img:?}");
     }
 

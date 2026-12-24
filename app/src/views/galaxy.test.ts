@@ -156,6 +156,17 @@ describe("Galaxy", () => {
     expect(last(t.sc.calls.select)).toBe("a"); // the selection stays on a
   });
 
+  it("Shift+click on a neighbour in the list compares too (F9-1)", async () => {
+    const t = setup({ related: [{ id: "c", score: 0.5, sharedTechniques: [], sharedBranches: [] }] });
+    await settle();
+    t.wk.finish();
+    t.sc.fire("select", "a");
+    await settle();
+    t.host.querySelector<HTMLElement>('.gx-neighbours [data-ref="c"]')!.dispatchEvent(new MouseEvent("click", { shiftKey: true, bubbles: true }));
+    expect(t.openCompare).toHaveBeenCalledWith("a", "c");
+    expect(last(t.sc.calls.select)).toBe("a");
+  });
+
   it("activate_opens_reference", async () => {
     const t = setup();
     await settle();
@@ -172,6 +183,15 @@ describe("Galaxy", () => {
     expect(nodes.find((n) => n.id === "b")).toMatchObject({ kind: "ref", dim: true });
     t.sc.fire("hover", "a");
     expect(lastEdges(t.sc).map((e) => [e.from, e.to].sort().join("-"))).toEqual(["a-c"]);
+  });
+
+  it("a picture that left the board dims at once, before the new edges are there", async () => {
+    const t = setup();
+    await settle();
+    t.wk.finish();
+    vi.mocked(t.api.graphEdges).mockReturnValue(new Promise(() => {}));
+    t.change(snapOf(["a", "b", "c"], 2, (id) => id !== "b"));
+    expect(last(t.sc.calls.nodes).map((n) => [n.id, "dim" in n && n.dim])).toEqual([["a", false], ["b", true], ["c", false]]);
   });
 
   it("the inspector lists no out-of-scope neighbour, and select of one does nothing (T7 M10)", async () => {

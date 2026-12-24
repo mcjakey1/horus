@@ -92,8 +92,10 @@ describe("the Library switch (A4)", () => {
     expect($(".inbox-grid").getAttribute("aria-label")).toBe("Matching references for moody");
     store.apply(change({ removed: ["d"] }));
     expect(ids()).toEqual(["a"]);
+    $(".inbox-grid").scrollTop = 400;
+    $(".inbox-grid").dispatchEvent(new Event("scroll"));
     lib.showMatches(["b"], "warm");
-    expect(ids()).toEqual(["b"]);
+    expect([ids(), $(".inbox-grid").scrollTop]).toEqual([["b"], 0]);
   });
 
   it("s9: sorts by name with numbers as numbers, and by folder", () => {
@@ -106,6 +108,20 @@ describe("the Library switch (A4)", () => {
     expect(by("date")).toEqual(["1", "10", "2"]);
   });
 
+  it("by name the order follows a new title, and holds in the Trash too", () => {
+    const old = (id: string, title: string) => ({ ...bin(id), reference: ref(id, { title }) });
+    const { store } = setup([ref("1", { title: "shot_1" }), ref("2", { title: "shot_2" })], { trash: [old("y", "gulls"), old("x", "boats")] });
+    const sort = $<HTMLSelectElement>("[data-sort]");
+    sort.value = "name";
+    sort.dispatchEvent(new Event("change", { bubbles: true }));
+    click("2");
+    expect(ids()).toEqual(["1", "2"]);
+    store.apply(change({ references: [ref("1", { title: "shot_3" })] }));
+    expect(ids()).toEqual(["2", "1"]);
+    mode("trash");
+    expect(ids()).toEqual(["x", "y"]);
+  });
+
   it("d5: an empty Inbox names the formats, and holds a running import's progress (e11)", () => {
     setup([]);
     expect($(".inbox-formats").textContent).toContain("Horus reads JPEG");
@@ -113,7 +129,75 @@ describe("the Library switch (A4)", () => {
   });
 });
 
+describe("Show only this board, and the matches (P10-2, F3-4)", () => {
+  it("limits the Inbox and All, never the Trash; an empty part says why and has the way out", () => {
+    const { store } = setup([ref("a"), ref("b"), ref("c", { tags: [full("t")] })], { trash: [bin("z")], boards: [{ id: "h", name: "Harbour <i>", referenceIds: ["b"] }] });
+    store.setScope("h");
+    const n = ["inbox", "all", "trash"].map((m) => $(`[data-mode="${m}"] [data-n]`).textContent);
+    expect([ids(), n, $("#inbox-count").textContent]).toEqual([["b"], ["1", "1", "1"], "1"]);
+    mode("all");
+    expect(ids()).toEqual(["b"]);
+    mode("trash");
+    expect(ids()).toEqual(["z"]);
+    store.apply(change({ references: [ref("b", { tags: [full("t2")] })] }));
+    mode("inbox");
+    expect($(".inbox-empty").textContent).toBe("No picture on the board “Harbour <i>” is without a tag. Show all pictures");
+    expect($(".inbox-empty [data-scope-clear]")).not.toBeNull();
+  });
+
+  it("a search's matches carry its words, and × takes them away; what was selected stays selected", () => {
+    const { lib } = setup(abc());
+    expect($(".lib-unmatch").hidden).toBe(true);
+    lib.showMatches(["d", "a"], "moody");
+    expect($('[data-mode="matches"] .lib-segname').textContent).toBe("Matches for “moody”");
+    click("a");
+    act("unmatch").click();
+    expect([$('[data-mode="matches"]').hidden, $(".lib-unmatch").hidden]).toEqual([true, true]);
+    expect([ids(), sel()]).toEqual([["a", "b", "c", "d"], ["a"]]);
+  });
+
+  it("with every picture in the Trash, All says so (S3-1)", () => {
+    setup([], { trash: [bin("y"), bin("z")] });
+    mode("all");
+    expect($(".inbox-empty").textContent).toBe("All 2 pictures are in the Trash. Drop, paste or open a folder to add references.");
+  });
+
+  it("coming back to the Inbox goes on where it was, or with the next one if that was tagged meanwhile (O9-1)", () => {
+    const { lib, store } = setup(abc());
+    click("c");
+    lib.enter();
+    expect(sel()).toEqual(["c"]);
+    store.apply(change({ references: [ref("c", { tags: [full("t")] })] }));
+    lib.enter();
+    expect([ids(), sel()]).toEqual([["a", "b", "d"], ["d"]]);
+  });
+});
+
 describe("selecting (s5, e5, p11)", () => {
+  it("the grid is one Tab stop: the current picture, else the first in sight (E1-1)", () => {
+    setup(abc());
+    const stops = () => tiles().filter((t) => t.tabIndex === 0).map((t) => t.dataset.id);
+    expect(stops()).toEqual(["a"]);
+    click("c");
+    expect(stops()).toEqual(["c"]);
+  });
+
+  it("Home, End and the Page keys choose as the arrows do; with Shift they take the run (E1-3)", () => {
+    setup(Array.from({ length: 200 }, (_, i) => ref(`p${i}`)));
+    click("p0");
+    key("End");
+    expect([sel(), focus()]).toEqual([["p199"], "p199"]);
+    key("Home");
+    expect(focus()).toBe("p0");
+    key("PageDown");
+    const page = Number(focus()!.slice(1));
+    expect(page).toBeGreaterThan(1);
+    key("PageUp");
+    expect(focus()).toBe("p0");
+    key("PageDown", { shiftKey: true });
+    expect($(".lib-said").textContent).toBe(`${page + 1} selected`);
+  });
+
   it("Ctrl-click adds, Shift-click takes the run, the tick toggles, Esc clears", () => {
     setup(abc());
     click("a");
@@ -210,6 +294,38 @@ describe("bulk actions (s5, e5, p11)", () => {
     expect(api.addTagsTo).toHaveBeenCalledWith(["b", "c"], [NEW]); // the region stays on its own picture
   });
 
+  it("Same tags as last forgets what was undone, and what the list of techniques no longer has (O1-2)", () => {
+    const { store } = setup(abc());
+    const give = (tags: Tag[]) => store.apply(change({ references: [ref("a", { tags })] }));
+    click("a");
+    give([full("x")]);
+    expect(act("same").textContent).toContain("Chiaroscuro");
+    give([]);
+    expect(act("same").disabled).toBe(true);
+    give([full("y")]);
+    expect(act("same").disabled).toBe(false);
+    store.apply(change({ taxonomy: { ...seed, branchTechniques: seed.branchTechniques.filter((l) => l.techniqueId !== "chiaroscuro") } }));
+    expect(act("same").disabled).toBe(true);
+  });
+
+  it("bulk Details: Escape asks before it drops what was typed (O4-1); each Clear says its field (E2-1)", async () => {
+    setup([ref("a", { creator: "Ada" }), ref("b", { creator: "Bo" })]);
+    click("a");
+    click("b", { shiftKey: true });
+    act("details").click();
+    expect($('[data-clear="creator"]').getAttribute("aria-label")).toBe("Clear on all 2: Creator");
+    const year = $<HTMLInputElement>('.details [name="year"]');
+    year.value = "2026";
+    key("Escape", {}, year);
+    $<HTMLButtonElement>('[role="alertdialog"] [data-no]').click();
+    await flush();
+    expect(year.isConnected).toBe(true);
+    key("Escape", {}, year);
+    $<HTMLButtonElement>('[role="alertdialog"] [data-yes]').click();
+    await flush();
+    expect($(".details")).toBeNull();
+  });
+
   it("Add to board… (B) adds every selected picture in one call, after the ones there", async () => {
     const { api } = setup(abc(), { boards: [{ id: "h", name: "Harbour", referenceIds: ["d", "b"] }] });
     three();
@@ -301,6 +417,52 @@ describe("the Trash (e4, p3, t3)", () => {
     $<HTMLButtonElement>("[data-no]").click();
   });
 
+  it("under Show only this board the Trash names no other board (P10-6)", () => {
+    const from = (id: string, boards: string[]) => ({ ...bin(id), boards });
+    const { store } = setup(abc(), {
+      trash: [from("x", ["Harbour", "Rival Ltd", "Other Ltd"]), from("y", ["Rival Ltd"]), from("z", ["Harbour"])],
+      boards: [{ id: "h", name: "Harbour", referenceIds: ["a"] }],
+    });
+    mode("trash");
+    const said = (id: string) => (click(id), $(".inbox-now .now-line").textContent);
+    expect(said("x")).toBe("Restoring puts it back on Harbour, Rival Ltd, Other Ltd.");
+    store.setScope("h");
+    expect(["x", "y", "z"].map(said)).toEqual([
+      "Restoring puts it back on Harbour and 2 other boards.",
+      "Restoring puts it back on 1 board.",
+      "Restoring puts it back on Harbour.",
+    ]);
+  });
+
+  it("Show all boards keeps the board menu open, for the same picture", async () => {
+    const { store, openPicker } = setup(abc(), { boards: [{ id: "h", name: "Harbour", referenceIds: ["a", "b"] }, { id: "s", name: "Ships", referenceIds: [] }] });
+    store.setScope("h");
+    click("a");
+    store.apply(change({ references: [ref("a", { tags: [full("t")] })] })); // tagged: it stays while it is the current one
+    act("board").click();
+    openPicker.mockClear();
+    $(".board-menu [data-scope-clear]").focus();
+    store.setScope(null);
+    const names = [...document.querySelectorAll(".board-menu input[data-board]")].map((i) => (i as HTMLElement).dataset.board);
+    expect([names, openPicker.mock.calls.length]).toEqual([["h", "s"], 0]);
+    expect($(".board-menu").contains(document.activeElement)).toBe(true);
+    expect(sel()).toEqual(["a"]);
+  });
+
+  it("another library closes the panel, with nothing opened for a picture that is gone", () => {
+    const { store, openPicker } = setup(abc());
+    const other = () => store.reset({ root: "D:/other", references: [ref("a"), ref("q")], links: [], boards: [], warning: null, taxonomyReadOnly: false }, seed);
+    click("a");
+    other();
+    expect(document.querySelector(".picker")).toBeNull();
+    click("a");
+    act("board").click();
+    expect(document.querySelector(".board-menu")).not.toBeNull();
+    openPicker.mockClear();
+    other();
+    expect([document.querySelector(".board-menu, .picker"), openPicker.mock.calls.length]).toEqual([null, 0]);
+  });
+
   it("Restore brings the selection back; the panel says where to", async () => {
     const { api } = setup([], { trash: [bin("x"), bin("y")] });
     mode("trash");
@@ -364,9 +526,17 @@ describe("tiles and the panel", () => {
     expect($(".lightbox")).toBeNull();
     expect(focus()).toBe("b");
     expect($(".inbox-dock .picker")).not.toBeNull(); // the Inbox's picker is back too
+    click("c");
     at("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect($(".lightbox").getAttribute("aria-label")).toBe("Lightbox: Plate c");
     $<HTMLButtonElement>(".lb-prev").click();
+    expect($(".lightbox").getAttribute("aria-label")).toBe("Lightbox: Plate b");
+  });
+
+  it("a double-click is about the picture its first click chose, also when the tiles moved under it", () => {
+    setup(abc());
+    click("b");
+    at("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect($(".lightbox").getAttribute("aria-label")).toBe("Lightbox: Plate b");
   });
 

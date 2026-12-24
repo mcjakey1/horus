@@ -7,13 +7,14 @@
 - **4 operations**: Differentiate (*Stand out*), Group (*Hold together*), Sequence (*Lead the eye*) and Infer (*Make them think*).
 - **6 domains**: Feature, Grouping, Space, Social, Semantic and Cultural.
 - **18 branches** (operation × domain pairs), each with at least one technique.
-- **59 techniques** (48 in version 1):
+- **60 techniques** (48 in version 1):
   - 41 seed techniques, using the reel's names exactly as written (`custom: false`);
   - 7 custom techniques of our own, which fill the branches that had only one technique (`custom: true`; see below);
-  - 11 custom techniques that version 2 added (`custom: true`; see "Version 2").
-- **67 branch→technique links**: 4 observed and 63 drafted.
+  - 11 custom techniques that version 2 added (`custom: true`; see "Version 2");
+  - 1 custom technique that version 3 added (`custom: true`; see "Version 3").
+- **68 branch→technique links**: 4 observed and 64 drafted.
 
-Techniques reachable from each operation: Differentiate 24, Group 14, Sequence 12 and Infer 17. SPEC §6.1 hopes for about 10 per operation, so Differentiate and Infer are large (see decision 3 below).
+Techniques reachable from each operation: Differentiate 25, Group 14, Sequence 12 and Infer 17. SPEC §6.1 hopes for about 10 per operation, so Differentiate and Infer are large (see decision 3 below).
 
 ## Schema notes
 
@@ -76,7 +77,19 @@ Five artists tested 1.0.0-beta.1 and searched for words that found nothing. Vers
 
 It also adds synonyms to six techniques: Temporal synthesis, Occlusion, Repoussoir, Limited palette, Warm and cool split, and Isolation in void. The new techniques reuse icon lines of version 1, so they show existing glyphs until they get their own.
 
-An older library gets these additions once, when it is opened. `V2_TECHNIQUES` and `V2_SYNONYMS` in `app/src-tauri/src/taxonomy.rs` list them. A later version needs lists of its own.
+An older library gets these additions once, when it is opened. `ADDED_TECHNIQUES` and `ADDED_SYNONYMS` in `app/src-tauri/src/taxonomy.rs` list them, each with the version that brought it. A later version adds its own lines there.
+
+## Version 3 (2026-12-24)
+
+An art history student tested 1.1 with 40 words from class, and 17 of them found nothing. Version 3 adds one technique:
+
+| Technique | Branch | Citation |
+|---|---|---|
+| Rule of thirds | Differentiate → Space | `null` |
+
+The citation is `null` on purpose. J. T. Smith gave the rule its name in *Remarks on Rural Scenery* (1797), but for the proportions of land, sky and trees. The way it is taught now, with the subject on a crossing of two lines, came later, and we found no first source for it. ([Wikipedia](https://en.wikipedia.org/wiki/Rule_of_thirds), [B&H Explora](https://www.bhphotovideo.com/explora/photography/tips-and-solutions/who-wrote-the-rule-of-thirds))
+
+It also adds synonyms to 12 techniques of the earlier versions: the German, French, Spanish and Italian names that art teachers use (*Helldunkel*, *clair-obscur*, *simetría*), and common words that found nothing (*focal point*, *foreshortening*, *symbolism*). British and American spellings need no synonyms, because the search treats them as one.
 
 The rest of this file describes version 1.
 

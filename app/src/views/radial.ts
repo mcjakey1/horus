@@ -11,8 +11,8 @@ import { layoutRadial } from "../graph/layout-radial";
 import type { Placed } from "../graph/layout-tree";
 import { canvasKeys, move } from "../graph/navigate";
 import { createScene } from "../graph/scene";
-import { buildTaxGraph, type TaxGraph, type Via } from "../graph/taxgraph";
-import { opInk, opLabel } from "../ops";
+import { branchOf, buildTaxGraph, nameOf, type TaxGraph, type Via } from "../graph/taxgraph";
+import { opInk } from "../ops";
 import type { ViewHandle } from "../views";
 import { renderInspector, selectionOf } from "./inspector";
 
@@ -62,10 +62,12 @@ export function mountRadial(
   host.innerHTML = `<div class="radial-main">
     <div class="radial-ops" role="group" aria-label="Operation"></div>
     <div class="radial-stage"></div>
+    <p class="sr-only" aria-live="polite" data-live></p>
   </div><aside class="insp" aria-label="Inspector"></aside>`;
   const opsEl = host.querySelector<HTMLElement>(".radial-ops")!;
   const stage = host.querySelector<HTMLElement>(".radial-stage")!;
   const insp = host.querySelector<HTMLElement>(".insp")!;
+  const live = host.querySelector<HTMLElement>("[data-live]")!; // the drawing itself says nothing to a screen reader (E2-2)
   const life = new AbortController();
   const exists = (id: string | null | undefined): id is string => !!id && data.get().tax.operations.some((o) => o.id === id);
   let op = exists(deps.initialOp) ? deps.initialOp : exists(opSession) ? opSession : busiest(data.get());
@@ -175,6 +177,7 @@ export function mountRadial(
       select: (x) => select(x?.id ?? null),
       assetUrl: (p) => deps.api.assetUrl(p),
       centreOp: op,
+      branch: branchOf(sel ? l.g.nodes.get(sel) : undefined, (b) => l.here.has(b)),
     });
     if (!scene) return;
     const ink = opInk(s.tax, op).base;
@@ -193,10 +196,7 @@ export function mountRadial(
           outline: { region: v.region ?? WHOLE, color: ink, state: v.state },
         });
       } else {
-        const label = n.kind === "op" ? opLabel(s.tax, n.opId).plain
-          : n.kind === "branch" ? (s.tax.domains.find((d) => d.id === n.domainId)?.name ?? n.domainId)
-          : (s.tax.techniques.find((t) => t.id === n.techId)?.name ?? n.techId);
-        nodes.push({ id, kind: n.kind, x, y, size: SIZE[n.kind], color: n.kind === "op" || path.has(id) ? ink : OFF, label: clipLabel(label) });
+        nodes.push({ id, kind: n.kind, x, y, size: SIZE[n.kind], color: n.kind === "op" || path.has(id) ? ink : OFF, label: clipLabel(nameOf(s, n)) });
       }
     }
     scene.setNodes(nodes);
@@ -210,7 +210,12 @@ export function mountRadial(
     sel = then;
     hovered = null;
     render(true);
+    say();
   }
+  const say = () => {
+    const n = sel ? layout().g.nodes.get(sel) : undefined;
+    live.textContent = n ? nameOf(data.get(), n) : "";
+  };
 
   /** A reference outside the board scope: dimmed, never selected (audit row 10). */
   function refused(id: string) {
@@ -229,6 +234,7 @@ export function mountRadial(
     }
     sel = id && n?.kind === "ref" ? l.rep.get(id)! : id;
     render();
+    say();
   }
 
   opsEl.addEventListener("click", (e) => {

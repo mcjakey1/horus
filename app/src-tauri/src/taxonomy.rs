@@ -1,7 +1,7 @@
 //! Seed taxonomy: Operation -> Domain (a Branch) -> Technique, as a DAG.
 //! `validate` checks structure; `validate_seed` adds the rest of `taxonomy/check_taxonomy.py`.
 
-use crate::library::write_atomic;
+use crate::library::{keep_damaged, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -87,43 +87,101 @@ pub struct BranchTechnique {
 }
 
 /// The newest taxonomy this build reads (top-level `version`); it writes back what it read.
-pub const TAXONOMY_VERSION: u64 = 2;
+pub const TAXONOMY_VERSION: u64 = 3;
 
-/// What version 2 of the seed added, by id: only these are ever added to a version 1 library
-/// (`upgrade`), so a technique the artist deleted never comes back.
-const V2_TECHNIQUES: [&str; 11] = [
-    "atmospheric-perspective",
-    "high-key",
-    "grid-system",
-    "baseline-grid",
-    "type-hierarchy",
-    "type-contrast",
-    "alignment",
-    "triadic-harmony",
-    "dotwork",
-    "blackwork",
-    "fine-line",
+/// What each version of the seed added to the one before, by id: only these are ever added to
+/// an older library (`upgrade`), so a technique the artist deleted never comes back.
+const ADDED_TECHNIQUES: [(u64, &str); 12] = [
+    (2, "atmospheric-perspective"),
+    (2, "high-key"),
+    (2, "grid-system"),
+    (2, "baseline-grid"),
+    (2, "type-hierarchy"),
+    (2, "type-contrast"),
+    (2, "alignment"),
+    (2, "triadic-harmony"),
+    (2, "dotwork"),
+    (2, "blackwork"),
+    (2, "fine-line"),
+    (3, "rule-of-thirds"),
 ];
-const V2_SYNONYMS: [(&str, &[&str]); 6] = [
-    ("temporal-synthesis", &["long exposure", "light trails"]),
-    ("occlusion", &["depth", "depth layers"]),
-    ("repoussoir", &["depth"]),
+const ADDED_SYNONYMS: [(u64, &str, &[&str]); 18] = [
+    (2, "temporal-synthesis", &["long exposure", "light trails"]),
+    (2, "occlusion", &["depth", "depth layers"]),
+    (2, "repoussoir", &["depth"]),
     (
+        2,
         "limited-palette",
         &["color palette", "colour palette", "colour harmony"],
     ),
-    ("warm-and-cool-split", &["golden hour"]),
-    ("isolation-in-void", &["whitespace"]),
+    (2, "warm-and-cool-split", &["golden hour"]),
+    (2, "isolation-in-void", &["whitespace"]),
+    (
+        3,
+        "chiaroscuro",
+        &["clair-obscur", "claroscuro", "Helldunkel"],
+    ),
+    (3, "pop-out", &["focal point", "emphasis"]),
+    (
+        3,
+        "symmetry",
+        &["Symmetrie", "symétrie", "simetría", "simmetria"],
+    ),
+    (3, "size-hierarchy", &["focal point"]),
+    (
+        3,
+        "leading-lines",
+        &[
+            "Fluchtpunkt",
+            "point de fuite",
+            "punto de fuga",
+            "punto di fuga",
+        ],
+    ),
+    (3, "forced-perspective", &["foreshortening", "trompe-l'œil"]),
+    (
+        3,
+        "contextual-metaphor",
+        &["symbolism", "symbol", "allegory"],
+    ),
+    (
+        3,
+        "complementary-pairing",
+        &[
+            "Komplementärfarben",
+            "couleurs complémentaires",
+            "colores complementarios",
+            "colori complementari",
+        ],
+    ),
+    (
+        3,
+        "rim-light",
+        &["contre-jour", "Gegenlicht", "contraluz", "controluce"],
+    ),
+    (3, "silhouette", &["Gegenlicht", "contraluz", "controluce"]),
+    (3, "isolation-in-void", &["focal point"]),
+    (
+        3,
+        "atmospheric-perspective",
+        &[
+            "Luftperspektive",
+            "perspective atmosphérique",
+            "perspectiva aérea",
+            "prospettiva aerea",
+        ],
+    ),
 ];
 const NEWER: &str = "This library was saved by a newer version of Horus.";
 
-/// Where `load_with_fallback` found the taxonomy. `SeedReadOnly` means both library files
-/// were unusable: the caller must never write `taxonomy.json` (the damaged file stays
-/// recoverable).
+/// Where `load_with_fallback` found the taxonomy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaxSource {
     File,
     Backup,
+    /// Both library files were missing or damaged: the starting list is in their place.
+    Seed,
+    /// As `Seed`, but `taxonomy.json` could not be written, so techniques can't be changed.
     SeedReadOnly,
 }
 
@@ -300,23 +358,39 @@ fn dup_ids<'a>(kind: &str, ids: impl Iterator<Item = &'a str>, errs: &mut Vec<St
     }
 }
 
+/// In the `extra` of a list that stands in for one that was lost: tags may still name techniques
+/// it lacks, however often it has been saved since.
+const STANDS_IN: &str = "standsIn";
+
 impl Taxonomy {
+    pub fn stands_in(&self) -> bool {
+        self.extra.contains_key(STANDS_IN)
+    }
+
+    fn standing_in(mut self) -> Taxonomy {
+        self.extra.insert(STANDS_IN.into(), Value::Bool(true));
+        self
+    }
+
     pub fn load(path: &Path) -> Result<Taxonomy, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Rotates `<dir>/taxonomy.bak.json` from the current file (only if it parses, so a
-    /// damaged file never replaces a good backup), then writes this taxonomy atomically.
+    /// damaged file never replaces a good backup; it is kept aside), then writes this taxonomy
+    /// atomically.
     /// An existing file that can't be read (a sync lock) is an `Err`, as in `read_taxonomy`:
     /// writing anyway would skip the rotation and replace a newer file nothing else holds.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         match std::fs::read(path) {
             Ok(current) if serde_json::from_slice::<Taxonomy>(&current).is_ok() => {
-                write_atomic(&dir.join("taxonomy.bak.json"), &current)?;
+                if let Err(e) = write_atomic(&dir.join("taxonomy.bak.json"), &current) {
+                    eprintln!("Horus: taxonomy.bak.json was not updated: {e}"); // as in library.rs
+                }
             }
-            Ok(_) => {}
+            Ok(damaged) => keep_damaged(path, &damaged)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -330,51 +404,64 @@ impl Taxonomy {
         write_atomic(path, &bytes)
     }
 
-    /// `taxonomy.json`, then `taxonomy.bak.json`, then the bundled seed (read-only). `Err`
-    /// for a newer-version file, or when all three are unusable (a broken install).
+    /// `taxonomy.json`, then `taxonomy.bak.json`, then the bundled seed, which becomes the
+    /// library's `taxonomy.json` (damaged ones are kept aside). The last two are marked
+    /// (`stands_in`). `Err` for a newer-version file, or when all three are unusable (a broken
+    /// install).
     pub fn load_with_fallback(root: &Path, seed: &Path) -> Result<(Taxonomy, TaxSource), String> {
         if let Some(t) = read_taxonomy(&root.join("taxonomy.json"))? {
             return Ok((t, TaxSource::File));
         }
-        if let Some(t) = read_taxonomy(&root.join("taxonomy.bak.json"))? {
-            return Ok((t, TaxSource::Backup));
+        let backup = root.join("taxonomy.bak.json");
+        if let Some(t) = read_taxonomy(&backup)? {
+            return Ok((t.standing_in(), TaxSource::Backup));
         }
-        Taxonomy::load(seed)
-            .map(|t| (t, TaxSource::SeedReadOnly))
-            .map_err(|e| {
-                format!(
-                    "The library's technique list and its backup are damaged, and the starting \
-                     list that ships with Horus could not be read ({e})."
-                )
-            })
+        let t = Taxonomy::load(seed).map_err(|e| {
+            format!(
+                "The library's technique list and its backup are damaged, and the starting \
+                 list that ships with Horus could not be read ({e})."
+            )
+        })?;
+        let t = t.standing_in();
+        // The next change writes over the backup. Names can often still be read in it.
+        let kept = match std::fs::read(&backup) {
+            Ok(damaged) => keep_damaged(&backup, &damaged),
+            Err(_) => Ok(()), // there is none
+        };
+        let source = match kept.and_then(|()| t.save(&root.join("taxonomy.json"))) {
+            Ok(()) => TaxSource::Seed,
+            Err(e) => {
+                eprintln!("Couldn't put the starting technique list in place: {e}");
+                TaxSource::SeedReadOnly
+            }
+        };
+        Ok((t, source))
     }
 
-    /// Brings a version 1 taxonomy to version 2 (A18): the new techniques whose id and name are
+    /// Brings an older taxonomy to this version (A18): the new techniques whose id and name are
     /// free, linked to those of their branches that are still there, and the new synonyms of
     /// the seed techniques the artist has not edited. `false` when there is nothing to do.
     pub fn upgrade(&mut self, seed: &Taxonomy) -> bool {
         let version = self.extra.get("version").and_then(Value::as_u64);
-        if version.unwrap_or(1) >= TAXONOMY_VERSION {
+        let version = version.unwrap_or(1);
+        if version >= TAXONOMY_VERSION {
             return false;
-        }
-        for (id, added) in V2_SYNONYMS {
-            let new = seed.techniques.iter().find(|t| t.id == id);
-            let own = self.techniques.iter_mut().find(|t| t.id == id);
-            if let (Some(new), Some(own)) = (new, own) {
-                let mut old = new.clone();
-                old.synonyms.retain(|s| !added.contains(&s.as_str()));
-                if *own == old {
-                    *own = new.clone();
-                }
-            }
         }
         for new in &seed.techniques {
             let id = new.id.as_str();
+            let added = ADDED_SYNONYMS.iter().filter(|a| a.0 > version && a.1 == id);
+            let added: Vec<&str> = added.flat_map(|a| a.2).copied().collect();
+            let mut old = new.clone();
+            old.synonyms.retain(|s| !added.contains(&s.as_str()));
+            if let Some(own) = self.techniques.iter_mut().find(|t| **t == old) {
+                *own = new.clone();
+            }
             // An orphan link claims an id too, as in `custom_technique`.
             let taken = self.techniques.iter().any(|t| t.id == id)
                 || self.branch_techniques.iter().any(|l| l.technique_id == id)
                 || self.find_by_name(&new.name).is_some();
-            if taken || !V2_TECHNIQUES.contains(&id) {
+            let is_new = ADDED_TECHNIQUES.iter().any(|a| a.0 > version && a.1 == id);
+            if taken || !is_new {
                 continue;
             }
             let links = seed.branch_techniques.iter().filter(|l| {
@@ -753,9 +840,9 @@ mod tests {
     fn seed_validates() {
         let t = seed();
         assert_eq!(t.validate_seed(), Ok(()));
-        assert_eq!(t.techniques.len(), 59);
+        assert_eq!(t.techniques.len(), 60);
         assert_eq!(t.branches.len(), 18);
-        assert_eq!(t.branch_techniques.len(), 67);
+        assert_eq!(t.branch_techniques.len(), 68);
         assert!(
             t.branch_techniques
                 .iter()
@@ -781,6 +868,31 @@ mod tests {
         assert_eq!(t, seed());
         assert!(!t.upgrade(&seed()));
         assert_eq!(t, seed());
+    }
+
+    #[test]
+    fn a_v2_gains_only_what_is_new_in_v3() {
+        let mut t = v1();
+        assert!(t.upgrade(&seed()));
+        // As version 2 left it, with one of its techniques deleted since.
+        t.extra.insert("version".into(), Value::from(2));
+        for gone in ["rule-of-thirds", "dotwork"] {
+            t.techniques.retain(|x| x.id != gone);
+            t.branch_techniques.retain(|l| l.technique_id != gone);
+        }
+        for (_, id, new) in ADDED_SYNONYMS.iter().filter(|a| a.0 == 3) {
+            let own = t.techniques.iter_mut().find(|x| x.id == *id).unwrap();
+            own.synonyms.retain(|s| !new.contains(&s.as_str()));
+        }
+        assert!(t.upgrade(&seed()));
+        assert_eq!(t.validate(), Ok(()));
+        assert!(technique(&t, "dotwork").is_none(), "deleted stays deleted");
+        for new in seed().techniques.iter().filter(|x| x.id != "dotwork") {
+            assert_eq!(technique(&t, &new.id), Some(new));
+        }
+        let again = t.clone();
+        assert!(!t.upgrade(&seed()));
+        assert_eq!(t, again);
     }
 
     #[test]
@@ -815,7 +927,7 @@ mod tests {
             };
             assert_eq!(links(&t), links(&before), "{id}");
         }
-        assert_eq!(t.techniques.len(), before.techniques.len() + 9);
+        assert_eq!(t.techniques.len(), before.techniques.len() + 10);
         let long = &technique(&t, "temporal-synthesis").unwrap().synonyms;
         assert!(long.contains(&"long exposure".into()));
     }
@@ -942,7 +1054,7 @@ mod tests {
         // Spot-check the fields the brief names.
         assert!(back["operations"][0].get("color").is_some());
         assert!(back["techniques"][0].get("examples").is_some());
-        assert_eq!(back["version"], Value::from(2));
+        assert_eq!(back["version"], Value::from(TAXONOMY_VERSION));
     }
 
     #[test]
@@ -1149,6 +1261,8 @@ mod tests {
         second.save(&path).unwrap();
         assert_eq!(std::fs::read(&bak).unwrap(), first_bytes);
         assert_eq!(Taxonomy::load(&path).unwrap(), second);
+        let aside = std::fs::read(dir.path().join("taxonomy.damaged.json")).unwrap();
+        assert_eq!(aside, b"{");
     }
 
     #[test]
@@ -1157,20 +1271,42 @@ mod tests {
         let root = dir.path();
         std::fs::copy(seed_path(), root.join("taxonomy.bak.json")).unwrap();
         std::fs::write(root.join("taxonomy.json"), "{").unwrap();
+        let marked = || seed().standing_in();
         let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
-        assert_eq!((t, src), (seed(), TaxSource::Backup));
+        assert_eq!((t, src), (marked(), TaxSource::Backup));
 
         std::fs::write(root.join("taxonomy.bak.json"), "not json").unwrap();
-        let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
-        assert_eq!((t, src), (seed(), TaxSource::SeedReadOnly));
-
         let missing_seed = root.join("no-such-seed.json");
         assert!(Taxonomy::load_with_fallback(root, &missing_seed).is_err());
+
+        // The folder can't be written to: the starting list, and the damaged file as it was.
+        std::fs::create_dir(root.join("taxonomy.json.tmp")).unwrap();
+        let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
+        assert_eq!((t, src), (marked(), TaxSource::SeedReadOnly));
+        assert_eq!(std::fs::read(root.join("taxonomy.json")).unwrap(), b"{");
+        std::fs::remove_dir(root.join("taxonomy.json.tmp")).unwrap();
+
+        // Else the starting list takes its place, and the next open is an ordinary one. The
+        // same when both files are gone.
+        for gone in [false, true] {
+            if gone {
+                std::fs::remove_file(root.join("taxonomy.json")).unwrap();
+                std::fs::remove_file(root.join("taxonomy.bak.json")).unwrap();
+            }
+            for want in [TaxSource::Seed, TaxSource::File] {
+                let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
+                assert_eq!((t, src), (marked(), want), "at every open");
+            }
+        }
+        let aside = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+        assert_eq!(aside("taxonomy.damaged.json"), "{");
+        assert_eq!(aside("taxonomy.bak.damaged.json"), "not json");
 
         // A good file is used as is.
         seed_with_halo().save(&root.join("taxonomy.json")).unwrap();
         let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
         assert_eq!(src, TaxSource::File);
+        assert!(!t.stands_in());
         assert!(t.techniques.iter().any(|x| x.id == "halo-glow"));
     }
 
@@ -1198,7 +1334,7 @@ mod tests {
         let root = dir.path();
         let mut v: Value =
             serde_json::from_str(&std::fs::read_to_string(seed_path()).unwrap()).unwrap();
-        v["version"] = Value::from(3);
+        v["version"] = Value::from(TAXONOMY_VERSION + 1);
         let bytes = serde_json::to_vec(&v).unwrap();
         std::fs::write(root.join("taxonomy.json"), &bytes).unwrap();
         std::fs::copy(seed_path(), root.join("taxonomy.bak.json")).unwrap();

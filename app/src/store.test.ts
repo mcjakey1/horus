@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Board, LibraryView, Link, Reference, Tag, Taxonomy } from "./api";
-import { createStore } from "./store";
+import { boardsOf, createStore } from "./store";
 
 const tax: Taxonomy = { operations: [], domains: [], branches: [], techniques: [], branchTechniques: [] };
 const tax2: Taxonomy = { ...tax, domains: [{ id: "feature", name: "Feature", icon: "", description: "" }] };
@@ -124,6 +124,37 @@ describe("store: links, boards and the board scope (Plan 4 Task 3)", () => {
     expect(store.scope).toBeNull();
     expect(seen.mock.calls[1][0]).toMatchObject({ boards: [boardB], scopeCleared: true });
     expect(store.inScope("p")).toBe(true);
+  });
+
+  it("an undo that brings the scoped board back brings its scope back; a scope chosen meanwhile stays (P10-3)", () => {
+    const store = scoped();
+    const seen = vi.fn();
+    store.subscribe(seen);
+    store.setScope("bA");
+    store.apply({ ...none, boards: [boardB] });
+    store.apply({ ...none, boards: [boardA, boardB] });
+    expect(store.scope).toBe("bA");
+    expect(seen.mock.lastCall![0].scope).toBe(true);
+    store.apply({ ...none, boards: [boardB] });
+    store.setScope(null); // "Show all" was chosen since
+    store.apply({ ...none, boards: [boardA, boardB] });
+    expect(store.scope).toBeNull();
+  });
+
+  it("under a scope inbox() counts that board alone, and other boards are counted, never named (P10-2, P10-6)", () => {
+    const store = scoped();
+    expect(store.inbox().map((r) => r.id)).toEqual(["e"]);
+    expect(boardsOf(store, ["p", "e"])).toEqual([boardA.name, boardB.name]);
+    store.setScope("bB");
+    expect(store.inbox()).toEqual([]);
+    expect(boardsOf(store, ["p", "e"])).toEqual([boardB.name, "1 other board"]);
+  });
+
+  it("a picture that comes back stands where it was (O5-1)", () => {
+    const store = createStore(view, tax);
+    store.apply({ ...none, removed: ["a"] });
+    store.apply({ ...none, references: [ref("a", [full])], order: ["a", "p", "e"] });
+    expect([...store.refs.keys()]).toEqual(["a", "p", "e"]);
   });
 
   it("reset clears the scope", () => {

@@ -32,6 +32,16 @@ describe("navigate", () => {
     expect(move(g, "gone", "next")).toBeNull();
   });
 
+  it("a technique under several branches goes back up the way the artist came (F8-3)", () => {
+    const g = buildTaxGraph(snap(seed));
+    const came = "infer.social";
+    expect(move(g, "tech:face-schema", "parent", came)).toBe(`br:${came}`);
+    const kids = g.children.get(`br:${came}`)!;
+    const i = kids.indexOf("tech:face-schema");
+    expect(move(g, "tech:face-schema", i ? "prev" : "next", came)).toBe(kids[i ? i - 1 : i + 1] ?? null);
+    expect(move(g, "tech:face-schema", "parent", "group.feature")).toBe("br:differentiate.social"); // not one of its own: its first
+  });
+
   it("move reaches references and back", () => {
     const g = buildTaxGraph(snap(seed, [
       { id: "a", title: "A", file: "", hash: "a", width: 1, height: 1, addedAt: "", thumb256: "", thumb1024: "",

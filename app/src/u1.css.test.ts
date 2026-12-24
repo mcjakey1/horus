@@ -18,8 +18,10 @@ describe("U1 styles", () => {
     expect(css).toMatch(/\.notice \{[^}]*grid-template-rows: minmax\(0, 1fr\) auto/);
     expect(css).toMatch(/\.notice \[data-body\] \{[^}]*overflow: auto/);
   });
-  it("the lightbox bar wraps in its own row up to 1100 px, so it never runs over the docked panel", () => {
-    expect(css).toMatch(/@media \(max-width: 1100px\) \{\s*\.lightbox \{ grid-template-rows: minmax\(0, 1fr\) auto; \}\s*\.lb-bar \{ flex-wrap: wrap; min-height: 36px;/);
+  it("the lightbox bar wraps in its own row at any width, so it never runs over the docked panel", () => {
+    expect(css).toMatch(/^\.lightbox \{[^}]*grid-template-rows: minmax\(0, 1fr\) auto;/m);
+    expect(css).toMatch(/^\.lb-bar \{[^}]*flex-wrap: wrap;/m);
+    expect(css).toMatch(/^\.lb-bar \.lb-hint \{ flex: 1 1 0;/m);
   });
   it("a long board name in the status bar shrinks with an ellipsis, not its Show all button", () => {
     expect(css).toMatch(/\.status \.board-scope \{ flex: 0 9999 auto;/);

@@ -2,9 +2,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../index.html?raw";
 import type { Api, Change, ImportReport, ImportResult, Skip } from "./api";
-import { clearOnUndo, integrityHTML, markImport, mountImport, noticeIn, summaryHTML } from "./importer";
+import { clearOnUndo, integrityHTML, markImport, mountNotice, noPictures, noticeIn, summaryHTML } from "./importer";
+import { wireIntake } from "./intake";
 import { createStore } from "./store";
 
+const tax = { operations: [], domains: [], branches: [], techniques: [], branchTechniques: [] };
+const lib = { root: "C:\\lib", references: [], links: [], boards: [], warning: null, taxonomyReadOnly: false };
 const text = (h: string) => {
   const d = document.createElement("div");
   d.innerHTML = h;
@@ -24,11 +27,13 @@ describe("importer", () => {
         skipped: [
           ["C:/lib/images", { kind: "insideLibrary" }],
           ["C:/in/a.psd", { kind: "unsupported", detail: "unrecognised file type" }],
+          ["C:/in/a.blend", { kind: "unsupported", detail: "unrecognised file type" }],
         ],
       }),
     );
     expect(out).toContain("images already inside the library folder");
-    expect(out).toContain("a.psd not a type Horus reads");
+    expect(out).toContain("a.psd holds no picture Horus can read"); // the name says a type Horus reads (S6-4)
+    expect(out).toContain("a.blend not a type Horus reads");
   });
 
   const many = (n: number, ext: string, skip: Skip): [string, Skip][] => Array.from({ length: n }, (_, i) => [`C:/in/f${i}.${ext}`, skip]);
@@ -52,7 +57,9 @@ describe("importer", () => {
 
   it("a stored file that was gone and came back is said as that, not as a fault", () => {
     const { all } = lines({ duplicates: [["C:/in/a.png", "a"]], warnings: [["C:/in/a.png", "the library's own file was missing and is back in place"]] });
-    expect(all).toEqual(["1 picture in the library had lost its image file. It is back."]);
+    expect(all).toEqual(["1 picture in the library had a missing or changed image file. It is right again."]);
+    const kept = lines({ duplicates: [["C:/in/a.png", "a"]], warnings: [["C:/in/a.png", "the library's own file was changed and is back in place; the changed one is kept as images/abc-changed.png"]] });
+    expect(kept.all).toEqual(["1 picture in the library had a missing or changed image file. It is right again. The changed file is kept beside it, with “-changed” in its name."]);
   });
 
   it("e12 p10: groups skipped files by reason and type, damaged ones first, and folds the list away", () => {
@@ -109,6 +116,11 @@ describe("importer", () => {
     expect(all[3]).toBe("1 picture added with a warning: odd.jpg (something <new>).");
   });
 
+  it("a library with everything in the Trash is not called new", () => {
+    const words = (n: number) => noPictures({ trash: { length: n } } as Parameters<typeof noPictures>[0]);
+    expect([0, 1, 4].map((n) => words(n).split(".")[0])).toEqual(["No pictures yet", "The only picture is in the Trash", "All 4 pictures are in the Trash"]);
+  });
+
   it("e4: pictures that came back from the Trash are reported", () => {
     const { d } = lines({ restored: ["a", "b"] });
     expect(d.textContent).toBe("2 pictures were in the Trash and are back, with tags, notes and board places.");
@@ -121,17 +133,20 @@ describe("importer", () => {
       pickImages: vi.fn(async () => ["C:/in/x.jpg"]),
       importPaths: vi.fn(async () => result),
       openLibrary: vi.fn(),
+      intakeBusy: vi.fn(async () => {}),
       onImportProgress: vi.fn(async () => () => {}),
     } as unknown as Api;
-    const onChange = vi.fn();
-    mountImport(document.body, api, { libraryRoot: () => "C:\\lib", onChange });
+    const store = createStore(lib, tax);
+    const onChange = vi.spyOn(store, "apply");
+    const off = wireIntake(null, document, { api, store, notice: mountNotice(document.body), openPicker: () => {} });
     // Design review F9: "Add", as in the Inbox.
     expect([...document.querySelectorAll("[data-import]")].map((b) => b.textContent)).toEqual(["Add images…", "Add folder…"]);
     document.querySelector<HTMLButtonElement>('[data-import="files"]')!.click();
     await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(change));
     expect(api.importPaths).toHaveBeenCalledWith(["C:/in/x.jpg"]);
     expect(api.openLibrary).not.toHaveBeenCalled();
-    expect(document.querySelector("#import-notice")!.textContent).toContain("Added 1 to the Inbox");
+    await vi.waitFor(() => expect(document.querySelector("#import-notice")!.textContent).toContain("Added 1 to the Inbox"));
+    off();
   });
 
   it("shows Importing N of M with a Cancel button, and says what a cancel left out (D15)", async () => {
@@ -143,8 +158,9 @@ describe("importer", () => {
       importPaths: vi.fn(() => new Promise<ImportResult>((r) => (finish = r))),
       onImportProgress: vi.fn(async (cb: typeof progress) => ((progress = cb), unlisten)),
       cancelImport: vi.fn(async () => {}),
+      intakeBusy: vi.fn(async () => {}),
     } as unknown as Api;
-    mountImport(document.body, api, { libraryRoot: () => "C:\\lib", onChange: vi.fn() });
+    const off = wireIntake(null, document, { api, store: createStore(lib, tax), notice: mountNotice(document.body), openPicker: () => {} });
     document.querySelector<HTMLButtonElement>('[data-import="files"]')!.click();
     const notice = document.querySelector<HTMLElement>("#import-notice")!;
     await vi.waitFor(() => expect(api.importPaths).toHaveBeenCalled());
@@ -163,12 +179,13 @@ describe("importer", () => {
     cancel.click();
     expect(api.cancelImport).toHaveBeenCalledTimes(1);
     expect(cancel.disabled).toBe(true);
-    finish({ report: { added: ["a", "b"], duplicates: [], skipped: [], cancelled: true }, change: { references: [], removed: [], canUndo: true, canRedo: false } });
+    finish({ report: { added: ["a", "b"], duplicates: [], skipped: [], cancelled: true, left: 3 }, change: { references: [], removed: [], canUndo: true, canRedo: false } });
     await vi.waitFor(() => expect(notice.textContent).toContain("Added 2 to the Inbox"));
-    expect(notice.textContent).toContain("Cancelled: the rest was not imported");
+    expect(notice.textContent).toContain("Cancelled: 3 files were not imported");
     expect(notice.querySelector("[data-cancel]")).toBeNull();
     expect(slot.childNodes).toHaveLength(0);
     expect(unlisten).toHaveBeenCalled();
+    off();
   });
 });
 
@@ -176,8 +193,6 @@ describe("an import notice after an undo (D9)", () => {
   beforeEach(() => {
     document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
   });
-  const tax = { operations: [], domains: [], branches: [], techniques: [], branchTechniques: [] };
-  const lib = { root: "C:\lib", references: [], links: [], boards: [], warning: null, taxonomyReadOnly: false };
   const undo = (removed: string[]) => ({ references: [], removed, canUndo: false, canRedo: true });
 
   it("goes when an undo removes what it reported, and stays for anything else", () => {
@@ -195,6 +210,33 @@ describe("an import notice after an undo (D9)", () => {
     store.apply(undo(["a"]));
     expect(notice.hidden).toBe(false);
     off();
+  });
+});
+
+describe("Dismiss, with a note typed", () => {
+  const $ = <T extends HTMLElement>(s: string) => document.querySelector<T>(s)!;
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  it("asks before it drops the words, and leaves a text that came meanwhile", async () => {
+    document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+    const say = mountNotice(document.body), notice = $("#import-notice");
+    const typed = () => {
+      say(`<p>Added 2</p><form data-intake-note><input name="note" type="text"></form>`);
+      $<HTMLInputElement>("[data-intake-note] input").value = "hands";
+      $("#import-dismiss").click();
+    };
+    typed();
+    $("[role=alertdialog] [data-no]").click();
+    await tick();
+    expect([notice.hidden, $<HTMLInputElement>("[data-intake-note] input").value]).toEqual([false, "hands"]);
+    $("#import-dismiss").click();
+    $("[role=alertdialog] [data-yes]").click();
+    await tick();
+    expect(notice.hidden).toBe(true);
+    typed();
+    say("<p>Couldn't export.</p>");
+    $("[role=alertdialog] [data-yes]").click();
+    await tick();
+    expect([notice.hidden, notice.querySelector("[data-body]")!.textContent]).toEqual([false, "Couldn't export."]);
   });
 });
 

@@ -2,15 +2,15 @@
 // matches; one selection and one set of actions for all of them. The Inbox part (SPEC §5) is the
 // references with no tags, derived from the store and never stored, tagged one by one with the
 // picker docked beside the grid. A just-tagged item stays, marked "tagged", until the artist moves
-// on (Review Focus 3); ← and → move, and never wrap.
+// on (Review Focus 3); ← and → move, and never wrap. "Show only this board" limits every part but the Trash.
 import type { Api, Change, NewTag, Reference, Tag } from "../api";
 import { mountBoardMenu } from "../boards/menu";
-import { askFirst } from "../confirm";
+import { askFirst, askTrash } from "../confirm";
 import { openDuplicates } from "../duplicates/view";
 import { esc } from "../esc";
 import { badgeHTML, byFolder, byName, midHTML, tipOf } from "../grid/label";
 import { mountWindowedGrid } from "../grid/windowed";
-import { FORMATS, noticeIn } from "../importer";
+import { endNotice, FORMATS, noPictures, noticeIn } from "../importer";
 import { digitOf, isTextEntry, letterOf } from "../keys";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { opLabel } from "../ops";
@@ -22,16 +22,20 @@ import { all, NONE, only, prune, range, type Sel, toggle } from "./select";
 const TILE = 160;
 const FOOT = 42; // the title, then the folder
 const GAP = 8;
-const MANY = 20; // moving more than this to the Trash asks first
 export const EMPTY_COPY = "Inbox is empty. Drop, paste or open a folder to add references.";
 
 export type Mode = "inbox" | "all" | "trash" | "matches";
 type Sort = "date" | "name" | "folder";
-const EMPTY: Record<Mode, string> = {
+const EMPTY: Record<Exclude<Mode, "all">, string> = {
   inbox: EMPTY_COPY,
-  all: "No pictures yet. Drop, paste or open a folder to add references.",
   trash: "The Trash is empty.",
   matches: "None of these pictures are in the library now.",
+};
+/** The same while only one board shows (P10-2). */
+const ONLY = {
+  inbox: (board: string) => `No picture on the board “${board}” is without a tag.`,
+  all: (board: string) => `The board “${board}” has no pictures yet.`,
+  matches: (board: string) => `None of these pictures are on the board “${board}”.`,
 };
 /** What each part of the switch lists, and what "in order" means there. */
 const LABEL: Record<Mode, [grid: string, order: string]> = {
@@ -91,7 +95,7 @@ export type Library = {
   focus(i: number): void;
   /** The Inbox, at this reference. */
   focusId(id: string): void;
-  /** The view is shown again: the Inbox starts at its first item, the rest stay as they were. */
+  /** The view is shown again, where the artist left it. */
   enter(): void;
   /** A search's matches, best first; `label` is what was searched. */
   showMatches(ids: string[], label: string): void;
@@ -106,20 +110,20 @@ export function mountInbox(
 ): Library {
   const doc = root.ownerDocument;
   const seg = (m: Mode, name: string) =>
-    `<button type="button" class="lib-seg" data-mode="${m}" aria-pressed="false">${name} <span class="count" data-n></span></button>`;
+    `<button type="button" class="lib-seg" data-mode="${m}" aria-pressed="false"><span class="lib-segname">${name}</span> <span class="count" data-n></span></button>`;
   const act = (k: string, name: string, keys = "") =>
     `<button type="button" class="text-btn" data-act="${k}"${keys ? ` aria-keyshortcuts="${keys}"` : ""}>${name}</button>`;
   root.innerHTML = `<header class="inbox-head">
       <h2 class="inbox-title">Library</h2>
-      <div class="lib-segs" role="group" aria-label="Show">${seg("inbox", "Inbox")}${seg("all", "All")}${seg("trash", "Trash")}${seg("matches", "Matches")}</div>
+      <div class="lib-segs" role="group" aria-label="Show">${seg("inbox", "Inbox")}${seg("all", "All")}${seg("trash", "Trash")}${seg("matches", "Matches")}<button type="button" class="text-btn lib-unmatch" data-act="unmatch" aria-label="Take the matches away" title="Take the matches away" hidden>×</button></div>
       <label class="lib-sort">Sort by <select data-sort><option value="date"></option><option value="name">Name</option><option value="folder">Folder</option></select></label>
       <div class="inbox-actions">${act("dups", "Find duplicates…")}<button type="button" class="text-btn" data-intake="files">Add images…</button><button type="button" class="text-btn" data-intake="folder" title="${esc(FORMATS)}">Add folder…</button></div>
     </header>
     <div class="lib-bar" role="group" aria-label="Selected pictures">
-      <p class="lib-said" role="status"></p>
       <div class="lib-acts" data-for="live" hidden>${act("tag", "Tag…", "t")}${act("same", "Same tags as last", "Shift+T")}${act("board", "Add to board…", "b")}${act("details", "Details…")}${act("trash", "Move to Trash", "Delete")}</div>
       <div class="lib-acts" data-for="trash" hidden>${act("restore", "Restore")}${act("purge", "Delete permanently…", "Delete")}</div>
       ${act("clear", "Clear", "Escape")}
+      <p class="lib-said" role="status"></p>
       <span class="grow"></span>${act("empty", "Empty Trash…")}
     </div>
     <div class="inbox-body">
@@ -137,31 +141,40 @@ export function mountInbox(
     sel: NONE as Sel,
     /** The current item's tag ids, to notice when it gains one. */
     curTags: new Set<string>(),
-    /** The tags last given here, for "Same tags as last". */
-    last: [] as NewTag[],
+    /** Tags as they were given here, newest last, for "Same tags as last". */
+    given: [] as { ids: string[]; tags: NewTag[] }[],
     /** The pictures the notice's Undo brings back. */
     trashed: [] as string[],
   };
-  let menu: { close(): void } | null = null;
+  let menu: ReturnType<typeof mountBoardMenu> | null = null;
   let modal: { close(): void } | null = null; // the lightbox, Details or the duplicates sheet
 
   // ---------- the list ----------
   let binned = new Map<string, Reference>();
-  const item = (id: string): Reference | undefined => (S.mode === "trash" ? binned.get(id) : store.refs.get(id));
+  const here = (id: string): Reference | undefined => (store.inScope(id) ? store.refs.get(id) : undefined);
+  const item = (id: string): Reference | undefined => (S.mode === "trash" ? binned.get(id) : here(id));
+  const everyone = () => [...store.refs.values()].filter((r) => store.inScope(r.id));
 
   function derive() {
     binned = new Map(store.trash.map((t) => [t.reference.id, t.reference]));
-    S.sel = prune(S.sel, (id) => !!item(id)); // undone away, trashed or restored
+    S.sel = prune(S.sel, (id) => !!item(id)); // undone away, trashed, restored or off the scoped board
     let refs: Reference[];
     if (S.mode === "trash") refs = [...binned.values()];
-    else if (S.mode === "matches") refs = (S.matches?.ids ?? []).flatMap((id) => store.refs.get(id) ?? []);
-    else if (S.mode === "all") refs = [...store.refs.values()];
+    else if (S.mode === "matches") refs = (S.matches?.ids ?? []).flatMap((id) => here(id) ?? []);
+    else if (S.mode === "all") refs = everyone();
     // The current and selected items keep their place while they are tagged.
-    else refs = [...store.refs.values()].filter((r) => !r.tags.length || r.id === S.sel.cur || S.sel.ids.has(r.id));
-    if (S.sort !== "date") refs.sort(S.sort === "name" ? byName : byFolder);
+    else refs = everyone().filter((r) => !r.tags.length || r.id === S.sel.cur || S.sel.ids.has(r.id));
+    if (S.sort !== "date") {
+      places ??= new Map([...(S.mode === "trash" ? binned : store.refs).values()].sort(S.sort === "name" ? byName : byFolder).map((r, i) => [r.id, i]));
+      const at = places;
+      refs.sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+    }
     S.list = refs.map((r) => r.id);
     return refs;
   }
+  /** Each picture's place by name or folder, until the pictures or the order change: with thousands of
+   * them a click must not compare all their names again. */
+  let places: Map<string, number> | null = null;
 
   // ---------- tiles ----------
   function paintTile(b: HTMLElement) {
@@ -170,7 +183,12 @@ export function mountInbox(
     b.classList.toggle("is-sel", on);
     b.classList.toggle("is-cur", on && id === S.sel.cur);
     b.setAttribute("aria-selected", String(on));
-    b.tabIndex = id === (S.sel.cur ?? S.list[0]) ? 0 : -1;
+  }
+  /** One Tab stop: the current picture, or the first in sight while there is none there. */
+  function stop(first: number) {
+    const tiles = [...gridEl.querySelectorAll<HTMLElement>(".inbox-tile")];
+    const at = tiles.find((b) => b.dataset.id === S.sel.cur) ?? tiles.find((b) => b.dataset.id === S.list[first]);
+    for (const b of tiles) b.tabIndex = b === at ? 0 : -1;
   }
   function tile(r: Reference): HTMLElement {
     const b = document.createElement("button");
@@ -188,7 +206,7 @@ export function mountInbox(
     paintTile(b);
     return b;
   }
-  const grid = mountWindowedGrid<Reference>(gridEl, { items: [], tile: TILE, gap: GAP, foot: FOOT, render: tile, key: (r) => r.id });
+  const grid = mountWindowedGrid<Reference>(gridEl, { items: [], tile: TILE, gap: GAP, foot: FOOT, render: tile, key: (r) => r.id, painted: stop });
   let painted: Reference[] = [];
   let paintedMode: Mode = "inbox";
 
@@ -196,28 +214,32 @@ export function mountInbox(
   function render() {
     const refs = derive();
     if (S.mode === paintedMode && refs.length === painted.length && refs.every((r, i) => r === painted[i]))
-      gridEl.querySelectorAll<HTMLElement>(".inbox-tile").forEach(paintTile);
+      (gridEl.querySelectorAll<HTMLElement>(".inbox-tile").forEach(paintTile), stop(grid.first()));
     else {
       painted = refs;
       paintedMode = S.mode;
       grid.update(refs);
     }
     const inbox = store.inbox().length;
-    const counts: Record<Mode, number> = { inbox, all: store.refs.size, trash: store.trash.length, matches: S.matches?.ids.filter((id) => store.refs.has(id)).length ?? 0 };
+    const counts: Record<Mode, number> = { inbox, all: store.scope === null ? store.refs.size : everyone().length, trash: store.trash.length, matches: S.matches?.ids.filter(here).length ?? 0 };
     root.querySelectorAll<HTMLElement>("[data-mode]").forEach((b) => {
       const m = b.dataset.mode as Mode;
       b.setAttribute("aria-pressed", String(m === S.mode));
       b.hidden = m === "matches" && !S.matches;
       b.querySelector("[data-n]")!.textContent = String(counts[m]);
-      if (m === "matches") b.title = S.matches ? `Matches for “${S.matches.label}”` : "";
+      if (m === "matches") b.querySelector(".lib-segname")!.textContent = b.title = S.matches ? `Matches for “${S.matches.label}”` : "Matches";
     });
+    $(".lib-unmatch").hidden = !S.matches;
     const badge = doc.getElementById("inbox-count");
     if (badge) badge.textContent = String(inbox);
     const [label, order] = LABEL[S.mode];
     gridEl.setAttribute("aria-label", S.mode === "matches" ? `${label} for ${S.matches!.label}` : label);
     $("[data-sort] option").textContent = order;
     const empty = !S.list.length;
-    $(".inbox-empty").textContent = EMPTY[S.mode];
+    const only = S.mode === "trash" ? undefined : store.boards.find((b) => b.id === store.scope);
+    $(".inbox-empty").innerHTML = only
+      ? `${esc(ONLY[S.mode as keyof typeof ONLY](only.name))} <button type="button" class="text-btn" data-scope-clear>Show all pictures</button>`
+      : esc(S.mode === "all" ? noPictures(store) : EMPTY[S.mode]);
     $(".inbox-empty").hidden = $(".inbox-void").hidden = !empty;
     $(".inbox-formats").hidden = S.mode === "trash" || S.mode === "matches";
     gridEl.hidden = empty;
@@ -259,26 +281,41 @@ export function mountInbox(
   }
   function backTo(id: string): string {
     const names = store.trash.find((t) => t.reference.id === id)?.boards ?? [];
-    return names.length ? `Restoring puts it back on ${names.join(", ")}.` : "In the Trash.";
+    if (!names.length) return "In the Trash.";
+    const only = store.boards.find((b) => b.id === store.scope)?.name; // the others are only counted (P10-6)
+    const rest = only === undefined ? 0 : names.filter((n) => n !== only).length;
+    const shown = rest ? names.filter((n) => n === only) : names;
+    return `Restoring puts it back on ${rest ? [...shown, `${rest} ${shown.length ? "other " : ""}${rest === 1 ? "board" : "boards"}`].join(" and ") : names.join(", ")}.`;
   }
 
   // ---------- "Same tags as last" ----------
   /** Without what the taxonomy no longer has: Rust would refuse it. */
-  const lastTags = () =>
-    S.last.filter(
-      (t) =>
-        store.tax.operations.some((o) => o.id === t.operationId) &&
-        (!t.techniqueId || store.tax.branchTechniques.some((l) => l.branchId === t.branchId && l.techniqueId === t.techniqueId)),
-    );
+  const known = (t: NewTag) =>
+    store.tax.operations.some((o) => o.id === t.operationId) &&
+    (!t.techniqueId || store.tax.branchTechniques.some((l) => l.branchId === t.branchId && l.techniqueId === t.techniqueId));
+  /** The last ones given that are still there: a tag taken off, or undone, was a slip (O1-2). */
+  function lastTags(): NewTag[] {
+    const key = (t: Tag | NewTag) => `${t.operationId} ${t.techniqueId ?? ""}`;
+    for (let i = S.given.length - 1; i >= 0; i--) {
+      const { ids, tags } = S.given[i];
+      const refs = ids.flatMap((id) => store.refs.get(id) ?? []); // none: they went to the Trash, tags and all
+      const on = new Set(refs.flatMap((r) => r.tags.map(key)));
+      const left = tags.filter((t) => (!refs.length || on.has(key(t))) && known(t));
+      if (left.length) return left;
+    }
+    return [];
+  }
   const tagNames = (tags: NewTag[]) =>
     tags.map((t) => (t.techniqueId ? (store.tax.techniques.find((x) => x.id === t.techniqueId)?.name ?? t.techniqueId) : opLabel(store.tax, t.operationId).plain)).join(", ");
   const noteTags = () => (S.curTags = new Set((S.sel.cur && store.refs.get(S.sel.cur)?.tags.map((t) => t.id)) || []));
 
   // ---------- selecting ----------
   const tileOf = (id: string | null) => (id ? gridEl.querySelector<HTMLElement>(`.inbox-tile[data-id="${CSS.escape(id)}"]`) : null);
-  /** The current tile, or the switch when there is none: never `<body>`. */
-  function focusTile() {
-    const id = S.sel.cur ?? S.list[0];
+  /** The current tile, else the first in sight, or the switch when there is none: never `<body>`.
+   * `stay`: a current tile that was scrolled out of sight is not gone back to (O9-2). */
+  function focusTile(stay = false) {
+    const first = grid.first(), at = S.list.indexOf(S.sel.cur ?? "");
+    const id = S.list[at < 0 || (stay && (at < first || at >= first + grid.page())) ? first : at];
     if (id) grid.scrollTo(S.list.indexOf(id));
     (tileOf(id ?? null) ?? $(`[data-mode="${S.mode}"]`)).focus({ preventScroll: true });
   }
@@ -289,11 +326,13 @@ export function mountInbox(
   function dock(focus: () => void = focusTile) {
     menu?.close();
     if (S.mode === "inbox" && S.sel.ids.size === 1) {
-      deps.openPicker({ refId: [...S.sel.ids][0], inbox: true });
+      deps.openPicker({ refId: [...S.sel.ids][0], inbox: true, onNext });
       if (dockEl.querySelector(".pk-card.is-ticked")) return;
     } else deps.closePicker();
     focus();
   }
+
+  const onNext = () => step(1, "select"); // Ctrl+Enter in the picker (O1-1)
 
   function choose(sel: Sel) {
     S.sel = sel;
@@ -302,11 +341,19 @@ export function mountInbox(
     dock();
   }
 
+  /** Home, End, Page Up and Page Down: a picture is chosen there, as by the arrows (E1-3). */
+  function jump(key: string, how: "select" | "extend" | "look") {
+    const last = S.list.length - 1, i = S.sel.cur ? S.list.indexOf(S.sel.cur) : -1, from = i < 0 ? grid.first() : i;
+    const to = Math.max(0, Math.min(last, key === "Home" ? 0 : key === "End" ? last : from + (key === "PageDown" ? grid.page() : -grid.page())));
+    if (last < 0) return;
+    if (i < 0) choose(only(S.list[to]));
+    else if (to !== i) step(to - i, how);
+  }
   /** `d` steps from the current item; the ends stay put. */
   function step(d: number, how: "select" | "extend" | "look") {
     const i = S.sel.cur ? S.list.indexOf(S.sel.cur) : -1;
     const j = i + d;
-    if (i < 0 && S.list.length) return choose(only(S.list[0])); // nothing current yet: start at the first
+    if (i < 0 && S.list.length) return choose(only(S.list[grid.first()])); // nothing current yet: start with what is in sight
     if (i < 0 || j < 0 || j >= S.list.length) return;
     const id = S.list[j];
     if (how === "look") {
@@ -321,12 +368,13 @@ export function mountInbox(
     if (m === S.mode) return;
     const kept = S.sel.ids;
     S.mode = m;
+    places = null;
     S.sel = NONE; // so that derive lists the new part alone
     derive();
     const ids = S.list.filter((id) => kept.has(id)); // what both parts show stays selected
     S.sel = ids.length ? { ids: new Set(ids), cur: ids[0], anchor: ids[0] } : NONE;
     noteTags();
-    gridEl.scrollTop = 0;
+    grid.scrollTo(0);
     render();
   }
 
@@ -349,9 +397,10 @@ export function mountInbox(
   async function giveTags(ids: string[], tags: NewTag[], after: () => void) {
     if (!ids.length || !tags.length) return false;
     return run(api.addTagsTo(ids, tags), () => {
-      S.last = tagsOf(tags);
+      const given = tagsOf(tags);
+      S.given.push({ ids, tags: given });
       after();
-      return `Tagged ${pics(ids.length)}: ${tagNames(S.last)}`;
+      return `Tagged ${pics(ids.length)}: ${tagNames(given)}`;
     });
   }
 
@@ -359,7 +408,7 @@ export function mountInbox(
     const ids = live().map((r) => r.id);
     if (!ids.length) return;
     menu?.close();
-    if (ids.length === 1) return deps.openPicker({ refId: ids[0], ...(S.mode === "inbox" ? { inbox: true } : {}) });
+    if (ids.length === 1) return deps.openPicker({ refId: ids[0], ...(S.mode === "inbox" ? { inbox: true, onNext } : {}) });
     deps.openPicker({
       refId: ids[0],
       title: `Tag ${pics(ids.length)}`,
@@ -382,7 +431,7 @@ export function mountInbox(
 
   function openDetailsOf() {
     const refs = live();
-    if (refs.length) modal = openBulkDetails(refs, api, store, focusTile);
+    if (refs.length) modal = openBulkDetails(refs, api, store, () => focusTile());
   }
 
   function openLb(id: string) {
@@ -407,16 +456,7 @@ export function mountInbox(
 
   async function trash() {
     const ids = live().map((r) => r.id);
-    if (!ids.length) return;
-    const boards = store.boards.filter((b) => b.referenceIds.some((id) => S.sel.ids.has(id)));
-    if (boards.length || ids.length > MANY) {
-      const on = ids.filter((id) => boards.some((b) => b.referenceIds.includes(id))).length;
-      const where = boards.length
-        ? `${on === ids.length ? (on === 1 ? "It is" : "They are") : `${on} of them ${on === 1 ? "is" : "are"}`} on ${boards.map((b) => b.name).join(", ")} and will leave ${boards.length === 1 ? "that board" : "those boards"}. `
-        : "";
-      const ok = await askFirst({ title: `Move ${pics(ids.length)} to the Trash?`, body: `${where}Restoring brings back tags, notes, links and board places. Your own source files are not touched.`, ok: "Move to Trash" });
-      if (!ok) return;
-    }
+    if (!ids.length || !(await askTrash(store, ids))) return;
     const at = firstAt(ids);
     void run(api.trashReferences(ids), () => {
       stepAfter(at);
@@ -442,7 +482,7 @@ export function mountInbox(
     if (!S.trashed.length || S.trashed.some((id) => store.trash.some((t) => t.reference.id === id))) return;
     S.trashed = [];
     const n = doc.querySelector<HTMLElement>("#import-notice");
-    if (n?.querySelector("[data-trash-undo]")) n.hidden = true;
+    if (n?.querySelector("[data-trash-undo]")) endNotice(n);
   }
 
   function restore() {
@@ -477,6 +517,12 @@ export function mountInbox(
     clear: () => choose({ ...S.sel, ids: new Set() }),
     open: () => S.sel.cur && deps.openReference?.([...S.sel.ids][0]),
     lightbox: () => openLb([...S.sel.ids][0]),
+    unmatch: () => {
+      if (S.mode === "matches") setMode("all"); // what was selected stays selected
+      S.matches = null;
+      render();
+      dock();
+    },
     dups: () => {
       menu?.close();
       modal = openDuplicates(api, store);
@@ -504,10 +550,12 @@ export function mountInbox(
   }, { signal });
   root.addEventListener("dblclick", (e) => {
     const t = (e.target as Element).closest<HTMLElement>(".inbox-tile");
-    if (t && !(e.target as Element).closest(".inbox-tick")) openLb(t.dataset.id!);
+    // The first click may have moved the pictures: it is about the one that click chose.
+    if (t && !(e.target as Element).closest(".inbox-tick")) openLb(S.sel.cur ?? t.dataset.id!);
   }, { signal });
   $<HTMLSelectElement>("[data-sort]").addEventListener("change", (e) => {
     S.sort = (e.target as HTMLSelectElement).value as Sort;
+    places = null;
     render();
     if (S.sel.cur) grid.scrollTo(S.list.indexOf(S.sel.cur));
   }, { signal });
@@ -533,6 +581,7 @@ export function mountInbox(
     if (mod && (e.shiftKey || !onGrid)) return;
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") return take(() => step(e.key === "ArrowRight" ? 1 : -1, how));
     if (onGrid && (e.key === "ArrowDown" || e.key === "ArrowUp")) return take(() => step(e.key === "ArrowDown" ? grid.cols() : -grid.cols(), how));
+    if (onGrid && /^(Home|End|Page(Up|Down))$/.test(e.key)) return take(() => jump(e.key, how));
     if (onGrid && mod && e.key === " " && S.sel.cur) return take(() => choose(toggle(S.sel, S.sel.cur!)));
     if (mod) return;
     if (e.key === "Escape" && S.sel.ids.size) return take(ACTS.clear);
@@ -549,19 +598,33 @@ export function mountInbox(
   }, { signal });
 
   const unsubscribe = store.subscribe((c) => {
+    places = null;
     if (c.reset) {
       modal?.close();
+      const was = menu;
+      menu = null; // so that closing it opens no panel for a picture that is gone
+      was?.close();
+      deps.closePicker();
       S.sel = NONE; // another library: the same id is not the same item
       S.matches = null;
-      S.last = [];
+      S.given = [];
       S.trashed = [];
       if (S.mode === "matches") S.mode = "inbox";
     }
     const cur = S.sel.ids.size === 1 && S.sel.cur ? c.references.find((r) => r.id === S.sel.cur) : undefined;
-    if (cur && S.mode !== "trash" && cur.tags.some((t) => !S.curTags.has(t.id))) S.last = tagsOf(cur.tags);
+    if (cur && S.mode !== "trash" && cur.tags.some((t) => !S.curTags.has(t.id))) S.given.push({ ids: [cur.id], tags: tagsOf(cur.tags) });
     if (c.trash) hideTrashNotice();
     render();
     noteTags();
+    if (!c.scope && !c.scopeCleared) return;
+    if (doc.body.dataset.view === "inbox") { // the button that did it may be gone
+      if (!menu || store.scope !== null) return enter();
+      // "Show all boards": the menu goes on, for the same pictures.
+      if (!menu.el.contains(doc.activeElement)) menu.el.querySelector<HTMLElement>("input, button")?.focus();
+      return;
+    }
+    menu?.close();
+    deps.closePicker(); // its picture may be off the board now
   });
   render();
 
@@ -576,20 +639,29 @@ export function mountInbox(
     deps.closePicker();
   }
   const focus = (i: number) => inboxAt(() => S.list[Math.max(0, Math.min(S.list.length - 1, i))]);
+  /** By id, not index: a retained tagged item shifts indexes (fix round 1, I1). */
+  const focusId = (id: string) => inboxAt(() => (S.list.includes(id) ? id : S.list[0]));
+  function enter() {
+    if (S.mode !== "inbox" || S.sel.ids.size > 1) return render(), focusTile(true);
+    // The Inbox goes on where it was (O9-1), or with the next picture if that one was tagged meanwhile.
+    const next = S.list.slice(Math.max(0, S.list.indexOf(S.sel.cur ?? ""))).find((id) => !store.refs.get(id)?.tags.length);
+    if (next) focusId(next);
+    else focus(0);
+  }
 
   return {
     focus,
-    /** By id, not index: a retained tagged item shifts indexes (fix round 1, I1). */
-    focusId: (id) => inboxAt(() => (S.list.includes(id) ? id : S.list[0])),
-    enter() {
-      if (S.mode === "inbox") return focus(0);
-      render();
-      focusTile();
+    focusId(id) {
+      if (!store.inScope(id)) store.setScope(null); // asked for by name: it must show
+      focusId(id);
     },
+    enter,
     showMatches(ids, label) {
+      if (ids.some((id) => store.refs.has(id) && !store.inScope(id))) store.setScope(null);
       S.matches = { ids: [...new Set(ids)], label };
       if (S.mode === "matches") S.sel = NONE;
       setMode("matches");
+      grid.scrollTo(0); // the best one first, after other matches too
       render();
       menu?.close();
       deps.closePicker();

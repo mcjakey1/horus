@@ -80,11 +80,16 @@ pub fn sweep_tmp(root: &Path) -> Vec<PathBuf> {
     swept
 }
 
+/// A plain file with something in it: a power cut can leave an empty one.
+fn whole(m: fs::Metadata) -> bool {
+    m.is_file() && m.len() > 0
+}
+
 /// True when both thumbnails of `hash` exist (the rebuild skips those).
 pub fn has_thumbs(root: &Path, hash: &str) -> bool {
     [256, 1024]
         .iter()
-        .all(|&s| thumb_path_in(root, hash, s).is_ok_and(|p| p.is_file()))
+        .all(|&s| thumb_path_in(root, hash, s).is_ok_and(|p| fs::metadata(p).is_ok_and(whole)))
 }
 
 /// What is in the library's picture folders, from one listing of each: asking the system about
@@ -92,7 +97,7 @@ pub fn has_thumbs(root: &Path, hash: &str) -> bool {
 /// file (a link), is still asked for by its path.
 pub struct Files<'a> {
     root: &'a Path,
-    /// Name, and whether it is a plain file.
+    /// Name, and whether it is a plain file with something in it.
     images: HashMap<String, bool>,
     thumbs: [HashMap<String, bool>; 2],
 }
@@ -103,7 +108,7 @@ impl Files<'_> {
             let entries = fs::read_dir(dir).into_iter().flatten().flatten();
             let name = |e: &fs::DirEntry| e.file_name().to_string_lossy().into_owned();
             entries
-                .map(|e| (name(&e), e.file_type().is_ok_and(|t| t.is_file())))
+                .map(|e| (name(&e), e.metadata().is_ok_and(whole)))
                 .collect()
         };
         Files {
@@ -115,7 +120,7 @@ impl Files<'_> {
 
     pub fn has_image(&self, file: &str) -> bool {
         self.images.get(file) == Some(&true)
-            || image_path_in(self.root, file).is_ok_and(|p| p.is_file())
+            || image_path_in(self.root, file).is_ok_and(|p| fs::metadata(p).is_ok_and(whole))
     }
 
     /// `has_thumbs`, from the listing.
@@ -129,10 +134,46 @@ impl Files<'_> {
 /// Existence checks only: no hashing, no decoding (the taxonomy backup is parsed and validated).
 /// `swept_tmp` is left empty: the caller fills it from `sweep_tmp`.
 pub fn check(lib: &Library) -> IntegrityReport {
+    check_files(lib, Files::list(&lib.root))
+}
+
+/// `check`, once the thumbnails of no picture are gone. For an open: the caller holds the import
+/// gate, so no import is about to need them.
+pub fn check_and_tidy(lib: &Library) -> IntegrityReport {
+    let on_disk = Files::list(&lib.root);
+    sweep_thumbs(lib, &on_disk);
+    check_files(lib, on_disk)
+}
+
+/// A power cut during an import leaves thumbnails whose picture is neither in the library nor in
+/// its images folder (S7-1). Only names that Horus writes.
+fn sweep_thumbs(lib: &Library, on_disk: &Files) {
+    let trashed = lib.data.trash.iter().map(|t| &t.reference);
+    let all = lib.data.references.iter().chain(trashed);
+    let mut used: HashSet<&str> = all.map(|r| r.hash.as_str()).collect();
+    used.extend(on_disk.images.keys().filter_map(|n| n.split('.').next()));
+    // A link in their place can lead to another library's pictures, which have such names too.
+    let own = |dir: &Path| fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    let thumbs = lib.root.join("thumbs");
+    for (size, names) in [256, 1024].into_iter().zip(&on_disk.thumbs) {
+        if !own(&thumbs) || !own(&thumbs.join(size.to_string())) {
+            continue;
+        }
+        let hashes = names.keys().filter_map(|n| n.strip_suffix(".jpg"));
+        for hash in hashes.filter(|h| !used.contains(h)) {
+            if let Ok(path) = thumb_path_in(&lib.root, hash, size)
+                && let Err(e) = fs::remove_file(&path)
+            {
+                eprintln!("Couldn't remove {}: {e}", path.display());
+            }
+        }
+    }
+}
+
+fn check_files(lib: &Library, on_disk: Files) -> IntegrityReport {
     let root = &lib.root;
     let mut r = IntegrityReport::default();
     let mut known = HashSet::new();
-    let on_disk = Files::list(root);
     // A trashed picture shows its thumbnail in the Trash, but its file is not called lost.
     let live = lib.data.references.iter().map(|r| (r, true));
     let trash = lib.data.trash.iter().map(|t| (&t.reference, false));
@@ -260,7 +301,7 @@ pub fn recovered_reference(
     })
 }
 
-fn blake3_of(path: &Path, cancel: &AtomicBool) -> io::Result<Option<String>> {
+pub(crate) fn blake3_of(path: &Path, cancel: &AtomicBool) -> io::Result<Option<String>> {
     let mut f = fs::File::open(path)?;
     let mut h = blake3::Hasher::new();
     let mut buf = vec![0; 1 << 16];
@@ -279,34 +320,41 @@ fn blake3_of(path: &Path, cancel: &AtomicBool) -> io::Result<Option<String>> {
     }
 }
 
-/// On demand (Task 4's menu): ids whose original's BLAKE3 is not its hash. A missing or
-/// unreadable original is `check`'s business, not listed here. `cancel` stops it early.
-pub fn verify_hashes(lib: &Library, cancel: &AtomicBool) -> Vec<String> {
-    verify_with(lib, cancel, &mut |_, _| {}).0
+#[derive(Debug, Default, PartialEq)]
+pub struct Verified {
+    /// Ids whose original's BLAKE3 is not its hash.
+    pub changed: Vec<String>,
+    /// Ids whose original is not there or can't be read.
+    pub missing: Vec<String>,
+    /// How many were looked at.
+    pub checked: usize,
 }
 
-/// `verify_hashes`, calling `on(done, total)` after each file; also returns how many were done.
+/// On demand (Task 4's menu): looks at every original, calling `on(done, total)` after each.
+/// `cancel` stops it early.
 pub fn verify_with(
     lib: &Library,
     cancel: &AtomicBool,
     on: &mut dyn FnMut(usize, usize),
-) -> (Vec<String>, usize) {
+) -> Verified {
     let total = lib.data.references.len();
-    let mut bad = vec![];
-    for (i, r) in lib.data.references.iter().enumerate() {
+    let mut v = Verified::default();
+    for r in &lib.data.references {
         if cancel.load(Ordering::SeqCst) {
-            return (bad, i);
+            return v;
         }
         if let Ok(path) = image_path_in(&lib.root, &r.file) {
             match blake3_of(&path, cancel) {
-                Ok(Some(h)) if h != r.hash => bad.push(r.id.clone()),
-                Ok(None) => return (bad, i),
-                _ => {}
+                Ok(Some(h)) if h == r.hash => {}
+                Ok(Some(_)) => v.changed.push(r.id.clone()),
+                Ok(None) => return v,
+                Err(_) => v.missing.push(r.id.clone()),
             }
         }
-        on(i + 1, total);
+        v.checked += 1;
+        on(v.checked, total);
     }
-    (bad, total)
+    v
 }
 
 #[cfg(test)]
@@ -434,6 +482,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_open_removes_the_thumbnails_of_no_picture() {
+        let (_d, lib) = library(&["small.jpg"]);
+        let known = &lib.data.references[0].hash;
+        let [spare, orphan] = ["ab", "cd"].map(|x| x.repeat(32));
+        let image = images_dir(&lib.root).join(format!("{orphan}.png"));
+        fs::copy(fixture("p3_red.png"), &image).unwrap(); // to be offered back: its thumbnails stay
+        let thumb = |hash: &str, size| thumb_path_in(&lib.root, hash, size).unwrap();
+        for size in [256, 1024] {
+            for hash in [&spare, &orphan] {
+                fs::copy(thumb(known, size), thumb(hash, size)).unwrap();
+            }
+        }
+        let other = lib.root.join("thumbs/256/notes.jpg");
+        fs::write(&other, b"not ours").unwrap();
+        check(&lib);
+        assert!(thumb(&spare, 256).exists(), "check only looks");
+        check_and_tidy(&lib);
+        for size in [256, 1024] {
+            assert!(!thumb(&spare, size).exists());
+            assert!(thumb(&orphan, size).exists() && thumb(known, size).exists());
+        }
+        assert!(other.exists());
+    }
+
+    /// A folder that is another one: a junction, or a symbolic link.
+    fn link(at: &Path, to: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        {
+            let at: PathBuf = at.components().collect(); // mklink takes a "/256" for a switch
+            let mut cmd = std::process::Command::new("cmd");
+            let made = cmd.args(["/C", "mklink", "/J"]).arg(at).arg(to).output();
+            assert!(made.unwrap().status.success());
+        }
+    }
+
+    #[test]
+    fn an_open_removes_nothing_through_a_linked_folder() {
+        let (_other, other) = library(&["small.jpg"]);
+        let theirs = images_dir(&other.root).join(&other.data.references[0].file);
+        for linked in ["thumbs", "thumbs/256"] {
+            let (_d, lib) = library(&[]);
+            let at = lib.root.join(linked);
+            let _ = fs::remove_dir_all(&at);
+            let to = match linked {
+                "thumbs" => {
+                    // Another library's folder of pictures, called 256 there.
+                    let to = other.root.join("sizes");
+                    fs::create_dir_all(&to).unwrap();
+                    link(&to.join("256"), &images_dir(&other.root));
+                    to
+                }
+                _ => images_dir(&other.root),
+            };
+            link(&at, &to);
+            check_and_tidy(&lib);
+            assert!(theirs.exists(), "through {linked}");
+        }
+    }
+
+    #[test]
     fn one_orphan_per_hash() {
         let (_d, lib) = library(&["small.jpg"]);
         let known = &lib.data.references[0].hash;
@@ -542,6 +652,11 @@ pub(crate) mod tests {
         rebuild_thumbs(&lib.root, &r.hash, &r.file).unwrap();
         assert!(thumb.exists());
         assert!(check(&lib).missing_thumbs.is_empty());
+        // What a power cut leaves is no thumbnail, and no picture.
+        fs::write(&thumb, b"").unwrap();
+        assert_eq!(check(&lib).missing_thumbs, vec![r.id.clone()]);
+        fs::write(image_path_in(&lib.root, &r.file).unwrap(), b"").unwrap();
+        assert_eq!(check(&lib).missing_originals, vec![r.id.clone()]);
     }
 
     #[test]
@@ -646,35 +761,43 @@ pub(crate) mod tests {
         let (_d, lib) = library(&["small.jpg", "p3_red.png", "rotated.jpg"]);
         let cancel = AtomicBool::new(false);
         let mut seen = vec![];
-        let (bad, done) = verify_with(&lib, &cancel, &mut |d, t| {
+        let v = verify_with(&lib, &cancel, &mut |d, t| {
             seen.push((d, t));
             if d == 1 {
                 cancel.store(true, Ordering::SeqCst); // Cancel pressed after the first file
             }
         });
-        assert!(bad.is_empty());
-        assert_eq!(done, 1);
+        assert!(v.changed.is_empty());
+        assert_eq!(v.checked, 1);
         assert_eq!(seen, vec![(1, 3)]);
         let go = AtomicBool::new(false);
-        assert_eq!(verify_with(&lib, &go, &mut |_, _| {}).1, 3);
+        assert_eq!(verify_with(&lib, &go, &mut |_, _| {}).checked, 3);
     }
 
     #[test]
-    fn verify_hashes_flags_corruption() {
+    fn verify_tells_changed_files_from_missing_ones() {
         let (_d, lib) = library(&["small.jpg", "p3_red.png"]);
-        let no = AtomicBool::new(false);
-        assert!(verify_hashes(&lib, &no).is_empty());
+        let verify = |stop| verify_with(&lib, &AtomicBool::new(stop), &mut |_, _| {});
+        let fine = Verified {
+            checked: 2,
+            ..Verified::default()
+        };
+        assert_eq!(verify(false), fine);
         let bad = &lib.data.references[0];
         let path = image_path_in(&lib.root, &bad.file).unwrap();
         let mut bytes = fs::read(&path).unwrap();
         let mid = bytes.len() / 2;
         bytes[mid] ^= 0xff;
         fs::write(&path, bytes).unwrap();
-        assert_eq!(verify_hashes(&lib, &no), vec![bad.id.clone()]);
-        let stop = AtomicBool::new(true);
-        assert!(
-            verify_hashes(&lib, &stop).is_empty(),
-            "cancelled before the first file"
-        );
+        let gone = &lib.data.references[1];
+        fs::remove_file(image_path_in(&lib.root, &gone.file).unwrap()).unwrap();
+        let both = Verified {
+            changed: vec![bad.id.clone()],
+            missing: vec![gone.id.clone()],
+            checked: 2,
+        };
+        assert_eq!(verify(false), both);
+        let none = Verified::default();
+        assert_eq!(verify(true), none, "cancelled before the first file");
     }
 }

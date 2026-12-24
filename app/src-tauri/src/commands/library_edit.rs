@@ -44,6 +44,32 @@ fn by_id(data: &LibraryData) -> HashMap<&str, &Reference> {
     data.references.iter().map(|r| (r.id.as_str(), r)).collect()
 }
 
+/// The region of these tags, moved or drawn anew: one undo step. IPC args:
+/// `{ refId, tagIds, region }`.
+#[tauri::command]
+pub fn move_region<R: Runtime>(
+    app: AppHandle<R>,
+    ref_id: String,
+    tag_ids: Vec<String>,
+    region: Region,
+) -> Result<Change, String> {
+    commit(&app, |o| {
+        let parts = tag_ids.iter().map(|id| {
+            let before = find_tag(o, &ref_id, id)?.1.clone();
+            let after = Tag {
+                region: Some(region.clone()),
+                ..before.clone()
+            };
+            Ok(Edit::ReplaceTag {
+                ref_id: ref_id.clone(),
+                before,
+                after,
+            })
+        });
+        Ok((Edit::Batch(parts.collect::<Result<_, String>>()?), None))
+    })
+}
+
 /// Off every board and out of every link, in one undo step. IPC args: `{ ids }`.
 #[tauri::command]
 pub fn trash_references<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Result<Change, String> {
@@ -56,10 +82,10 @@ pub fn trash_references<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Resu
     })
 }
 
-/// The taxonomy to check a trashed picture's tags against. A backup, or the seed that stands in
-/// for a damaged taxonomy.json, may lack techniques the artist still has: then `None`.
+/// The taxonomy to check a trashed picture's tags against. One that stands in for a lost one may
+/// lack techniques the artist still uses: then `None`.
 pub(super) fn own_taxonomy(o: &Open) -> Option<&Taxonomy> {
-    (o.tax_source == TaxSource::File).then_some(&o.tax)
+    (!o.tax.stands_in()).then_some(&o.tax)
 }
 
 /// Back with tags, note, links and board places, in one undo step. IPC args: `{ ids }`.
@@ -118,6 +144,7 @@ pub fn empty_trash<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Result<Ch
             t.links
                 .retain(|l| !gone_ids.contains(&l.from_ref) && !gone_ids.contains(&l.to_ref));
         }
+        edit::close_gaps(&mut kept, &gone);
         // Before the save: after it, nothing else remembers these files.
         let listed = pending::load(&o.lib.root, DELETING).and_then(|mut list| {
             list.extend(gone.iter().map(|t| Doomed {
@@ -209,6 +236,13 @@ fn finish_emptying(root: &Path, cache: &Path, used: &HashSet<String>) {
     }
 }
 
+/// What the lightbox has made of the picture `hash`.
+pub(super) fn lightbox_files(cache: &Path, hash: &str) -> impl Iterator<Item = PathBuf> {
+    let all = fs::read_dir(cache).into_iter().flatten().flatten();
+    let mine = all.filter(move |e| e.file_name().to_string_lossy().starts_with(hash));
+    mine.map(|e| e.path())
+}
+
 /// The image, its thumbnails and its lightbox previews. Paths come from the guards that name
 /// every library file, so a hand-edited list can't point this anywhere else. `false` when one
 /// is still there.
@@ -221,9 +255,7 @@ fn delete_files(root: &Path, cache: &Path, r: &Doomed) -> bool {
     if r.file.starts_with(&r.hash) {
         paths.extend(image_path_in(root, &r.file));
     }
-    let previews = fs::read_dir(cache).into_iter().flatten().flatten();
-    let mine = previews.filter(|e| e.file_name().to_string_lossy().starts_with(&r.hash));
-    paths.extend(mine.map(|e| e.path()));
+    paths.extend(lightbox_files(cache, &r.hash));
     let mut gone = true;
     for p in paths {
         if let Err(e) = fs::remove_file(&p)
@@ -578,11 +610,12 @@ mod tests {
         for f in ["taxonomy.json", "taxonomy.bak.json"] {
             fs::write(root_of(&e).join(f), "{").unwrap();
         }
-        assert!(
-            open_library(e.handle(), e.lib.clone())
-                .unwrap()
-                .taxonomy_read_only
-        );
+        // The second open finds a whole file: the starting list, saved by the first.
+        for _ in 0..2 {
+            open_library(e.handle(), e.lib.clone()).unwrap();
+        }
+        let own_list = get_taxonomy(e.handle()).unwrap();
+        assert!(own_list.techniques.iter().all(|t| t.name != "Halo"));
         restore_references(e.handle(), vec![a.clone()]).unwrap();
         // The other one by importing its file again.
         let file = root_of(&e).join("images").join(&before[1].file);
@@ -982,7 +1015,8 @@ mod tests {
                 empty_trash,
                 add_repeats,
                 crop_reference,
-                merge_references
+                merge_references,
+                move_region
             ])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
@@ -997,6 +1031,7 @@ mod tests {
             ("add_repeats", vec!["items"]),
             ("crop_reference", vec!["refId", "region", "title"]),
             ("merge_references", vec!["keepId", "dropIds"]),
+            ("move_region", vec!["refId", "region", "tagIds"]),
         ] {
             let region = serde_json::json!({"x": 0, "y": 0, "w": 1, "h": 1});
             for missing in &args {

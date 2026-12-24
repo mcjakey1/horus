@@ -627,6 +627,60 @@ describe("openLightbox", () => {
     expect($(".lb-keys").textContent).toContain("← and → show the previous and next picture");
   });
 
+  it("Next never drops a region that is being drawn or moved", () => {
+    lb.close();
+    store = createStore({ root: "C:\\lib", references: [R, ref("s", [])], links: [], boards: [], warning: null, taxonomyReadOnly: false }, taxonomy);
+    lb = openLightboxWithPicker(api, store, "r", { list: ["r", "s"] });
+    stubStage();
+    const name = () => $(".lightbox").getAttribute("aria-label");
+    const next = () => ($(".lb-next").focus(), $(".lb-next").click());
+    key("Enter", {}, $(".lb-stage"));
+    next();
+    expect([name(), $(".lb-draft").hidden, $(".lb-said").textContent]).toEqual(["Lightbox: Plate r", false, "Tag the region you drew first, or press Escape to let it go."]);
+    expect(document.activeElement).toBe($(".lb-stage")); // where Enter and Escape do what it says
+    key("Escape");
+    click(0.2, 0.3);
+    key("ArrowRight", {}, $(".lb-stage"));
+    next();
+    expect([name(), $(".lb-said").textContent]).toEqual(["Lightbox: Plate r", "Enter saves the region here. Escape leaves it where it was."]);
+    expect(document.activeElement).toBe($(".lb-stage"));
+    key("Escape");
+    $(".lb-next").click();
+    expect(name()).toBe("Lightbox: Plate s");
+  });
+
+  it("zooming in never makes a small picture smaller", async () => {
+    await open({ ...R, width: 16, height: 16 }, { width: 16, height: 16, originalWidth: 16, originalHeight: 16 });
+    const whole = plate().width; // 600 px: more than 800%
+    key("+", {}, $(".lb-stage"));
+    expect(plate().width).toBeGreaterThanOrEqual(whole);
+  });
+
+  it("clicks go through the tags that share one region", () => {
+    const box = R.tags[0].region!;
+    store.apply({ ...none, references: [{ ...R, tags: [...R.tags, tag("t3", "sequence", { ...box })] }] });
+    const on = () => $('.lb-box[aria-pressed="true"]').dataset.tag;
+    let now = 0;
+    const clock = vi.spyOn(Event.prototype, "timeStamp", "get").mockImplementation(() => now);
+    const after = (ms: number) => ((now += ms), click(0.2, 0.3), on());
+    expect([1000, 1000, 1000].map(after)).toEqual(["t1", "t3", "t1"]);
+    expect([1000, 200].map(after)).toEqual(["t3", "t3"]); // a double click is one
+    clock.mockRestore();
+  });
+
+  it("Change… changes the tag the bar names, also after another click on the region", async () => {
+    const box = R.tags[0].region!;
+    api.updateTag = vi.fn(async () => ({ ...none }));
+    store.apply({ ...none, references: [{ ...R, tags: [...R.tags, tag("t3", "sequence", { ...box })] }] });
+    const [first, second] = [...document.querySelectorAll<HTMLElement>(".lb-box")];
+    key("Enter", {}, first);
+    $('.lb-acts [data-act="change"]').click();
+    key("Enter", {}, second);
+    openPicker.mock.calls[0][0].onApply!([{ operationId: "group" }]);
+    await tick();
+    expect(vi.mocked(api.updateTag).mock.calls.map((c) => c[1])).toEqual(["t3"]);
+  });
+
   it("p and f work with Caps Lock and on other layouts", () => {
     key("F", { code: "KeyF" });
     expect($(".lb-fit").textContent).toBe("Fit whole");
@@ -684,6 +738,75 @@ describe("openLightbox", () => {
     expect($(".lb-said").textContent).toBe("Region deleted. Undo brings it back.");
   });
 
+  it("O3-1: a drag moves the selected region with every tag on it, a drag at its edge resizes it, and the arrows do both", async () => {
+    const box = { x: 0.1, y: 0.2, w: 0.3, h: 0.4 };
+    const tags = [tag("t1", "sequence", box), tag("t2", "sequence"), tag("t3", "sequence", { ...box }), tag("t4", "sequence", { x: 0.7, y: 0.7, w: 0.2, h: 0.2 })];
+    store.apply({ ...none, references: [{ ...R, tags }] });
+    api.moveRegion = vi.fn(async (_id: string, ids: string[], region: Region) => {
+      const now = store.refs.get("r")!;
+      return { ...none, references: [{ ...now, tags: now.tags.map((t) => (ids.includes(t.id) ? { ...t, region } : t)) }] };
+    });
+    const drag = async (a: [number, number], b: [number, number]) => {
+      pointer("pointerdown", at(...a));
+      pointer("pointermove", at(...b));
+      pointer("pointerup", at(...b));
+      await tick();
+    };
+    const sent = () => vi.mocked(api.moveRegion).mock.lastCall!;
+    click(0.2, 0.3);
+    await drag([0.2, 0.3], [0.3, 0.4]);
+    expect(sent().slice(0, 2)).toEqual(["r", ["t1", "t3"]]);
+    near(sent()[2], { x: 0.2, y: 0.3, w: 0.3, h: 0.4 });
+    expect($(".lb-said").textContent).toBe("Region changed. Undo puts it back.");
+    await drag([0.5, 0.5], [0.6, 0.5]); // its right edge
+    near(sent()[2], { x: 0.2, y: 0.3, w: 0.4, h: 0.4 });
+    const stage = $(".lb-stage");
+    key("ArrowRight", {}, stage);
+    key("ArrowDown", { shiftKey: true }, stage);
+    expect(api.moveRegion).toHaveBeenCalledTimes(2); // not before Enter
+    key("Enter", {}, stage);
+    await tick();
+    near(sent()[2], { x: 0.22, y: 0.3, w: 0.4, h: 0.42 });
+    key("ArrowLeft", {}, stage);
+    key("Escape", {}, stage); // it stays where it was
+    expect($(".lb-draft").hidden).toBe(true);
+    expect(api.moveRegion).toHaveBeenCalledTimes(3);
+    expect(openPicker).not.toHaveBeenCalled(); // never taken for a new region
+  });
+
+  it("says when the full size takes a while, and when the file is gone or damaged (P4-1, S8-5)", async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.lightboxSource).mockReturnValueOnce(new Promise(() => {}));
+    lb.close();
+    lb = openLightbox(api, store, "r", { openPicker });
+    vi.advanceTimersByTime(390);
+    expect($(".lb-note").hidden).toBe(true); // most are there sooner: no flash of a note
+    vi.advanceTimersByTime(20);
+    expect($(".lb-note").textContent).toBe("Preparing the full size…");
+    vi.useRealTimers();
+    vi.mocked(api.lightboxSource).mockRejectedValueOnce("unreadable");
+    lb.close();
+    lb = openLightbox(api, store, "r", { openPicker });
+    await tick();
+    expect($(".lb-note").textContent).toBe("The image file is missing or damaged. This is its preview. Add the original again to repair it.");
+  });
+
+  it("the bar has the Value view as a button, in step with v (P5-2)", () => {
+    const b = $("[data-value-btn]");
+    b.click();
+    expect([document.body.classList.contains("value"), b.getAttribute("aria-pressed")]).toEqual([true, "true"]);
+    key("v", {}, $(".lb-stage"));
+    expect(b.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("an animation rests on its first frame while a region of it is drawn or selected (P6-1)", async () => {
+    await open({ ...R, animated: true }, { path: "C:\\walk.gif" });
+    await tick();
+    click(0.2, 0.3);
+    expect($<HTMLImageElement>(".lb-plate img").getAttribute("src")).toBe(api.assetUrl(R.thumb1024));
+    expect($(".lb-said").textContent).toBe("The animation is paused: a region is cut from its first frame.");
+  });
+
   it("t4: from the keyboard, Tab to a region and Enter gives its actions; Esc goes back to it", () => {
     const box = $(".lb-box");
     expect(box.getAttribute("role")).toBe("button");
@@ -709,6 +832,13 @@ describe("openLightbox", () => {
     await tick();
     expect(api.updateTag).toHaveBeenCalledWith("r", "t1", one);
     expect(api.addTags).toHaveBeenCalledWith("r", [two]);
+    // Moved while the picker was open: it stays where it is now.
+    const moved = { ...region, x: 0.5 };
+    store.apply({ ...none, references: [{ ...R, tags: [{ ...R.tags[0], region: moved }, R.tags[1]] }] });
+    opts.onApply!([one, two]);
+    await tick();
+    expect(api.updateTag).toHaveBeenLastCalledWith("r", "t1", { ...one, region: moved });
+    expect(api.addTags).toHaveBeenLastCalledWith("r", [{ ...two, region: moved }]);
     vi.mocked(api.updateTag).mockRejectedValueOnce("disk full");
     opts.onApply!([one]);
     await tick();
@@ -724,6 +854,11 @@ describe("openLightbox", () => {
     await tick();
     expect(api.cropReference).toHaveBeenCalledWith("r", R.tags[0].region, "Plate r, detail");
     expect($(".lb-said").textContent).toBe("Saved “Plate r, detail” as its own picture.");
+    store.apply({ ...none, removed: ["n"] }); // undone: there is nothing to open
+    expect($(".lb-go").hidden).toBe(true);
+    $('.lb-acts [data-act="own"]').click();
+    await tick();
+    expect($(".lb-go").hidden).toBe(false);
     $(".lb-go").click();
     expect(opened).toHaveBeenCalledWith("n");
   });
