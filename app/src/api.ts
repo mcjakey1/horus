@@ -161,6 +161,8 @@ export type Change = {
   boards?: Board[] | null;
   /** The full Trash, set only when it changed. */
   trash?: TrashItem[] | null;
+  /** Every reference in library order, set only when one came back before the end of it. */
+  order?: string[] | null;
   canUndo: boolean;
   canRedo: boolean;
 };
@@ -211,7 +213,9 @@ export type SaveStatus = { ok: boolean; message?: string };
 /** Task 6 `search`: tagged camelCase union; ≤ 8 technique hits by count, then ≤ 4 reference hits. */
 export type Hit =
   | { kind: "technique"; id: string; operationId: string; count: number }
-  | { kind: "reference"; id: string };
+  | { kind: "reference"; id: string; field: MatchField };
+/** Where a reference holds the words that were searched. */
+export type MatchField = "title" | "creator" | "folder" | "year" | "credit" | "source" | "note" | "link";
 
 /** `references`: every matching id, best first (`hits` holds the first few). `techniques`: how many
  * match in all. `corrected`: the words searched instead, when nothing matched as typed. */

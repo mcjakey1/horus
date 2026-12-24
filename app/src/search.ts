@@ -2,7 +2,7 @@
 // names and plain labels come from the taxonomy. Port of prototype renderResults/moveActive/choose.
 // Plan 5 adds option B ("Looks similar") as its own group below, from the `similar` hook or a
 // dropped image.
-import type { Api, Hit, SearchResult } from "./api";
+import type { Api, Hit, MatchField, SearchResult } from "./api";
 import { applyCss } from "./css";
 import { esc } from "./esc";
 
@@ -14,8 +14,8 @@ export type SearchHooks = {
   onReference(id: string): void;
   /** The board the views are scoped to: only its pictures are searched. */
   scope?(): { id: string; name: string } | null;
-  /** Which field of the reference holds the words ("artist: Monet"), or "" when none plainly does. */
-  matchedIn?(id: string, q: string, techniques: string[]): string;
+  /** What the reference has in the field that holds the words `q`: "artist: Monet". */
+  matchedIn?(id: string, field: MatchField, q: string): string;
   /** Plan 5 option B: reference ids that look like the words, best first. Absent while Find
    * similar is off (read on every keystroke, so it can come and go). */
   similar?: (q: string) => Promise<string[]>;
@@ -23,6 +23,8 @@ export type SearchHooks = {
 
 /** R16: option B runs the text encoder, so it waits for a pause in typing; option A never waits. */
 export const SIMILAR_DEBOUNCE_MS = 150;
+/** One letter is no search yet, save where one is a word (search.rs `MIN_QUERY_CHARS`, `unspaced`). */
+const tooShort = (q: string) => (q.match(/[\p{Alphabetic}\p{N}]/gu)?.length ?? 0) < 2 && !/[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff]/.test(q);
 /** The "Looks similar" group shows at most this many references. */
 const SIMILAR_ROWS = 4;
 const FAILED = "Looks similar couldn't search just now. Try again.";
@@ -31,6 +33,8 @@ export type SimilarResults = { ids: string[] } | { note: string };
 
 export type SearchHandle = {
   close(): void;
+  /** Empties the box too: another library is open, and the words were for the last one. */
+  clear(): void;
   /** A dropped image's search starts: takes the next response slot now, so a later typed query,
    * Esc or another drop makes this one stale. Apply "Searching…", then the answer. */
   beginDrop(): (r: SimilarResults) => void;
@@ -75,8 +79,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
       const op = hooks.operationLabel(h.operationId);
       return `<li role="option" id="opt-${k}" data-t="${esc(h.id)}" aria-selected="false"><span class="sw" data-css="background:${op.color}"></span><span><b class="serif">${esc(hooks.techniqueName(h.id))}</b><small>${esc(op.plain)} · ${esc(op.name)}</small></span><span class="n">${h.count}</span></li>`;
     }
-    const techs = found!.hits.flatMap((x) => (x.kind === "technique" ? [x.id] : []));
-    const why = hooks.matchedIn?.(h.id, searched(), techs) || "reference";
+    const why = hooks.matchedIn?.(h.id, h.field, searched()) || "reference";
     return `<li role="option" id="opt-${k}" data-r="${esc(h.id)}" aria-selected="false"><span class="sw sw-ref"></span><span><b class="serif" title="${esc(hooks.referenceTitle(h.id) ?? h.id)}">${esc(hooks.referenceTitle(h.id) ?? h.id)}</b><small>${esc(why)}</small></span><span></span></li>`;
   }
 
@@ -157,7 +160,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   async function render() {
     const q = input.value;
     clearTimeout(timer);
-    if (!q.trim()) return close();
+    if (tooShort(q)) return close();
     const mine = ++seq;
     found = null; // a new query: nothing of the last one's answer shows
     activeId = null;
@@ -233,9 +236,14 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   }
 
   input.addEventListener("input", () => void render(), { signal });
+  const clear = () => {
+    input.value = "";
+    close();
+  };
   input.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
+      if (ul.hidden) return void render(); // back in the box: its words' list again
       move(e.key === "ArrowDown" ? 1 : -1);
     }
     if (e.key === "Enter") {
@@ -243,12 +251,16 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
       choose(selected());
     }
     if (e.key === "Escape") {
-      input.value = "";
-      close();
+      clear();
       input.blur();
     }
   }, { signal });
-  input.addEventListener("blur", () => (asked = false), { signal }); // gone elsewhere meanwhile
+  // The list covers the page, so it closes once the keyboard is elsewhere in it (F3-1). Another
+  // program's window in front leaves the box its keyboard: then the list stays.
+  box.addEventListener("focusout", (e) => {
+    if (!box.contains(e.relatedTarget as Node | null) && document.activeElement !== e.target) close();
+  }, { signal });
+  ul.addEventListener("mousedown", (e) => e.preventDefault(), { signal }); // a click on a row never leaves the box
   ul.addEventListener("click", (e) => choose((e.target as Element).closest<HTMLElement>("li[id]")), { signal });
   // A pointer down anywhere outside the search closes the list (a dropped image's list too).
   document.addEventListener("pointerdown", (e) => {
@@ -266,5 +278,5 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     paint();
   }
 
-  return { close, beginDrop, refresh };
+  return { close, clear, beginDrop, refresh };
 }

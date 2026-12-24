@@ -1,21 +1,9 @@
-// "Add images…" / "Add folder…" in the status bar: pick, import, apply the returned Change
-// to the store (B4: no reopen, so the import stays undoable), then show what happened. The other
-// intake routes (drop, paste, the Inbox's buttons) live in intake.ts; every route ends in the same
-// notice, with the note field and the duplicate rows (Task 9).
-import type { Api, Change, ImportReport, ImportResult, IntegrityReport, Skip } from "./api";
+// What an import says: its progress, its summary, and the notice box they stand in. Every way in
+// (drop, paste, the Inbox's and the status bar's buttons) goes through the queue in intake.ts.
+import type { Api, ImportReport, IntegrityReport, Skip } from "./api";
 import { esc } from "./esc";
 import type { DupRow } from "./intake";
 import type { Store } from "./store";
-
-export type ImportHooks = {
-  libraryRoot(): string | null;
-  onChange(c: Change): void;
-};
-
-/** Fired on the document after the status-bar import, so intake can add its note field and rows. */
-export const IMPORTED = "horus:imported";
-/** `roots`: what was picked, for a repeated picture's folder. */
-export type Imported = ImportResult & { roots?: string[] };
 
 /** Named wherever a folder can be added, and when a file is refused (d5). */
 export const FORMATS =
@@ -91,14 +79,20 @@ const WARNED: [RegExp, (paths: string[]) => string, short: string][] = [
   [/cut|truncat|incomplete|premature|end of|end marker/i, (p) => `${n(p.length, "picture looks", "pictures look")} cut off, so part of ${p.length === 1 ? "it is" : "them is"} missing${names(p)}. Copy or download ${p.length === 1 ? "it" : "them"} again.`, "looks cut off"],
 ];
 
+/** How many repeats have their first copy in this same import: the library didn't have them before. */
+const copiesIn = (r: ImportReport) => r.duplicates.filter(([, id]) => r.added.includes(id)).length;
+
 /** One readable line, one line per kind of problem, then the files behind "Show files". */
 export function summaryHTML(r: ImportReport): string {
   const system = r.skipped.filter(([p]) => SYSTEM.test(fileName(p)));
   const skipped = r.skipped.filter(([p]) => !SYSTEM.test(fileName(p)));
   const restored = r.restored?.length ?? 0;
+  const copies = copiesIn(r);
+  const had = r.duplicates.length - copies;
   const parts = [
     r.added.length ? `Added ${r.added.length} to the Inbox` : "",
-    r.duplicates.length ? `${n(r.duplicates.length, "file was", "files were")} already in the library` : "",
+    copies ? `${n(copies, "file is a copy", "files are copies")} of others you added now` : "",
+    had ? `${n(had, "file was", "files were")} already in the library` : "",
     skipped.length ? `${n(skipped.length, "file")} skipped` : "",
   ].filter(Boolean);
   if (r.cancelled) parts.push("Cancelled: the rest was not imported"); // Plan 6 D15
@@ -165,7 +159,7 @@ export function intakeHTML(r: ImportReport, { dups, similar = [] }: Found, saved
     .join("");
   const left = dups.filter((d) => !d.added).length;
   const dupBlock = rows
-    ? `<details class="intake-dups" data-keep="dups"${dups.length <= 3 ? " open" : ""}><summary>${n(dups.length, "file is a picture", "files are pictures")} you already have</summary>${
+    ? `<details class="intake-dups" data-keep="dups"${dups.length <= 3 ? " open" : ""}><summary>${n(dups.length, "file is a picture", "files are pictures")} you ${copiesIn(r) === r.duplicates.length ? "added twice" : "already have"}</summary>${
         left > 1 ? `<p><button type="button" class="text-btn" data-dup-again="all">Add all ${left} anyway</button> Each keeps its own name and shares the image file.</p>` : ""
       }<ul>${rows}</ul></details>`
     : "";
@@ -284,41 +278,10 @@ export function importProgress(root: ParentNode, api: Api): { readonly cancelled
   };
 }
 
-/** Wires the status-bar import buttons and Dismiss; returns `say`. */
-export function mountImport(root: HTMLElement, api: Api, hooks: ImportHooks, signal?: AbortSignal): (html: string) => void {
-  const notice = root.querySelector<HTMLElement>("#import-notice")!;
-  const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-import]")];
-  const say = noticeIn(root);
-
-  async function run(pick: () => Promise<string[]>) {
-    if (!hooks.libraryRoot()) return;
-    const paths = await pick();
-    if (!paths.length) return;
-    buttons.forEach((b) => (b.disabled = true));
-    const progress = importProgress(root, api);
-    try {
-      const result: ImportResult = await api.importPaths(paths);
-      hooks.onChange(result.change);
-      say(summaryHTML(result.report));
-      markImport(root, result.report.added);
-      root.ownerDocument.dispatchEvent(new CustomEvent<Imported>(IMPORTED, { detail: { ...result, roots: paths } }));
-    } catch (err) {
-      say(`<p>The import did not finish: ${esc(String(err))}</p>`);
-    } finally {
-      progress.done();
-      buttons.forEach((b) => (b.disabled = false));
-    }
-  }
-
+/** Wires the notice's Dismiss; returns `say`. */
+export function mountNotice(root: HTMLElement, signal?: AbortSignal): (html: string) => void {
   root.addEventListener("click", (e) => {
-    const b = (e.target as Element).closest<HTMLElement>("[data-import]");
-    if (b?.dataset.import === "files") void run(() => api.pickImages());
-    else if (b?.dataset.import === "folder")
-      void run(async () => {
-        const p = await api.pickFolder("Add a folder of images");
-        return p ? [p] : [];
-      });
-    else if ((e.target as Element).closest("#import-dismiss")) notice.hidden = true;
+    if ((e.target as Element).closest("#import-dismiss")) root.querySelector<HTMLElement>("#import-notice")!.hidden = true;
   }, { signal });
-  return say;
+  return noticeIn(root);
 }

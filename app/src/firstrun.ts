@@ -9,7 +9,7 @@ import { dockPicker, mountInbox } from "./inbox/view";
 import { openDuplicates } from "./duplicates/view";
 import { type DropWin, wireIntake } from "./intake";
 import { wireUndoKeys } from "./keys";
-import { mountLibraryMenu } from "./library-menu";
+import { mountLibraryMenu, SEEDING } from "./library-menu";
 import { mountReference } from "./reference/view";
 import { mountSaveDialog, wireSaveStatus } from "./save-dialog";
 import { storeSource } from "./data";
@@ -64,7 +64,9 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     try {
       lib = await api.openLibrary(settings.lastLibrary);
     } catch (err) {
-      error = `Horus could not open your last library at ${settings.lastLibrary}. ${String(err)} If you moved it, open it from its new place.`;
+      // Only a library that is not there can have moved; a damaged one still stands where it was (S8-2).
+      const gone = /not a Horus library|not there|not found/i.test(String(err));
+      error = `Horus could not open your last library at ${settings.lastLibrary}. ${String(err)}${gone ? " If you moved it, open it from its new place." : ""}`;
     }
   }
   lib ??= await firstRun(root, api, { error, askFindSimilar: (settings?.findSimilar ?? "unset") === "unset" });
@@ -147,7 +149,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
       landOn = null;
     },
   });
-  const menu = mountLibraryMenu(root.querySelector<HTMLElement>("#library-menu")!, api, store, notice, unIntake.idle);
+  const menu = mountLibraryMenu(root.querySelector<HTMLButtonElement>("#library-menu")!, api, store, notice, unIntake);
   const unmountSaveDialog = mountSaveDialog(root, api);
   const unwireSaveStatus = wireSaveStatus(root, api);
   const settingsPanel = mountSettings(root, api); // Plan 5 Task 6: the top bar's gear
@@ -294,9 +296,11 @@ export function firstRun(
   const demo = $<HTMLInputElement>("#fr-demo");
   const go = $<HTMLButtonElement>("#fr-go");
   const status = $("#fr-status");
-  const S = { mode: null as "create" | "open" | null, path: null as string | null, answered: !askFindSimilar, findSimilar: null as "on" | "off" | null, busy: false };
+  const S = { mode: null as "create" | "open" | null, path: null as string | null, answered: !askFindSimilar, findSimilar: null as "on" | "off" | null, busy: false, failed: false };
   const sync = () => {
     go.disabled = S.busy || !S.path || !S.answered;
+    // S1-1: a grey Begin says what it waits for.
+    if (!S.busy && !S.failed) status.textContent = !S.path ? "Step 1: choose where your library is." : !S.answered ? "Step 3: choose Turn on now or Not now." : "";
     demo.disabled = S.busy || S.mode === "open";
     $("#fr-demo-step").classList.toggle("is-off", S.mode === "open");
     el.querySelectorAll<HTMLButtonElement>(".fr-btn").forEach((b) => (b.disabled = S.busy));
@@ -344,7 +348,7 @@ export function firstRun(
         const p = $("#fr-path");
         p.textContent = `${pick === "create" ? "New library in" : "Open"} ${path}`;
         p.hidden = false;
-        status.textContent = "";
+        S.failed = false;
       } else if (fs) {
         el.querySelectorAll("[data-fs]").forEach((b) => b.setAttribute("aria-pressed", String(b === t.closest("[data-fs]"))));
         S.answered = true;
@@ -355,7 +359,7 @@ export function firstRun(
         S.busy = true;
         sync();
         const seeding = S.mode === "create" && demo.checked;
-        status.textContent = seeding ? "Creating the library and importing the demo set. This can take a minute." : "Opening the library…";
+        status.textContent = seeding ? SEEDING : "Opening the library…";
         try {
           const lib = S.mode === "create" ? await api.createLibrary(S.path, demo.checked) : await api.openLibrary(S.path);
           el.remove();
@@ -374,6 +378,7 @@ export function firstRun(
         } catch (err) {
           status.textContent = String(err);
           S.busy = false;
+          S.failed = true; // the reason stays until another folder is chosen
         }
       }
       sync();

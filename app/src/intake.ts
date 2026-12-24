@@ -1,11 +1,12 @@
-// Intake (SPEC §2, §6.5, §9): drag-and-drop, paste and the Inbox's file pickers. Every route
+// Intake (SPEC §2, §6.5, §9): drag-and-drop, paste, and the file pickers of the Inbox and the
+// status bar. Every route waits in one queue, so a picture lands in the library it was meant for,
 // applies the import's Change to the store (B4) and ends in the same notice: "Added N to the
 // Inbox", an optional note field, and a row per duplicate (Show, or Merge its empty fields).
 // Intake never asks the artist to classify anything, and never fetches a URL.
 import type { DragDropEvent } from "@tauri-apps/api/webview";
 import type { Api, DupGroup, FieldPatch, IntakeMeta, ImportReport, ImportResult } from "./api";
 import { esc } from "./esc";
-import { clearOnUndo, IMPORTED, type Imported, importProgress, intakeHTML, markImport, nameAmong, stem } from "./importer";
+import { clearOnUndo, fileName, importProgress, intakeHTML, markImport, nameAmong, stem, summaryHTML } from "./importer";
 import { isTextEntry } from "./keys";
 import type { Store } from "./store";
 import { presetFrom } from "./tagging/model";
@@ -80,8 +81,14 @@ function sourceUrlOf(dt: DataTransfer): string | undefined {
     .find((l) => !l.startsWith("#") && isHttp(l));
 }
 
-/** Call it to unwire. `idle()` resolves once every queued intake has finished (I3). */
-export type Intake = (() => void) & { idle(): Promise<void> };
+/** Call it to unwire. */
+export type Intake = (() => void) & {
+  /** An import is running or waiting. */
+  busy(): boolean;
+  /** Runs `job`, a library switch, once every queued import has finished (I3). What those imports
+   * said stays on show after it. While `job` runs there is no library to add a picture to. */
+  thenSwitch(job: () => Promise<void>): Promise<void>;
+};
 
 export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps): Intake {
   const { api, store } = deps;
@@ -91,6 +98,8 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
   // (SPEC §2's "20 screenshots in two minutes"), never dropped.
   let queue: Promise<unknown> = Promise.resolve();
   let pending = 0; // intakes queued or running; while any, a close waits for them (R2)
+  let ended: string[] | null = null; // while a switch waits: what each import said at its end
+  let switching = false;
 
   /** Rewrites the notice, keeping its lists open and the keyboard in it. */
   const render = () => {
@@ -109,7 +118,8 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     if (had) (notice!.querySelector<HTMLElement>("[data-dup-again]") ?? notice!.querySelector<HTMLElement>("#import-dismiss"))?.focus();
     markImport(doc, report.added); // an undo of this import clears it (D9)
   };
-  const failed = (what: string) => (err: unknown) => deps.notice(`<p>${esc(what)}: ${esc(String(err))}</p>`);
+  const failure = (what: string, err: unknown) => `<p>${esc(what)}: ${esc(String(err))}</p>`;
+  const failed = (what: string) => (err: unknown) => deps.notice(failure(what, err));
   function shown(report: ImportReport, meta: IntakeMeta, roots: string[] = []) {
     const notice = doc.querySelector("#import-notice [data-body]");
     if (notice) notice.innerHTML = ""; // a new import's lists start as they should
@@ -120,6 +130,10 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
   /** Queues one intake behind any running one. */
   function run(meta: IntakeMeta, steps: (() => Promise<ImportResult>)[], roots?: string[]): Promise<string[] | null> {
     if (!steps.length) return Promise.resolve(null);
+    if (switching) {
+      deps.notice(`<p>Another library is opening. Add the pictures again when it is on the screen.</p>`);
+      return Promise.resolve(null);
+    }
     // ponytail: a close that lands before this IPC does can still win; a sync flag would need
     // a Rust-side queue.
     if (pending++ === 0) void api.intakeBusy(true).catch(() => {});
@@ -153,10 +167,13 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
       }
       progress.done();
       shown(all, meta, roots);
+      ended?.push(summaryHTML(all));
       return all.added;
     } catch (err) {
       progress.done();
-      failed("The import did not finish")(err);
+      const why = failure("The import did not finish", err);
+      deps.notice(why);
+      ended?.push(why);
       return null;
     }
   }
@@ -196,7 +213,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     );
   };
 
-  // ---------- the notice's note field and duplicate rows; the Inbox's pickers ----------
+  // ---------- the notice's note field and duplicate rows; the pickers ----------
   const onSubmit = (e: Event) => {
     const form = (e.target as Element).closest?.<HTMLFormElement>("form[data-intake-note]");
     if (!form) return;
@@ -238,7 +255,8 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
 
   const onClick = (e: Event) => {
     const t = e.target as Element;
-    const pick = t.closest<HTMLElement>("[data-intake]")?.dataset.intake;
+    const { intake, import: bar } = t.closest<HTMLElement>("[data-intake], [data-import]")?.dataset ?? {};
+    const pick = intake ?? bar; // the Inbox's buttons, and the status bar's
     if (pick === "files") return void api.pickImages().then(importPaths);
     if (pick === "folder") return void api.pickFolder("Add a folder of images").then((p) => importPaths(p ? [p] : []));
     const showId = t.closest<HTMLElement>("[data-dup-show]")?.dataset.dupShow;
@@ -262,10 +280,6 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     );
   };
 
-  const onImported = (e: Event) => {
-    const { report, roots } = (e as CustomEvent<Imported>).detail;
-    shown(report, {}, roots);
-  };
   const unsubscribe = store.subscribe((c) => {
     if (c.reset) last = null; // the old library's ids mean nothing now
     // An undone "Add anyway" can be offered again, while its summary is on show.
@@ -273,17 +287,29 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     if (last && notice?.dataset.kind === "import" && !notice.hidden && [...last.again.values()].some((id) => c.removed.includes(id))) render();
   });
 
-  /** Waits until the queue stops growing; `runNow` never rejects. */
-  async function idle() {
-    let q;
+  async function thenSwitch(job: () => Promise<void>) {
+    const from = fileName(store.root);
+    ended = [];
+    let q; // until the queue stops growing; `runNow` never rejects
     do await (q = queue);
     while (q !== queue);
+    const said = ended.join("");
+    ended = null;
+    switching = true;
+    try {
+      await job();
+    } finally {
+      switching = false;
+    }
+    if (!said) return;
+    const notice = doc.querySelector<HTMLElement>("#import-notice");
+    const now = notice && !notice.hidden ? notice.querySelector("[data-body]")!.innerHTML : ""; // the new library's own warnings
+    deps.notice(`${now}<p>The import into “${esc(from)}” is done:</p>${said}`);
   }
 
   doc.addEventListener("paste", onPaste);
   doc.addEventListener("submit", onSubmit);
   doc.addEventListener("click", onClick);
-  doc.addEventListener(IMPORTED, onImported);
   const offUndo = clearOnUndo(doc, store);
   const off = () => {
     offUndo();
@@ -292,7 +318,6 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     doc.removeEventListener("paste", onPaste);
     doc.removeEventListener("submit", onSubmit);
     doc.removeEventListener("click", onClick);
-    doc.removeEventListener(IMPORTED, onImported);
   };
-  return Object.assign(off, { idle });
+  return Object.assign(off, { busy: () => pending > 0, thenSwitch });
 }

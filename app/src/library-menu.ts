@@ -1,17 +1,21 @@
 // The "Library" menu at the left of the top bar: open another library, or make a new one.
 // Rust flushes the current library first and refuses the switch if that fails (Task 5), so on an
-// error the current library simply stays open. A paste or drop still queued in intake lands in
-// the current library first (`idle`, I3).
+// error the current library simply stays open. A picture still queued in intake lands in the
+// current library first (`thenSwitch`, I3).
 import type { Api, LibraryView } from "./api";
 import { esc } from "./esc";
+import { fileName } from "./importer";
+import type { Intake } from "./intake";
 import type { Store } from "./store";
 
+export const SEEDING = "Creating the library and importing the demo set. This can take a minute.";
+
 export function mountLibraryMenu(
-  button: HTMLElement,
+  button: HTMLButtonElement,
   api: Api,
   store: Store,
   notice: (html: string) => void,
-  idle: () => Promise<void> = async () => {},
+  intake: Pick<Intake, "busy" | "thenSwitch"> = { busy: () => false, thenSwitch: (job) => job() },
 ): { destroy(): void } {
   const menu = document.createElement("div");
   menu.className = "lib-menu";
@@ -24,16 +28,19 @@ export function mountLibraryMenu(
       <p>New library in <span class="mono" data-lib-path></span></p>
       <label class="toggle"><input type="checkbox" name="demo"> <span>Start with the demo set</span></label>
       <div class="lib-new-actions"><button type="submit" class="text-btn">Create library</button><button type="button" class="text-btn" data-lib="cancel">Cancel</button></div>
-    </form>`;
+    </form>
+    <p class="lib-busy" role="status"></p>`;
   button.after(menu);
   button.setAttribute("aria-haspopup", "menu");
   button.setAttribute("aria-expanded", "false");
   const form = menu.querySelector<HTMLFormElement>(".lib-new")!;
   const items = menu.querySelector<HTMLElement>('[role="menu"]')!;
+  const status = menu.querySelector<HTMLElement>(".lib-busy")!;
   let newPath: string | null = null;
   let busy = false;
 
   const show = (on: boolean) => {
+    if (busy) return; // a library being made can't be cancelled: its form stays until it is there
     menu.hidden = !on;
     button.setAttribute("aria-expanded", String(on));
     if (!on) {
@@ -43,19 +50,30 @@ export function mountLibraryMenu(
     }
   };
 
-  async function switchTo(open: () => Promise<LibraryView>) {
+  const lock = (on: boolean) => {
+    busy = on;
+    button.disabled = on;
+    form.inert = on;
+    if (!on) status.textContent = "";
+  };
+  /** `say(false)` while an import still runs, `say(true)` once the switch itself does. */
+  async function switchTo(open: () => Promise<LibraryView>, say: (now: boolean) => void) {
     if (busy) return;
-    busy = true;
+    lock(true);
+    say(!intake.busy());
     try {
-      await idle();
-      const view = await open();
-      store.reset(view, await api.getTaxonomy()); // the views show view.warning, if any
+      await intake.thenSwitch(async () => {
+        say(true);
+        const view = await open();
+        store.reset(view, await api.getTaxonomy()); // the views show view.warning, if any
+      });
+      lock(false);
       show(false);
     } catch (err) {
+      lock(false);
       notice(`<p>${esc(String(err))}</p>`);
-    } finally {
-      busy = false;
     }
+    if (document.activeElement === document.body) button.focus(); // locking took the keyboard away
   }
 
   const onButton = () => {
@@ -68,7 +86,8 @@ export function mountLibraryMenu(
     if (k === "open") {
       show(false);
       const path = await api.pickFolder("Open a Horus library");
-      if (path) await switchTo(() => api.openLibrary(path));
+      const name = esc(fileName(path ?? ""));
+      if (path) await switchTo(() => api.openLibrary(path), (now) => notice(`<p>${now ? `Opening “${name}”…` : `“${name}” opens when the import is done.`}</p>`));
     } else if (k === "new") {
       const path = await api.pickFolder("Choose a folder for the new library");
       if (!path) return show(false);
@@ -85,7 +104,10 @@ export function mountLibraryMenu(
     e.preventDefault();
     const path = newPath;
     const demo = form.querySelector<HTMLInputElement>('input[name="demo"]')!.checked;
-    if (path) void switchTo(() => api.createLibrary(path, demo));
+    if (!path) return;
+    void switchTo(() => api.createLibrary(path, demo), (now) => {
+      status.textContent = !now ? "The new library is made when the import is done." : demo ? SEEDING : "Creating the library…";
+    });
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return;

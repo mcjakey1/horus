@@ -11,7 +11,8 @@ export type Store = {
   warning?: string | null;
   /** Plan 6 Task 2: what the open found on disk, for the notice. */
   integrity?: IntegrityReport | null;
-  /** In library order; a changed reference keeps its place, a new one goes last. */
+  /** In library order; a changed reference keeps its place, a new one goes last, one that comes
+   * back from the Trash goes where it was (`Change.order`). */
   refs: Map<string, Reference>;
   tax: Taxonomy;
   /** Replaced whole by a `Change` that carries them (Plan 4). */
@@ -70,6 +71,10 @@ export function createStore(view: LibraryView, tax: Taxonomy): Store {
     apply(c) {
       for (const r of c.references) store.refs.set(r.id, r);
       for (const id of c.removed) store.refs.delete(id);
+      for (const id of c.order ?? []) {
+        const r = store.refs.get(id); // set again in turn: a Map keeps the order of its sets
+        if (r && store.refs.delete(id)) store.refs.set(id, r);
+      }
       if (c.taxonomy) store.tax = c.taxonomy;
       if (c.links) store.links = c.links;
       if (c.boards) store.boards = c.boards;

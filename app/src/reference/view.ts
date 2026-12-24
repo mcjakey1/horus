@@ -4,8 +4,8 @@
 import type { Api, Reference, Scored, Settings, Tag } from "../api";
 import { applyCss } from "../css";
 import { esc } from "../esc";
-import { integrityHTML, mountImport, warningHTML } from "../importer";
-import { digitOf, letterOf } from "../keys";
+import { integrityHTML, mountNotice, warningHTML } from "../importer";
+import { digitOf, isTextEntry, letterOf } from "../keys";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { linkedFirst, linkErrorCopy, mountLinkEditor } from "../links/editor";
 import { mountBoardMenu } from "../boards/menu";
@@ -245,7 +245,7 @@ export function mountReference(
   function thumbsFor(technique?: string) {
     if (!technique) return [];
     return S.related
-      .filter((x) => store.refs.get(x.id)?.tags.some((t) => t.techniqueId === technique))
+      .filter((x) => store.inScope(x.id) && store.refs.get(x.id)?.tags.some((t) => t.techniqueId === technique))
       .slice(0, 4);
   }
 
@@ -269,7 +269,7 @@ export function mountReference(
   function renderCallouts(ref: Reference) {
     const pane = $("#pane-callouts")!;
     if (!ref.tags.length) {
-      pane.innerHTML = `<p class="none">Not tagged yet. This reference is in the Inbox.</p>`;
+      pane.innerHTML = `<p class="none">Not tagged yet. This reference is in the Inbox. Press <kbd>t</kbd> or Tag… to say what makes it work.</p>`;
       return;
     }
     pane.innerHTML = ref.tags
@@ -297,7 +297,7 @@ export function mountReference(
                       return `<button class="thumb" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}" data-via="${esc(t.techniqueId)}" title="${esc(r.title)}" aria-label="Open ${esc(r.title)}, score ${fmt(x.score)}"><span class="t">${tileHTML(img(r), aspect(r), opColor(op), region)}</span><span class="sc">${fmt(x.score)}</span></button>`;
                     })
                     .join("")}</div>`
-                : `<p class="none">No other reference uses this yet.</p>`
+                : `<p class="none">No other reference ${store.scope === null ? "" : "on this board "}uses this yet.</p>`
           }
         </div></article>`;
       })
@@ -312,6 +312,7 @@ export function mountReference(
     const blank = (id: string): Scored => ({ id, score: 0, sharedTechniques: [], sharedBranches: [] });
     const f = S.filter;
     const filtering = f.techniques.length > 0 || !!f.refs;
+    const bare = !ref.tags.some((t) => t.branchId); // nothing to compare it by yet
     const list = (filtering
       ? allRefs()
           .filter((r) => matchesFilter(r, f))
@@ -328,6 +329,8 @@ export function mountReference(
           .map((id) => `<li class="chip" data-t="${esc(id)}"><span>${esc(techName(id))}</span><button class="chip-x" data-untoggle="${esc(id)}" aria-label="Remove ${esc(techName(id))} from the filter">×</button></li>`)
           .join("")}</ul>
         <p class="pane-note">${list.length} references · <button class="text-btn" id="clear-filter">Clear</button></p></div>`
+      : bare && !list.length
+      ? ""
       : `<p class="pane-note">${list.length} related · strongest first</p>${list.length ? `<p class="pane-tip">Shift-click one to compare it with this reference.</p>` : ""}`; // design judgement, heuristic 6
     // SPEC §4: links the artist drew are always shown (a filter or a board scope never hides
     // them), listed first, never mixed into the score; a linked reference appears once.
@@ -366,7 +369,9 @@ export function mountReference(
       ? "These references aren't in this view."
       : filtering
       ? `No reference has ${f.mode === "and" ? "all" : "any"} of these yet.`
-      : "Nothing shares a technique with this reference yet.";
+      : bare
+      ? "This picture has no technique yet. Press <kbd>t</kbd> or Tag… to give it one, and the pictures that share it are listed here."
+      : `Nothing ${store.scope === null ? "" : "on this board "}shares a technique with this reference yet.`;
     const had = pane.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.go : undefined;
     pane.innerHTML = head + mine + (list.length ? rows : `<p class="none">${empty}</p>`);
     applyCss(pane);
@@ -570,6 +575,7 @@ export function mountReference(
     // Plan 6 Task 2: the integrity notice's two actions.
     if (target.closest("[data-show-missing]")) {
       const ids = (store.integrity?.missingOriginals ?? []).filter((id) => store.refs.has(id));
+      opts.onNavigate?.();
       selectPane("ranked");
       return rerank({ ...noFilter(), refs: ids, refsLabel: "Missing their image file" }, () => $('.m-tab[data-pane="ranked"]'));
     }
@@ -577,6 +583,7 @@ export function mountReference(
     const showRefs = target.closest<HTMLElement>("[data-show-refs]");
     if (showRefs) {
       const ids = (showRefs.dataset.showRefs ?? "").split(" ").filter((id) => store.refs.has(id));
+      opts.onNavigate?.();
       selectPane("ranked");
       return rerank({ ...noFilter(), refs: ids, refsLabel: "Changed since added" }, () => $('.m-tab[data-pane="ranked"]'));
     }
@@ -647,21 +654,21 @@ export function mountReference(
     if (drag && !drag.cancelled && e.key === "Escape") return cancelDrag(); // a link drag aborts
     // Ctrl/⌘ combos (paste, copy…) belong to the browser; Alt only for Alt+← (Back).
     if (e.ctrlKey || e.metaKey || (e.altKey && e.key !== "ArrowLeft")) return;
-    if ((document.body.dataset.view ?? "reference") !== "reference") return; // another view is showing
     if (lightbox) return; // the lightbox is modal: a key in a notice or dialog over it never acts behind it
     if (document.querySelector('[aria-modal="true"]')) return; // so is every other open dialog
     // The picker, the lightbox and text fields own their keys (Plan 2 Global Constraints).
-    if ((e.target as Element).closest?.(".picker, .lightbox, .link-editor, .board-menu, input, textarea, [contenteditable]")) return;
+    if (isTextEntry(e.target) || (e.target as Element).closest?.(".picker, .lightbox, .link-editor, .board-menu")) return;
+    if (letterOf(e) === "v") return toggleValue(), e.preventDefault(); // the one key of every view
+    if ((document.body.dataset.view ?? "reference") !== "reference") return; // another view is showing
     if (e.key === "/") $<HTMLInputElement>("#q")!.focus();
-    else if (e.key === "v") toggleValue();
     else if (letterOf(e) === "p") motion?.toggle();
     else if (e.key === "Escape") {
       S.pinned = null;
       hot(null);
       syncPins();
     } else if (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) $<HTMLButtonElement>("#back")!.click();
-    else if (e.key === "t") openPicker();
-    else if (e.key === "l" || e.key === "L") openLb();
+    else if (letterOf(e) === "t") openPicker();
+    else if (letterOf(e) === "l") openLb();
     else if (letterOf(e) === "k") openLinkEditor(); // any case, any layout (keys.ts policy)
     else if (letterOf(e) === "b") openBoardMenu();
     else if (digitOf(e)) {
@@ -686,15 +693,29 @@ export function mountReference(
     // Under a board scope, an out-of-board reference hit is dropped (search.ts drops undefined).
     referenceTitle: (id) => (store.inScope(id) ? store.refs.get(id)?.title : undefined),
     scope: () => store.boards.find((b) => b.id === store.scope) ?? null,
-    matchedIn: (id, q, techniques) => {
+    matchedIn: (id, field, q) => {
       const r = store.refs.get(id)!;
       const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-      const has = (v?: string) => !!v && words.some((w) => v.toLowerCase().includes(w));
-      if (has(r.title)) return "title";
-      if (has(r.creator)) return `artist: ${r.creator}`;
-      if (has(r.folder)) return `folder: ${r.folder}`;
-      const tech = r.tags.find((t) => t.techniqueId && techniques.includes(t.techniqueId))?.techniqueId;
-      return tech ? `tagged ${techName(tech)}` : "";
+      /** Where the first of the words stands in `v`, or -1. */
+      const at = (v: string) => Math.min(...words.map((w) => v.toLowerCase().indexOf(w)).filter((i) => i >= 0), Infinity);
+      /** A long text from just before the words, so the row shows them. */
+      const near = (v = "") => (at(v) > 30 && at(v) < Infinity ? `…${v.slice(at(v) - 20)}` : v);
+      switch (field) {
+        case "title":
+          return "title";
+        case "creator":
+          return `artist: ${r.creator}`;
+        case "source":
+          return `source: ${r.sourceUrl}`;
+        case "note":
+          return `note: ${near(r.note)}`;
+        case "link": {
+          const whys = store.linksFor(id).map((l) => l.why);
+          return `your link: ${near(whys.find((w) => at(w) < Infinity) ?? whys[0])}`;
+        }
+        default:
+          return `${field}: ${r[field]}`; // folder, year, credit
+      }
     },
     // R5: search works from any view; onNavigate (the shell's select("reference")) runs first.
     // The search box has been left (search.ts): focus lands beside the results, so the view's keys work.
@@ -706,11 +727,7 @@ export function mountReference(
     },
   }, signal);
 
-  const notify = mountImport(root, api, {
-    libraryRoot: () => store.root,
-    // B4: the import's Change goes to the store; no reopen, so undo survives.
-    onChange: (c) => store.apply(c),
-  }, signal);
+  const notify = mountNotice(root, signal);
 
   // ---------- the technique picker (Plan 2 Task 8): "Tag…" on the plate, or the t key ----------
   let picker: ReturnType<typeof mountPicker> | null = null;
@@ -1017,6 +1034,7 @@ export function mountReference(
     S.trail = c.reset ? [] : S.trail.filter((id) => store.refs.has(id));
     if (c.reset) {
       details?.close(); // it belonged to the old library
+      search.clear(); // and so did what was searched
       const html = warningHTML(store.warning) + integrityHTML(store.integrity);
       if (html) notify(html);
       else $<HTMLElement>("#import-notice")!.hidden = true; // the old library's notice is stale

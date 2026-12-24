@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "operations": [
     {
       "id": "differentiate",
@@ -179,7 +179,10 @@
         "film noir",
         "tenebrism",
         "Rembrandt lighting",
-        "shadow"
+        "shadow",
+        "clair-obscur",
+        "claroscuro",
+        "Helldunkel"
       ],
       "citation": "Arnheim, Art and Visual Perception (1954; rev. 1974), chapter on light",
       "examples": [],
@@ -195,7 +198,9 @@
         "eye-catching",
         "the one red one",
         "standout",
-        "find it fast"
+        "find it fast",
+        "focal point",
+        "emphasis"
       ],
       "citation": "Treisman & Gelade, \"A feature-integration theory of attention\", Cognitive Psychology (1980)",
       "examples": [],
@@ -329,7 +334,11 @@
         "centered composition",
         "reflection",
         "kaleidoscope",
-        "formal"
+        "formal",
+        "Symmetrie",
+        "symétrie",
+        "simetría",
+        "simmetria"
       ],
       "citation": "Arnheim, Art and Visual Perception (1954; rev. 1974), chapter on balance",
       "examples": [],
@@ -361,7 +370,8 @@
         "big to small",
         "dominant and subordinate",
         "read order",
-        "headline size"
+        "headline size",
+        "focal point"
       ],
       "citation": "Lupton & Phillips, Graphic Design: The New Basics (2008), chapter on hierarchy",
       "examples": [],
@@ -396,7 +406,11 @@
         "vanishing point",
         "guiding lines",
         "road to subject",
-        "directional lines"
+        "directional lines",
+        "Fluchtpunkt",
+        "point de fuite",
+        "punto de fuga",
+        "punto di fuga"
       ],
       "citation": null,
       "examples": [],
@@ -444,7 +458,9 @@
         "optical illusion",
         "holding the tower",
         "tiny people",
-        "scale trick"
+        "scale trick",
+        "foreshortening",
+        "trompe-l'œil"
       ],
       "citation": null,
       "examples": [],
@@ -477,7 +493,10 @@
         "out of context",
         "unexpected setting",
         "this as that",
-        "displacement"
+        "displacement",
+        "symbolism",
+        "symbol",
+        "allegory"
       ],
       "citation": "Forceville, Pictorial Metaphor in Advertising (1996); Lakoff & Johnson, Metaphors We Live By (1980)",
       "examples": [],
@@ -493,7 +512,11 @@
         "opposite colors",
         "red and green",
         "blue and orange",
-        "purple and yellow"
+        "purple and yellow",
+        "Komplementärfarben",
+        "couleurs complémentaires",
+        "colores complementarios",
+        "colori complementari"
       ],
       "citation": "Itten, The Art of Color (1961), complementary contrast",
       "examples": [],
@@ -510,7 +533,11 @@
         "halo",
         "kicker",
         "hair light",
-        "glowing outline"
+        "glowing outline",
+        "contre-jour",
+        "Gegenlicht",
+        "contraluz",
+        "controluce"
       ],
       "citation": "Bordwell & Thompson, Film Art: An Introduction (1st ed. 1979), on backlighting in three-point lighting",
       "examples": [],
@@ -527,7 +554,10 @@
         "black shape",
         "contre-jour",
         "sunset figure",
-        "outline"
+        "outline",
+        "Gegenlicht",
+        "contraluz",
+        "controluce"
       ],
       "citation": null,
       "examples": [],
@@ -562,7 +592,8 @@
         "lone subject",
         "breathing room",
         "white space",
-        "whitespace"
+        "whitespace",
+        "focal point"
       ],
       "citation": null,
       "examples": [],
@@ -999,7 +1030,11 @@
         "distance",
         "hazy background",
         "depth layers",
-        "faded distance"
+        "faded distance",
+        "Luftperspektive",
+        "perspective atmosphérique",
+        "perspectiva aérea",
+        "prospettiva aerea"
       ],
       "citation": "Leonardo da Vinci, Treatise on Painting (published 1651), on aerial perspective",
       "examples": [],
@@ -1191,6 +1226,27 @@
         "delicate lines",
         "line weight",
         "line art"
+      ],
+      "citation": null,
+      "examples": [],
+      "custom": true
+    },
+    {
+      "id": "rule-of-thirds",
+      "name": "Rule of thirds",
+      "icon": "a rectangle cut into thirds both ways, with a dot on one crossing",
+      "description": "Cut the frame into thirds both ways and put the subject on a line or a crossing, so it is strong without standing dead centre.",
+      "synonyms": [
+        "thirds",
+        "off-center",
+        "asymmetry",
+        "asymmetrical composition",
+        "focal point",
+        "golden ratio",
+        "Drittelregel",
+        "règle des tiers",
+        "regla de los tercios",
+        "regola dei terzi"
       ],
       "citation": null,
       "examples": [],
@@ -1599,6 +1655,12 @@
       "techniqueId": "fine-line",
       "source": "drafted",
       "rationale": "On a bare surface even a hairline is easy to see, and its lightness sets it apart from heavier work."
+    },
+    {
+      "branchId": "differentiate.space",
+      "techniqueId": "rule-of-thirds",
+      "source": "drafted",
+      "rationale": "Away from the middle the subject has weight of its own, and the open two thirds point back at it."
     }
   ]
 }

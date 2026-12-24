@@ -87,33 +87,90 @@ pub struct BranchTechnique {
 }
 
 /// The newest taxonomy this build reads (top-level `version`); it writes back what it read.
-pub const TAXONOMY_VERSION: u64 = 2;
+pub const TAXONOMY_VERSION: u64 = 3;
 
-/// What version 2 of the seed added, by id: only these are ever added to a version 1 library
-/// (`upgrade`), so a technique the artist deleted never comes back.
-const V2_TECHNIQUES: [&str; 11] = [
-    "atmospheric-perspective",
-    "high-key",
-    "grid-system",
-    "baseline-grid",
-    "type-hierarchy",
-    "type-contrast",
-    "alignment",
-    "triadic-harmony",
-    "dotwork",
-    "blackwork",
-    "fine-line",
+/// What each version of the seed added to the one before, by id: only these are ever added to
+/// an older library (`upgrade`), so a technique the artist deleted never comes back.
+const ADDED_TECHNIQUES: [(u64, &str); 12] = [
+    (2, "atmospheric-perspective"),
+    (2, "high-key"),
+    (2, "grid-system"),
+    (2, "baseline-grid"),
+    (2, "type-hierarchy"),
+    (2, "type-contrast"),
+    (2, "alignment"),
+    (2, "triadic-harmony"),
+    (2, "dotwork"),
+    (2, "blackwork"),
+    (2, "fine-line"),
+    (3, "rule-of-thirds"),
 ];
-const V2_SYNONYMS: [(&str, &[&str]); 6] = [
-    ("temporal-synthesis", &["long exposure", "light trails"]),
-    ("occlusion", &["depth", "depth layers"]),
-    ("repoussoir", &["depth"]),
+const ADDED_SYNONYMS: [(u64, &str, &[&str]); 18] = [
+    (2, "temporal-synthesis", &["long exposure", "light trails"]),
+    (2, "occlusion", &["depth", "depth layers"]),
+    (2, "repoussoir", &["depth"]),
     (
+        2,
         "limited-palette",
         &["color palette", "colour palette", "colour harmony"],
     ),
-    ("warm-and-cool-split", &["golden hour"]),
-    ("isolation-in-void", &["whitespace"]),
+    (2, "warm-and-cool-split", &["golden hour"]),
+    (2, "isolation-in-void", &["whitespace"]),
+    (
+        3,
+        "chiaroscuro",
+        &["clair-obscur", "claroscuro", "Helldunkel"],
+    ),
+    (3, "pop-out", &["focal point", "emphasis"]),
+    (
+        3,
+        "symmetry",
+        &["Symmetrie", "symétrie", "simetría", "simmetria"],
+    ),
+    (3, "size-hierarchy", &["focal point"]),
+    (
+        3,
+        "leading-lines",
+        &[
+            "Fluchtpunkt",
+            "point de fuite",
+            "punto de fuga",
+            "punto di fuga",
+        ],
+    ),
+    (3, "forced-perspective", &["foreshortening", "trompe-l'œil"]),
+    (
+        3,
+        "contextual-metaphor",
+        &["symbolism", "symbol", "allegory"],
+    ),
+    (
+        3,
+        "complementary-pairing",
+        &[
+            "Komplementärfarben",
+            "couleurs complémentaires",
+            "colores complementarios",
+            "colori complementari",
+        ],
+    ),
+    (
+        3,
+        "rim-light",
+        &["contre-jour", "Gegenlicht", "contraluz", "controluce"],
+    ),
+    (3, "silhouette", &["Gegenlicht", "contraluz", "controluce"]),
+    (3, "isolation-in-void", &["focal point"]),
+    (
+        3,
+        "atmospheric-perspective",
+        &[
+            "Luftperspektive",
+            "perspective atmosphérique",
+            "perspectiva aérea",
+            "prospettiva aerea",
+        ],
+    ),
 ];
 const NEWER: &str = "This library was saved by a newer version of Horus.";
 
@@ -358,32 +415,30 @@ impl Taxonomy {
         Ok((t, source))
     }
 
-    /// Brings a version 1 taxonomy to version 2 (A18): the new techniques whose id and name are
+    /// Brings an older taxonomy to this version (A18): the new techniques whose id and name are
     /// free, linked to those of their branches that are still there, and the new synonyms of
     /// the seed techniques the artist has not edited. `false` when there is nothing to do.
     pub fn upgrade(&mut self, seed: &Taxonomy) -> bool {
         let version = self.extra.get("version").and_then(Value::as_u64);
-        if version.unwrap_or(1) >= TAXONOMY_VERSION {
+        let version = version.unwrap_or(1);
+        if version >= TAXONOMY_VERSION {
             return false;
-        }
-        for (id, added) in V2_SYNONYMS {
-            let new = seed.techniques.iter().find(|t| t.id == id);
-            let own = self.techniques.iter_mut().find(|t| t.id == id);
-            if let (Some(new), Some(own)) = (new, own) {
-                let mut old = new.clone();
-                old.synonyms.retain(|s| !added.contains(&s.as_str()));
-                if *own == old {
-                    *own = new.clone();
-                }
-            }
         }
         for new in &seed.techniques {
             let id = new.id.as_str();
+            let added = ADDED_SYNONYMS.iter().filter(|a| a.0 > version && a.1 == id);
+            let added: Vec<&str> = added.flat_map(|a| a.2).copied().collect();
+            let mut old = new.clone();
+            old.synonyms.retain(|s| !added.contains(&s.as_str()));
+            if let Some(own) = self.techniques.iter_mut().find(|t| **t == old) {
+                *own = new.clone();
+            }
             // An orphan link claims an id too, as in `custom_technique`.
             let taken = self.techniques.iter().any(|t| t.id == id)
                 || self.branch_techniques.iter().any(|l| l.technique_id == id)
                 || self.find_by_name(&new.name).is_some();
-            if taken || !V2_TECHNIQUES.contains(&id) {
+            let is_new = ADDED_TECHNIQUES.iter().any(|a| a.0 > version && a.1 == id);
+            if taken || !is_new {
                 continue;
             }
             let links = seed.branch_techniques.iter().filter(|l| {
@@ -762,9 +817,9 @@ mod tests {
     fn seed_validates() {
         let t = seed();
         assert_eq!(t.validate_seed(), Ok(()));
-        assert_eq!(t.techniques.len(), 59);
+        assert_eq!(t.techniques.len(), 60);
         assert_eq!(t.branches.len(), 18);
-        assert_eq!(t.branch_techniques.len(), 67);
+        assert_eq!(t.branch_techniques.len(), 68);
         assert!(
             t.branch_techniques
                 .iter()
@@ -824,7 +879,7 @@ mod tests {
             };
             assert_eq!(links(&t), links(&before), "{id}");
         }
-        assert_eq!(t.techniques.len(), before.techniques.len() + 9);
+        assert_eq!(t.techniques.len(), before.techniques.len() + 10);
         let long = &technique(&t, "temporal-synthesis").unwrap().synonyms;
         assert!(long.contains(&"long exposure".into()));
     }
