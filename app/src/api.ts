@@ -48,6 +48,8 @@ export type ExportReport = {
   written: string[];
   credits: string | null;
   skipped: [string, string][];
+  /** Reference ids whose copied file is not as it was when it was added. */
+  changed?: string[];
   /** The new dated subfolder the files went into, absolute. */
   folder: string;
 };
@@ -379,6 +381,10 @@ export interface Api {
   retrySave(): Promise<void>;
   /** The save-failure dialog's "Quit without saving". */
   exitWithoutSaving(): Promise<void>;
+  /** A field holds text that is saved nowhere: a close waits, and asks first (`onCloseWaiting`). */
+  setTyping(on: boolean): Promise<void>;
+  /** "Keep writing": the close that waits is forgotten. */
+  stayOpen(): Promise<void>;
   onSaveStatus(cb: (s: SaveStatus) => void): Promise<() => void>;
   /** The window's close was stopped because the final save failed. */
   onSaveFailed(cb: (message: string) => void): Promise<() => void>;
@@ -478,6 +484,8 @@ export const tauriApi: Api = {
   intakeBusy: (busy) => invoke("intake_busy", { busy }),
   retrySave: () => invoke("retry_save"),
   exitWithoutSaving: () => invoke("exit_without_saving"),
+  setTyping: (on) => invoke("set_typing", { on }),
+  stayOpen: () => invoke("stay_open"),
   onSaveStatus: (cb) => listen<SaveStatus>("save-status", (e) => cb(e.payload)),
   onSaveFailed: (cb) => listen<{ message: string }>("save-failed", (e) => cb(e.payload.message)),
   onCloseWaiting: (cb) => listen("close-waiting", () => cb()),

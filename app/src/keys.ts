@@ -29,7 +29,47 @@ export function digitOf(e: KeyboardEvent): number | null {
   return m ? +m[1] : null;
 }
 
-/** Ctrl+Z may change something in a view that is not showing: `#did`, in the status bar, says what (O8-1). */
+/** What a click on `t` presses. */
+const control = (t: EventTarget | null) => (t instanceof Element ? (t.closest<HTMLElement>("button, a, input, textarea, select, label, [tabindex]") ?? t) : null);
+/** The same control, also when the click has it drawn anew. */
+const sameControl = (a: Element | null, b: Element | null) =>
+  a === b || (!!a && !!b && !a.isConnected && a.tagName === b.tagName && a.className === b.className && a.textContent === b.textContent);
+
+/** A double-click, and a held Enter, are one press (E10-1): when the first one changed something, the
+ * next picture, or the next group, stands where it was; and what it opened may lie under the pointer
+ * (E10-6). Two quick clicks that only look, as on Next, are two. */
+export function guardRepeats(doc: Document, store: Store): () => void {
+  let landed = false; // the press at hand changed the library
+  let first: Element | null = null; // what the first click pressed
+  const stop = (e: Event) => (e.preventDefault(), e.stopImmediatePropagation());
+  const elsewhere = (e: MouseEvent) => e.detail > 1 && !sameControl(first, control(e.target));
+  const onClick = (e: MouseEvent) => {
+    if (e.detail <= 1) landed = false;
+    if (e.detail === 1) first = control(e.target);
+    else if (e.detail > 1 && (landed || elsewhere(e))) stop(e);
+  };
+  const onDown = (e: MouseEvent) => {
+    if (elsewhere(e)) e.preventDefault(); // the keyboard stays where the first click put it
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Enter") return;
+    if (!e.repeat) landed = false;
+    else if (landed && !(e.target instanceof HTMLTextAreaElement)) stop(e);
+  };
+  const off = store.subscribe(() => (landed = true));
+  doc.addEventListener("mousedown", onDown, true);
+  doc.addEventListener("click", onClick, true);
+  doc.addEventListener("keydown", onKey, true);
+  return () => {
+    off();
+    doc.removeEventListener("mousedown", onDown, true);
+    doc.removeEventListener("click", onClick, true);
+    doc.removeEventListener("keydown", onKey, true);
+  };
+}
+
+/** Ctrl+Z may change something in a view that is not showing: `#did`, in the status bar, says what
+ * (O8-1), and so does the lightbox, which lies over the bar. */
 export function wireUndoKeys(doc: Document, api: Api, store: Store, notice: (html: string) => void): () => void {
   // M4: a refusal is said in plain words, but never over a save-failed notice.
   const refused = (what: string) => (err: unknown) => {
@@ -37,8 +77,7 @@ export function wireUndoKeys(doc: Document, api: Api, store: Store, notice: (htm
     notice(`<p>Couldn't ${what}: ${esc(String(err).replace(/\.$/, ""))}.</p>`);
   };
   const say = (text: string) => {
-    const did = doc.querySelector("#did");
-    if (did) did.textContent = text;
+    for (const did of doc.querySelectorAll("#did, .lightbox .lb-said")) did.textContent = text;
   };
   const off = store.subscribe(() => say("")); // true only until the next change
   const onKey = (e: KeyboardEvent) => {

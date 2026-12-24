@@ -323,7 +323,8 @@ export function mountGalaxy(
     const t = e.target as Element;
     if (t.closest("[data-open-ref]") && selected) deps.openReference(selected);
     const row = t.closest<HTMLElement>("[data-ref]");
-    if (row) {
+    if (row && e.shiftKey && selected && deps.openCompare) deps.openCompare(selected, row.dataset.ref!);
+    else if (row) {
       void select(row.dataset.ref!);
       canvasEl.querySelector("canvas")?.focus(); // the row re-renders; keep Esc and the keys working
     }

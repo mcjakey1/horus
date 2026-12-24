@@ -5,12 +5,12 @@
 // on (Review Focus 3); ← and → move, and never wrap. "Show only this board" limits every part but the Trash.
 import type { Api, Change, NewTag, Reference, Tag } from "../api";
 import { mountBoardMenu } from "../boards/menu";
-import { askFirst } from "../confirm";
+import { askFirst, askTrash } from "../confirm";
 import { openDuplicates } from "../duplicates/view";
 import { esc } from "../esc";
 import { badgeHTML, byFolder, byName, midHTML, tipOf } from "../grid/label";
 import { mountWindowedGrid } from "../grid/windowed";
-import { FORMATS, noticeIn } from "../importer";
+import { FORMATS, noPictures, noticeIn } from "../importer";
 import { digitOf, isTextEntry, letterOf } from "../keys";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { opLabel } from "../ops";
@@ -22,14 +22,12 @@ import { all, NONE, only, prune, range, type Sel, toggle } from "./select";
 const TILE = 160;
 const FOOT = 42; // the title, then the folder
 const GAP = 8;
-const MANY = 20; // moving more than this to the Trash asks first
 export const EMPTY_COPY = "Inbox is empty. Drop, paste or open a folder to add references.";
 
 export type Mode = "inbox" | "all" | "trash" | "matches";
 type Sort = "date" | "name" | "folder";
-const EMPTY: Record<Mode, string> = {
+const EMPTY: Record<Exclude<Mode, "all">, string> = {
   inbox: EMPTY_COPY,
-  all: "No pictures yet. Drop, paste or open a folder to add references.",
   trash: "The Trash is empty.",
   matches: "None of these pictures are in the library now.",
 };
@@ -122,10 +120,10 @@ export function mountInbox(
       <div class="inbox-actions">${act("dups", "Find duplicates…")}<button type="button" class="text-btn" data-intake="files">Add images…</button><button type="button" class="text-btn" data-intake="folder" title="${esc(FORMATS)}">Add folder…</button></div>
     </header>
     <div class="lib-bar" role="group" aria-label="Selected pictures">
-      <p class="lib-said" role="status"></p>
       <div class="lib-acts" data-for="live" hidden>${act("tag", "Tag…", "t")}${act("same", "Same tags as last", "Shift+T")}${act("board", "Add to board…", "b")}${act("details", "Details…")}${act("trash", "Move to Trash", "Delete")}</div>
       <div class="lib-acts" data-for="trash" hidden>${act("restore", "Restore")}${act("purge", "Delete permanently…", "Delete")}</div>
       ${act("clear", "Clear", "Escape")}
+      <p class="lib-said" role="status"></p>
       <span class="grow"></span>${act("empty", "Empty Trash…")}
     </div>
     <div class="inbox-body">
@@ -143,8 +141,8 @@ export function mountInbox(
     sel: NONE as Sel,
     /** The current item's tag ids, to notice when it gains one. */
     curTags: new Set<string>(),
-    /** The tags last given here, for "Same tags as last". */
-    last: [] as NewTag[],
+    /** Tags as they were given here, newest last, for "Same tags as last". */
+    given: [] as { ids: string[]; tags: NewTag[] }[],
     /** The pictures the notice's Undo brings back. */
     trashed: [] as string[],
   };
@@ -234,7 +232,7 @@ export function mountInbox(
     const only = S.mode === "trash" ? undefined : store.boards.find((b) => b.id === store.scope);
     $(".inbox-empty").innerHTML = only
       ? `${esc(ONLY[S.mode as keyof typeof ONLY](only.name))} <button type="button" class="text-btn" data-scope-clear>Show all pictures</button>`
-      : esc(EMPTY[S.mode]);
+      : esc(S.mode === "all" ? noPictures(store) : EMPTY[S.mode]);
     $(".inbox-empty").hidden = $(".inbox-void").hidden = !empty;
     $(".inbox-formats").hidden = S.mode === "trash" || S.mode === "matches";
     gridEl.hidden = empty;
@@ -281,21 +279,32 @@ export function mountInbox(
 
   // ---------- "Same tags as last" ----------
   /** Without what the taxonomy no longer has: Rust would refuse it. */
-  const lastTags = () =>
-    S.last.filter(
-      (t) =>
-        store.tax.operations.some((o) => o.id === t.operationId) &&
-        (!t.techniqueId || store.tax.branchTechniques.some((l) => l.branchId === t.branchId && l.techniqueId === t.techniqueId)),
-    );
+  const known = (t: NewTag) =>
+    store.tax.operations.some((o) => o.id === t.operationId) &&
+    (!t.techniqueId || store.tax.branchTechniques.some((l) => l.branchId === t.branchId && l.techniqueId === t.techniqueId));
+  /** The last ones given that are still there: a tag taken off, or undone, was a slip (O1-2). */
+  function lastTags(): NewTag[] {
+    const key = (t: Tag | NewTag) => `${t.operationId} ${t.techniqueId ?? ""}`;
+    for (let i = S.given.length - 1; i >= 0; i--) {
+      const { ids, tags } = S.given[i];
+      const refs = ids.flatMap((id) => store.refs.get(id) ?? []); // none: they went to the Trash, tags and all
+      const on = new Set(refs.flatMap((r) => r.tags.map(key)));
+      const left = tags.filter((t) => (!refs.length || on.has(key(t))) && known(t));
+      if (left.length) return left;
+    }
+    return [];
+  }
   const tagNames = (tags: NewTag[]) =>
     tags.map((t) => (t.techniqueId ? (store.tax.techniques.find((x) => x.id === t.techniqueId)?.name ?? t.techniqueId) : opLabel(store.tax, t.operationId).plain)).join(", ");
   const noteTags = () => (S.curTags = new Set((S.sel.cur && store.refs.get(S.sel.cur)?.tags.map((t) => t.id)) || []));
 
   // ---------- selecting ----------
   const tileOf = (id: string | null) => (id ? gridEl.querySelector<HTMLElement>(`.inbox-tile[data-id="${CSS.escape(id)}"]`) : null);
-  /** The current tile, else the first in sight, or the switch when there is none: never `<body>`. */
-  function focusTile() {
-    const id = S.sel.cur ?? S.list[grid.first()];
+  /** The current tile, else the first in sight, or the switch when there is none: never `<body>`.
+   * `stay`: a current tile that was scrolled out of sight is not gone back to (O9-2). */
+  function focusTile(stay = false) {
+    const first = grid.first(), at = S.list.indexOf(S.sel.cur ?? "");
+    const id = S.list[at < 0 || (stay && (at < first || at >= first + grid.page())) ? first : at];
     if (id) grid.scrollTo(S.list.indexOf(id));
     (tileOf(id ?? null) ?? $(`[data-mode="${S.mode}"]`)).focus({ preventScroll: true });
   }
@@ -376,9 +385,10 @@ export function mountInbox(
   async function giveTags(ids: string[], tags: NewTag[], after: () => void) {
     if (!ids.length || !tags.length) return false;
     return run(api.addTagsTo(ids, tags), () => {
-      S.last = tagsOf(tags);
+      const given = tagsOf(tags);
+      S.given.push({ ids, tags: given });
       after();
-      return `Tagged ${pics(ids.length)}: ${tagNames(S.last)}`;
+      return `Tagged ${pics(ids.length)}: ${tagNames(given)}`;
     });
   }
 
@@ -409,7 +419,7 @@ export function mountInbox(
 
   function openDetailsOf() {
     const refs = live();
-    if (refs.length) modal = openBulkDetails(refs, api, store, focusTile);
+    if (refs.length) modal = openBulkDetails(refs, api, store, () => focusTile());
   }
 
   function openLb(id: string) {
@@ -434,16 +444,7 @@ export function mountInbox(
 
   async function trash() {
     const ids = live().map((r) => r.id);
-    if (!ids.length) return;
-    const boards = store.boards.filter((b) => b.referenceIds.some((id) => S.sel.ids.has(id)));
-    if (boards.length || ids.length > MANY) {
-      const on = ids.filter((id) => boards.some((b) => b.referenceIds.includes(id))).length;
-      const where = boards.length
-        ? `${on === ids.length ? (on === 1 ? "It is" : "They are") : `${on} of them ${on === 1 ? "is" : "are"}`} on ${boards.map((b) => b.name).join(", ")} and will leave ${boards.length === 1 ? "that board" : "those boards"}. `
-        : "";
-      const ok = await askFirst({ title: `Move ${pics(ids.length)} to the Trash?`, body: `${where}Restoring brings back tags, notes, links and board places. Your own source files are not touched.`, ok: "Move to Trash" });
-      if (!ok) return;
-    }
+    if (!ids.length || !(await askTrash(store, ids))) return;
     const at = firstAt(ids);
     void run(api.trashReferences(ids), () => {
       stepAfter(at);
@@ -587,12 +588,12 @@ export function mountInbox(
       modal?.close();
       S.sel = NONE; // another library: the same id is not the same item
       S.matches = null;
-      S.last = [];
+      S.given = [];
       S.trashed = [];
       if (S.mode === "matches") S.mode = "inbox";
     }
     const cur = S.sel.ids.size === 1 && S.sel.cur ? c.references.find((r) => r.id === S.sel.cur) : undefined;
-    if (cur && S.mode !== "trash" && cur.tags.some((t) => !S.curTags.has(t.id))) S.last = tagsOf(cur.tags);
+    if (cur && S.mode !== "trash" && cur.tags.some((t) => !S.curTags.has(t.id))) S.given.push({ ids: [cur.id], tags: tagsOf(cur.tags) });
     if (c.trash) hideTrashNotice();
     render();
     noteTags();
@@ -617,7 +618,7 @@ export function mountInbox(
   /** By id, not index: a retained tagged item shifts indexes (fix round 1, I1). */
   const focusId = (id: string) => inboxAt(() => (S.list.includes(id) ? id : S.list[0]));
   function enter() {
-    if (S.mode !== "inbox" || S.sel.ids.size > 1) return render(), focusTile();
+    if (S.mode !== "inbox" || S.sel.ids.size > 1) return render(), focusTile(true);
     // The Inbox goes on where it was (O9-1), or with the next picture if that one was tagged meanwhile.
     const next = S.list.slice(Math.max(0, S.list.indexOf(S.sel.cur ?? ""))).find((id) => !store.refs.get(id)?.tags.length);
     if (next) focusId(next);

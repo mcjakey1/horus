@@ -41,6 +41,7 @@ export function mountWindowedGrid<T>(root: HTMLElement, opts: GridOpts<T>): Grid
   let top = 0;
   let shown = new Map<number, HTMLElement>();
   let range: [number, number] = [0, 0];
+  let columns = 1; // as last painted
 
   const sizer = document.createElement("div");
   sizer.className = "wg-sizer";
@@ -52,16 +53,23 @@ export function mountWindowedGrid<T>(root: HTMLElement, opts: GridOpts<T>): Grid
   win.style.setProperty("--wg-gap", `${opts.gap}px`);
 
   const pad = (side: "Left" | "Right" | "Top" | "Bottom") => parseFloat(getComputedStyle(root)[`padding${side}`]) || 0;
-  // ponytail: before layout (or in jsdom) the box reads 0; the window's size stands in for it
-  const cols = () => Math.max(1, Math.floor(((root.clientWidth || innerWidth) - pad("Left") - pad("Right") + opts.gap) / stepX()));
-  const height = () => root.clientHeight || innerHeight;
+  let size = { w: 0, h: 0 };
+  /** Its size, or the last one it had: hidden behind another view it reads 0, and a guess would lay
+   * the tiles out anew and lose the place (O9-2). */
+  // ponytail: before the first layout (or in jsdom) the window's size stands in for it
+  const box = () => {
+    if (root.clientWidth) size = { w: root.clientWidth, h: root.clientHeight };
+    return { w: size.w || innerWidth, h: size.h || innerHeight };
+  };
+  const cols = () => Math.max(1, Math.floor((box().w - pad("Left") - pad("Right") + opts.gap) / stepX()));
+  const height = () => box().h;
   const focused = () => [...shown].find(([, el]) => el.contains(document.activeElement))?.[0];
 
   const inSight = () => Math.max(0, Math.min(items.length - 1, Math.ceil(top / stepY()) * cols()));
 
   /** `had`: the index to focus if this paint replaces the focused tile (F3). */
   function paint(force = false, had = focused()) {
-    const c = cols();
+    const c = (columns = cols());
     const rows = Math.ceil(items.length / c);
     const first = Math.max(0, Math.floor(top / stepY()) - over);
     const last = Math.min(rows, Math.ceil((top + height()) / stepY()) + over);
@@ -108,7 +116,21 @@ export function mountWindowedGrid<T>(root: HTMLElement, opts: GridOpts<T>): Grid
     paint();
   };
   root.addEventListener("scroll", onScroll, { passive: true });
-  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => paint(true)) : null;
+  /** Lays the tiles out anew with `first` at the top, as it was. */
+  function refit(first: number) {
+    paint(true);
+    root.scrollTop = top = Math.floor(first / cols()) * stepY();
+    paint(true);
+  }
+  let away = false; // hidden: nothing moves until it shows again
+  const onResize = () => {
+    if (!root.clientWidth) return void (away = true);
+    if (away) root.scrollTop = top;
+    away = false;
+    if (cols() === columns) paint();
+    else refit(Math.floor(top / stepY()) * columns);
+  };
+  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
   resize?.observe(root);
   paint(true);
 
@@ -137,9 +159,7 @@ export function mountWindowedGrid<T>(root: HTMLElement, opts: GridOpts<T>): Grid
       const first = Math.floor(top / stepY()) * cols();
       tile = px;
       win.style.setProperty("--wg-tile", `${px}px`);
-      paint(true);
-      root.scrollTop = top = Math.floor(first / cols()) * stepY(); // the same pictures stay in view
-      paint(true);
+      refit(first);
     },
     slotAt(x, y) {
       const box = root.getBoundingClientRect();

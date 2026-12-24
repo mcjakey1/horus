@@ -3,6 +3,9 @@
 // only hidden and shown, so a canvas view keeps its camera between visits.
 export type ViewId = "reference" | "inbox" | "tree" | "galaxy" | "radial" | "boards";
 
+/** The first heading, for a screen reader; the tabs say it to everyone else (E2-5). */
+const NAMES: Record<ViewId, string> = { reference: "Reference", inbox: "Library", tree: "Tree", galaxy: "Galaxy", radial: "Radial", boards: "Boards" };
+
 export interface ViewHandle {
   show(): void;
   hide(): void;
@@ -29,6 +32,8 @@ export function mountViews(
   const mark = (id: ViewId) => {
     cur = id;
     document.body.dataset.view = id;
+    const name = root.querySelector("#view-name");
+    if (name) name.textContent = NAMES[id];
     for (const t of root.querySelectorAll<HTMLElement>("[data-view-tab]")) {
       const on = t.dataset.viewTab === id;
       t.classList.toggle("is-on", on);

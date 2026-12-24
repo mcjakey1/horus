@@ -46,7 +46,7 @@ export function wireSimilar(
   store: Store,
   win: DropWin | null,
   hooks: { search: SearchHandle; openSettings?(): void },
-): { show(id: string): void; search(): ((q: string) => Promise<string[]>) | undefined; destroy(): void } {
+): { show(id: string): void; search(): ((q: string) => Promise<string[]>) | undefined; soFar(): string | null; destroy(): void } {
   const life = new AbortController();
   const signal = life.signal;
   const $ = <T extends Element = HTMLElement>(s: string) => root.querySelector<T>(s);
@@ -54,14 +54,20 @@ export function wireSimilar(
   let current: string | null = null; // the reference the Reference view shows
   let pane: PaneState = null;
   let seq = 0; // drops a stale similarByRef answer
+  let st: SimilarStatus | null = null; // the last one heard
+  let askedAt = 0, asking = false; // when the pane was last asked for, and whether the answer is still to come
   let listObs: ResizeObserver | null = null; // places the drop zone under the open list
 
   // ---------- the status bar ----------
   const bar = $("#find-similar");
   bar?.addEventListener("click", () => hooks.openSettings?.(), { signal });
 
+  /** "14 of 50 pictures", until every picture has been looked at. */
+  const soFar = () => (on && st && st.phase !== "ready" && st.indexed < st.total ? `${st.indexed} of ${st.total} pictures` : null);
+
   function setStatus(s: SimilarStatus) {
     if (signal.aborted) return;
+    st = s;
     if (bar) bar.innerHTML = statusHTML(s);
     const want = ON.has(s.phase);
     if (want && !on) insert();
@@ -137,6 +143,8 @@ export function wireSimilar(
     if (!on || !current) return;
     const id = current;
     const mine = ++seq;
+    askedAt = Date.now();
+    asking = true;
     let next: PaneState;
     try {
       next = { ids: (await api.similarByRef(id)).map((h) => h.id) };
@@ -149,6 +157,7 @@ export function wireSimilar(
           : { note: FAILED };
     }
     if (mine !== seq || !on) return;
+    asking = false;
     pane = next;
     paintPane();
   }
@@ -165,10 +174,14 @@ export function wireSimilar(
         .filter((id) => store.inScope(id))
         .map((id) => store.refs.get(id))
         .filter((r) => r !== undefined)
-        .map((r) => `<button class="row sim-row" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}"><span class="t"><img src="${esc(api.assetUrl(r.thumb256))}" alt="${esc(r.title)}" loading="lazy"></span><span><b>${esc(r.title)}</b></span></button>`);
-      body = rows.join("") || `<p class="none">Nothing in this library looks like it yet.</p>`;
+        .map((r, k) => `<button class="row sim-row" tabindex="${k ? -1 : 0}" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}"><span class="t"><img src="${esc(api.assetUrl(r.thumb256))}" alt="${esc(r.title)}" loading="lazy"></span><span><b>${esc(r.title)}</b></span></button>`);
+      const part = soFar(); // F6-1: no answer about the whole library yet
+      body = (part ? `<p class="none">Horus has looked at ${part} so far${rows.length ? "" : " and found none like it"}.</p>` : "") + rows.join("");
+      body ||= `<p class="none">Nothing in this library looks like it yet.</p>`;
     }
+    const at = el.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.go : undefined;
     el.innerHTML = `<p class="pane-note">${NOTE}</p>${body}`;
+    if (at) (el.querySelector<HTMLElement>(`[data-go="${CSS.escape(at)}"]`) ?? $<HTMLElement>("#tab-similar"))?.focus();
   }
 
   // ---------- the drop target (Tauri gives paths; HTML5 drops don't) ----------
@@ -197,16 +210,16 @@ export function wireSimilar(
     if (e.scope || e.scopeCleared) {
       paintPane();
       hooks.search.refresh();
-    } else if (e.references.length) paintPane(); // a renamed title (Task 3c)
+    } else if (e.references.length || e.removed.length) paintPane(); // a renamed title (Task 3c), a picture in the Trash (F6-3)
   });
 
   // ---------- status ----------
   api.similarStatus().then(setStatus, () => {});
   const unlistenStatus = api.onSimilarStatus((s) => {
-    const wasOn = on;
+    const wasOn = on, was = st?.phase;
     setStatus(s);
-    // A finished pass can turn "isn't indexed yet" into results.
-    if (wasOn && on && s.phase === "ready") void load();
+    // More pictures looked at, more results: every few seconds, and when it stops or is done.
+    if (wasOn && on && (s.phase === "ready" || s.phase !== was || (!asking && Date.now() - askedAt > 2000))) void load();
   });
 
   return {
@@ -215,6 +228,7 @@ export function wireSimilar(
       if (on) pending();
       void load();
     },
+    soFar,
     search: () => (on ? async (q: string) => (await api.similarByText(q)).map((h) => h.id) : undefined),
     destroy() {
       life.abort();

@@ -65,6 +65,8 @@ export function openPresent(api: Api, store: Store, ids: string[], start: string
     stage.classList.toggle("is-tall", r.height > TALL * r.width);
     stage.scrollTop = 0;
     img.style.setProperty("--ar", String(r.width / r.height || 1));
+    img.style.setProperty("--w", String(r.width || 9999));
+    img.style.setProperty("--h", String(r.height || 9999));
     img.classList.remove("is-clear");
     full = "";
     source();

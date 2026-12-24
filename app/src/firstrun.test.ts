@@ -87,6 +87,8 @@ function fakeApi(lastLibrary: string | null): Api {
     cropReference: vi.fn(),
     moveRegion: vi.fn(),
     showMenu: vi.fn(async () => {}),
+    setTyping: vi.fn(async () => {}),
+    stayOpen: vi.fn(async () => {}),
     findDuplicates: vi.fn(),
     mergeReferences: vi.fn(),
     lightboxSource: vi.fn(async (id: string) => ({ path: `C:\\lib\\images\\${id}.jpg`, full: true, width: 1, height: 1, originalWidth: 1, originalHeight: 1, alpha: false })),
@@ -264,6 +266,8 @@ describe("first run", () => {
     const view = await done;
     await tick();
     const notice = $("#import-notice");
+    expect(notice.textContent).toContain("your library is in a folder of its own inside it: “Horus Library”"); // S2-1
+    $<HTMLButtonElement>("#import-dismiss").click();
     expect(notice.hidden).toBe(true);
     const err = { phase: "error" as const, downloadDone: 0, downloadTotal: 213373093, indexed: 0, total: 0, diskBytes: 0 };
     emit({ ...err, error: "Couldn't reach the download. Check your connection and try again." });

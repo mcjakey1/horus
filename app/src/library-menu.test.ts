@@ -71,9 +71,10 @@ describe("Library menu", () => {
     await flush();
     expect(reset).not.toHaveBeenCalled();
     expect(store.root).toBe("D:/A");
-    expect(notice).toHaveBeenCalledTimes(1);
     const shown = document.createElement("div");
     shown.innerHTML = vi.mocked(notice).mock.calls[0][0];
+    expect(shown.textContent).toBe("Opening “B”…"); // what the wait is for (S9-3)
+    shown.innerHTML = vi.mocked(notice).mock.lastCall![0];
     expect(shown.textContent).toContain("Couldn't save the current library: <disk full>");
     expect(shown.querySelector("disk")).toBeNull();
   });

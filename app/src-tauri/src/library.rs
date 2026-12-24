@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 const DATA: &str = "library.json";
 const BACKUP: &str = "library.bak.json";
@@ -165,8 +166,11 @@ pub fn write(_: &Writer, root: &Path, json: &[u8]) -> Result<(), LibraryError> {
     let data = root.join(DATA);
     // Rotate only a library.json that parses, so a corrupt file never replaces a good backup.
     match fs::read(&data) {
+        // An older backup is better than an edit that is not saved.
         Ok(current) if serde_json::from_slice::<LibraryData>(&current).is_ok() => {
-            write_atomic(&root.join(BACKUP), &current)?;
+            if let Err(e) = write_atomic(&root.join(BACKUP), &current) {
+                eprintln!("Horus: library.bak.json was not updated: {e}");
+            }
         }
         Ok(damaged) => keep_damaged(&data, &damaged)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -175,8 +179,29 @@ pub fn write(_: &Writer, root: &Path, json: &[u8]) -> Result<(), LibraryError> {
             "Horus: library.json could not be read, so library.bak.json was not updated: {e}"
         ),
     }
-    tmp.persist(&data).map_err(|e| e.error)?;
+    replace(tmp, &data)?;
     Ok(())
+}
+
+/// Renames `tmp` over `to`. Windows refuses that while a sync, backup or virus program reads the
+/// file, which is over in a moment: it is tried again for about a second (O10-2).
+fn replace(mut tmp: tempfile::NamedTempFile, to: &Path) -> io::Result<()> {
+    const SHARING_VIOLATION: i32 = 32;
+    let mut tries = 0;
+    loop {
+        let e = match tmp.persist(to) {
+            Ok(_) => return Ok(()),
+            Err(e) => e,
+        };
+        let held = e.error.kind() == io::ErrorKind::PermissionDenied
+            || e.error.raw_os_error() == Some(SHARING_VIOLATION);
+        if !held || tries == 10 {
+            return Err(e.error);
+        }
+        tries += 1;
+        tmp = e.file;
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Writes `<path>.tmp`, syncs it, then renames it over `path`. The tmp name is fixed, so a
@@ -196,8 +221,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .tempfile_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    replace(tmp, path)
 }
 
 /// Keeps the bytes of a damaged file beside it, as `<name>.damaged.json`, before a good one
@@ -587,6 +611,38 @@ mod tests {
         let opened = Library::open(&root).unwrap();
         assert!(!opened.recovered_from_backup);
         assert_eq!(opened.data, lib.data);
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_written_does_not_stop_the_save() {
+        let (dir, mut lib) = new_lib();
+        fs::create_dir(dir.path().join("library.bak.json.tmp")).unwrap();
+        lib.data.boards.push(Board {
+            id: "b".into(),
+            name: "Hands".into(),
+            reference_ids: vec![],
+        });
+        lib.save().unwrap();
+        assert_eq!(Library::open(dir.path()).unwrap().data.boards.len(), 1);
+    }
+
+    /// O10-2: as a sync or virus program does, after a save.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_for_a_program_that_reads_the_library() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let (dir, lib) = new_lib();
+        let mut only_read = fs::OpenOptions::new();
+        only_read.read(true).share_mode(FILE_SHARE_READ);
+        let held = only_read.open(dir.path().join("library.json")).unwrap();
+        std::thread::scope(|s| {
+            let save = s.spawn(|| lib.save());
+            std::thread::sleep(Duration::from_millis(250));
+            assert!(!save.is_finished(), "it tries again");
+            drop(held);
+            save.join().unwrap().unwrap();
+        });
     }
 
     #[test]

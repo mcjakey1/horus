@@ -134,10 +134,40 @@ impl Files<'_> {
 /// Existence checks only: no hashing, no decoding (the taxonomy backup is parsed and validated).
 /// `swept_tmp` is left empty: the caller fills it from `sweep_tmp`.
 pub fn check(lib: &Library) -> IntegrityReport {
+    check_files(lib, Files::list(&lib.root))
+}
+
+/// `check`, once the thumbnails of no picture are gone. For an open: the caller holds the import
+/// gate, so no import is about to need them.
+pub fn check_and_tidy(lib: &Library) -> IntegrityReport {
+    let on_disk = Files::list(&lib.root);
+    sweep_thumbs(lib, &on_disk);
+    check_files(lib, on_disk)
+}
+
+/// A power cut during an import leaves thumbnails whose picture is neither in the library nor in
+/// its images folder (S7-1). Only names that Horus writes.
+fn sweep_thumbs(lib: &Library, on_disk: &Files) {
+    let trashed = lib.data.trash.iter().map(|t| &t.reference);
+    let all = lib.data.references.iter().chain(trashed);
+    let mut used: HashSet<&str> = all.map(|r| r.hash.as_str()).collect();
+    used.extend(on_disk.images.keys().filter_map(|n| n.split('.').next()));
+    for (size, names) in [256, 1024].into_iter().zip(&on_disk.thumbs) {
+        let hashes = names.keys().filter_map(|n| n.strip_suffix(".jpg"));
+        for hash in hashes.filter(|h| !used.contains(h)) {
+            if let Ok(path) = thumb_path_in(&lib.root, hash, size)
+                && let Err(e) = fs::remove_file(&path)
+            {
+                eprintln!("Couldn't remove {}: {e}", path.display());
+            }
+        }
+    }
+}
+
+fn check_files(lib: &Library, on_disk: Files) -> IntegrityReport {
     let root = &lib.root;
     let mut r = IntegrityReport::default();
     let mut known = HashSet::new();
-    let on_disk = Files::list(root);
     // A trashed picture shows its thumbnail in the Trash, but its file is not called lost.
     let live = lib.data.references.iter().map(|r| (r, true));
     let trash = lib.data.trash.iter().map(|t| (&t.reference, false));
@@ -443,6 +473,31 @@ pub(crate) mod tests {
         assert_eq!(r.orphans, vec![orphan]);
         assert!(r.missing_thumbs.is_empty(), "{r:?}");
         assert_eq!(fs::read(lib.root.join("library.json")).unwrap(), before);
+    }
+
+    #[test]
+    fn an_open_removes_the_thumbnails_of_no_picture() {
+        let (_d, lib) = library(&["small.jpg"]);
+        let known = &lib.data.references[0].hash;
+        let [spare, orphan] = ["ab", "cd"].map(|x| x.repeat(32));
+        let image = images_dir(&lib.root).join(format!("{orphan}.png"));
+        fs::copy(fixture("p3_red.png"), &image).unwrap(); // to be offered back: its thumbnails stay
+        let thumb = |hash: &str, size| thumb_path_in(&lib.root, hash, size).unwrap();
+        for size in [256, 1024] {
+            for hash in [&spare, &orphan] {
+                fs::copy(thumb(known, size), thumb(hash, size)).unwrap();
+            }
+        }
+        let other = lib.root.join("thumbs/256/notes.jpg");
+        fs::write(&other, b"not ours").unwrap();
+        check(&lib);
+        assert!(thumb(&spare, 256).exists(), "check only looks");
+        check_and_tidy(&lib);
+        for size in [256, 1024] {
+            assert!(!thumb(&spare, size).exists());
+            assert!(thumb(&orphan, size).exists() && thumb(known, size).exists());
+        }
+        assert!(other.exists());
     }
 
     #[test]

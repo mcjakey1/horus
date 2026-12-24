@@ -215,10 +215,10 @@ export function mountLinkEditor(
     if (opener?.isConnected) opener.focus();
   }
 
-  if (st.linkId) why.value = existing()?.why ?? "";
+  if (st.linkId) why.value = why.defaultValue = existing()?.why ?? "";
   const draftKey = (to: string | null) => `${store.root}|${opts.linkId ?? `${opts.fromRef}>${to ?? ""}`}`;
   // Opened for one picture or link: its own draft. Opened to choose one: the last draft from here.
-  const begun = opts.linkId || st.toRef ? draftKey(st.toRef) : [...drafts.keys()].reverse().find((k) => k.startsWith(draftKey(null)));
+  const begun = opts.linkId || st.toRef ? draftKey(st.toRef) : [...drafts.keys()].reverse().find((k) => k.startsWith(draftKey(null)) && store.inScope(drafts.get(k)!.toRef ?? opts.fromRef));
   const draft = begun ? drafts.get(begun) : undefined;
   if (draft) {
     if (draft.toRef && store.refs.has(draft.toRef)) st.toRef = draft.toRef;

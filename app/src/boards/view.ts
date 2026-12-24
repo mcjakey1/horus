@@ -6,7 +6,7 @@ import type { Api, Board, ExportReport, Reference } from "../api";
 import { esc } from "../esc";
 import { badgeHTML, byName, midHTML, tipOf } from "../grid/label";
 import { mountWindowedGrid } from "../grid/windowed";
-import { noticeIn } from "../importer";
+import { noticeIn, someOf } from "../importer";
 import { letterOf } from "../keys";
 import { openLightboxWithPicker } from "../lightbox/dock";
 import { openPresent } from "../present/view";
@@ -51,6 +51,8 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     at: null as string | null,
     /** The only board that showed, deleted since: no other one opens by itself (P10-3). */
     gone: null as string | null,
+    /** What the line above the pictures says was taken off, until the next change. */
+    took: "",
   };
   root.innerHTML = `
     <div class="bd">
@@ -106,16 +108,19 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     marks(grid.first());
   }
 
-  /** Rewrites the list; the keyboard stays on the board it was on (E1-1). */
+  /** Rewrites the list; the keyboard stays on the board it was on (E1-1). While only one board shows,
+   * the names of the others, another client's perhaps, don't. */
   function renderList() {
     const nav = $(".bd-items");
-    const had = nav.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.board : undefined;
+    const had = nav.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+    const only = store.scope !== null;
+    $(".bd-new-row").hidden = only;
     nav.innerHTML = store.boards.length
-      ? `<ul>${store.boards
+      ? `<ul>${(only ? store.boards.filter((b) => b.id === store.scope) : store.boards)
           .map((b) => `<li><button type="button" class="bd-pick" data-board="${esc(b.id)}"${b.id === S.board ? ' aria-current="true"' : ""}><span>${esc(b.name)}</span> <span class="count">${members(b).length}</span></button></li>`)
-          .join("")}</ul>`
+          .join("")}</ul>${only ? `<button type="button" class="text-btn bd-all" data-scope-clear>Show all boards</button>` : ""}`
       : `<p class="none">No boards yet.</p>`; // the main area says how to start one (design judgement #4)
-    if (had) nav.querySelector<HTMLElement>(`[data-board="${CSS.escape(had)}"]`)?.focus();
+    if (had) (nav.querySelector<HTMLElement>(`[data-board="${CSS.escape(had.dataset.board ?? "")}"]`) ?? nav.querySelector<HTMLElement>("[aria-current]"))?.focus();
   }
 
   /** Rewrites the header; keyboard focus stays on the control it was on (by its data-act), or
@@ -157,7 +162,8 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
 
   function render() {
     const before = S.board;
-    if (!board()) S.board = S.gone ?? store.boards[0]?.id ?? null;
+    if (store.scope) S.board = store.scope;
+    else if (!board()) S.board = S.gone ?? store.boards[0]?.id ?? null;
     if (board()) S.gone = null; // chosen, or brought back by an undo
     if (S.board !== before) (msg(""), (S.at = null)); // a delete prompt (or an error) belongs to the board it was for
     renderList();
@@ -181,14 +187,16 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     $(`.bd-tile[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   }
 
-  /** At most one `setBoardMembers` call, in its turn; `focus` is the picture to focus once the Change lands. */
-  function setMembers(edit: (b: Board) => string[] | null, focus?: string) {
+  /** At most one `setBoardMembers` call, in its turn. Once the Change lands, `focus` is the picture
+   * to focus and `took` what the line says. */
+  function setMembers(edit: (b: Board) => string[] | null, { focus, took }: { focus?: string; took?: string } = {}) {
     const b = board();
     if (!b) return;
     msg("");
     editMembers(api, store, b.id, edit, (c) => {
       if (focus != null) S.focusAfter = focus;
       store.apply(c);
+      if (took && S.board === b.id) msg((S.took = took));
     }).catch((err) => msg(boardErrorCopy(err, store, b.name)));
   }
   /** A new order for the shown members only; an id the library doesn't show (a hidden, bad-hash
@@ -203,7 +211,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
       const ids = members(b).map((r) => r.id), from = ids.indexOf(id), at = to(ids, from);
       const vis = moveItem(ids, from, at);
       return vis === ids || from === at ? null : place(b, vis);
-    }, id);
+    }, { focus: id });
   const sortByName = () =>
     setMembers((b) => {
       const refs = members(b), sorted = [...refs].sort(byName);
@@ -211,7 +219,8 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
       msg("Already in order by name.");
       return null;
     });
-  const remove = (id: string) => setMembers((b) => b.referenceIds.filter((x) => x !== id)); // hidden ids stay (M0a)
+  const remove = (id: string) =>
+    setMembers((b) => b.referenceIds.filter((x) => x !== id), { took: `Took “${store.refs.get(id)?.title ?? "it"}” off “${board()?.name}”. Ctrl+Z puts it back.` }); // hidden ids stay (M0a)
 
   let modal: { close(): void } | null = null;
   /** From the marked picture (the first without one); closing marks the one last shown and goes to it,
@@ -260,11 +269,13 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     }
     S.lastDest = report.folder; // the new dated folder (s7)
     const n = report.written.length, m = report.skipped.length;
+    const odd = (report.changed ?? []).map((id) => store.refs.get(id)?.title ?? "A reference"), it = odd.length === 1;
     const reasons = report.skipped
       .map(([id, why]) => `<li>${esc(store.refs.get(id)?.title ?? "A reference")}: ${esc(skipCopy(why))}</li>`)
       .join("");
     say(
       `<p>Exported ${n} to ${esc(report.folder)}${m ? ` · ${m} skipped` : ""}${report.credits ? "" : " · credits.txt was not written"}</p>` +
+        (odd.length ? `<p>${someOf(odd)} ${it ? "is not as it was when you added it" : "are not as they were when you added them"}. ${it ? "It" : "They"} may be damaged. Add the original${it ? "" : "s"} again to repair ${it ? "it" : "them"}.</p>` : "") +
         (m ? `<details><summary>Why some were skipped</summary><ul>${reasons}</ul></details>` : "") +
         `<p><button type="button" class="text-btn" data-act="reveal">Show in folder</button></p>`,
     );
@@ -459,6 +470,8 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
       modal?.close();
       S.board = S.at = S.gone = null;
     }
+    if (S.took && $(".bd-msg").textContent === S.took) msg("");
+    S.took = "";
     if (c.scopeCleared && !board()) S.gone = S.board;
     if (c.boards || c.references.length || c.removed.length || c.reset || c.scope || c.scopeCleared) render();
   });

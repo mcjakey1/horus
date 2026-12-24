@@ -100,6 +100,18 @@ const WARNED: [RegExp, (paths: string[]) => string, short: string][] = [
 /** How many repeats have their first copy in this same import: the library didn't have them before. */
 const copiesIn = (r: ImportReport) => r.duplicates.filter(([, id]) => r.added.includes(id)).length;
 
+export const NO_PICTURES = "No pictures yet. Drop, paste or open a folder to add references.";
+/** The same, but true when they are all in the Trash. */
+export const noPictures = ({ trash: { length: n } }: Store) =>
+  n ? `${n === 1 ? "The only picture is" : `All ${n} pictures are`} in the Trash. Drop, paste or open a folder to add references.` : NO_PICTURES;
+
+/** "“Two hands” and “Harbour”", "“Two hands”, “Harbour”, “Gulls” and 4 more", as HTML. */
+export function someOf(titles: string[]): string {
+  const t = titles.slice(0, 3).map((x) => `“${esc(x)}”`), rest = titles.length - t.length;
+  if (rest) t.push(`${rest} more`);
+  return t.length > 1 ? `${t.slice(0, -1).join(", ")} and ${t[t.length - 1]}` : t[0];
+}
+
 /** One readable line, one line per kind of problem, then the files behind "Show files". */
 export function summaryHTML(r: ImportReport): string {
   const system = r.skipped.filter(([p]) => SYSTEM.test(fileName(p)));
@@ -127,10 +139,11 @@ export function summaryHTML(r: ImportReport): string {
   const files = skipped.map((f): [string, string] => [f[0], reason(f)]);
   const rest = new Map<string, string[]>(); // a warning this copy has no words for keeps its own
   const warned = WARNED.map(() => [] as string[]);
-  let mended = 0;
+  let mended = 0, kept = 0;
   for (const [p, why] of r.warnings ?? []) {
     if (/back in place/.test(why)) {
       mended++; // a duplicate whose stored file was gone or changed: good news, not a fault of this file
+      if (/kept as/.test(why)) kept++;
       continue;
     }
     const k = WARNED.findIndex(([re]) => re.test(why));
@@ -140,7 +153,7 @@ export function summaryHTML(r: ImportReport): string {
   }
   warned.forEach((paths, k) => paths.length && lines.push(WARNED[k][1](paths)));
   for (const [why, paths] of rest) lines.push(`${n(paths.length, "picture")} added with a warning${names(paths)} (${why}).`);
-  if (mended) lines.push(`${n(mended, "picture")} in the library had a missing or changed image file. ${mended === 1 ? "It is" : "They are"} right again.`);
+  if (mended) lines.push(`${n(mended, "picture")} in the library had a missing or changed image file. ${mended === 1 ? "It is" : "They are"} right again.${kept ? ` The changed ${kept === 1 ? "file is kept beside it, with “-changed” in its name" : "files are kept beside them, with “-changed” in their names"}.` : ""}`);
   const line = parts.length ? parts.join(" · ") : restored ? "" : "Nothing to import.";
   return (
     (line ? `<p>${esc(line)}</p>` : "") +
@@ -161,7 +174,7 @@ export function intakeHTML(r: ImportReport, { dups, similar = [] }: Found, saved
     savedNote != null
       ? `<p class="intake-saved">Note saved: “${esc(savedNote)}”</p>`
       : r.added.length
-        ? `<form class="intake-note" data-intake-note><input name="note" type="text" autocomplete="off" aria-label="Note for the new references" placeholder="Add a short note (optional)"><button type="submit" class="text-btn">Save note</button></form>`
+        ? `<form class="intake-note" data-intake-note><input name="note" type="text" autocomplete="off" aria-label="Note for the new references" placeholder="Add a short note (optional)"><button type="submit" class="text-btn">Save note${r.added.length > 1 ? ` for all ${r.added.length}` : ""}</button></form>`
         : "";
   // s1: both pictures are named, and a repeated frame can stand as its own.
   const rows = dups
@@ -202,7 +215,7 @@ export function integrityHTML(r?: IntegrityReport | null): string {
   if (r.orphans.length)
     html += `<p>${n(r.orphans.length, "image file isn't", "image files aren't")} in the library. <button type="button" class="text-btn" data-recover="${r.orphans.length}">${r.orphans.length === 1 ? "Add it to the Inbox" : "Add them to the Inbox"}</button></p>`;
   if (r.missingOriginals.length)
-    html += `<p>${n(r.missingOriginals.length, "reference is", "references are")} missing ${r.missingOriginals.length === 1 ? "its image file" : "their image files"}. <button type="button" class="text-btn" data-show-missing>Show them</button></p>`;
+    html += `<p>${n(r.missingOriginals.length, "reference is", "references are")} missing ${r.missingOriginals.length === 1 ? "its image file" : "their image files"}. If you still have the original${r.missingOriginals.length === 1 ? ", add it" : "s, add them"} again: Horus puts ${r.missingOriginals.length === 1 ? "it" : "them"} back in place. <button type="button" class="text-btn" data-show-missing>Show them</button></p>`;
   if (r.taxonomyBackupInvalid) html += `<p>The taxonomy backup (taxonomy.bak.json) is damaged. Horus left it as it is.</p>`;
   return html;
 }
@@ -245,10 +258,13 @@ export function clearOnUndo(root: ParentNode, store: Store): () => void {
 /** Plan 6 D15: "<verb> N of M" with a Cancel text button in `#import-notice`, until `stop()`.
  * The import uses it, and so does "Verify image files…". Cancel calls `onCancel` once. Every
  * `[data-progress-slot]` (the status bar, the empty Library) shows the same line, so dismissing the
- * notice, or another one taking its place, never hides a running import (e11). */
-export function showProgress(root: ParentNode, verb: string, onCancel: () => void): { update(done: number, total: number): void; stop(): void } {
+ * notice, or another one taking its place, never hides a running import (e11). `above`: it stands
+ * above what the notice says, until `stop()`. */
+export function showProgress(root: ParentNode, verb: string, onCancel: () => void, above = false): { update(done: number, total: number): void; stop(): void } {
   const line = `<span data-progress>${esc(verb)}…</span> <button type="button" class="text-btn" data-cancel>Cancel</button>`;
-  noticeIn(root)(`<p class="progress-line">${line}</p>`);
+  const own = `<p class="progress-line">${line}</p>`;
+  if (above) root.querySelector("#import-notice [data-body]")!.insertAdjacentHTML("afterbegin", own);
+  else noticeIn(root)(own);
   const at = [...root.querySelectorAll("[data-progress-slot]")].map((slot) => {
     const el = document.createElement("span");
     el.className = "progress-line";
@@ -256,7 +272,8 @@ export function showProgress(root: ParentNode, verb: string, onCancel: () => voi
     slot.append(el);
     return el;
   });
-  const lines = [root.querySelector("#import-notice .progress-line")!, ...at];
+  const first = root.querySelector("#import-notice .progress-line")!;
+  const lines = [first, ...at];
   const buttons = lines.map((l) => l.querySelector<HTMLButtonElement>("[data-cancel]")!);
   const cancel = () => {
     if (buttons[0].disabled) return;
@@ -271,19 +288,19 @@ export function showProgress(root: ParentNode, verb: string, onCancel: () => voi
     update(done, total) {
       for (const l of lines) l.querySelector("[data-progress]")!.innerHTML = `${esc(verb)} <span class="mono">${done}</span> of <span class="mono">${total}</span>`;
     },
-    stop: () => at.forEach((el) => el.remove()),
+    stop: () => (above ? [first, ...at] : at).forEach((el) => el.remove()),
   };
 }
 
 /** `showProgress` for one intake: listens to `import://progress` until `done()`. `cancelled`:
  * Cancel was clicked, so an intake of several steps stops before its next one (a one-file step can
  * finish before Rust sees the flag). */
-export function importProgress(root: ParentNode, api: Api): { readonly cancelled: boolean; done(): void } {
+export function importProgress(root: ParentNode, api: Api, above = false): { readonly cancelled: boolean; done(): void } {
   let cancelled = false;
   const prog = showProgress(root, "Importing", () => {
     cancelled = true;
     void api.cancelImport().catch(() => {});
-  });
+  }, above);
   const unlisten = api.onImportProgress((p) => prog.update(p.done, p.total));
   return {
     get cancelled() {

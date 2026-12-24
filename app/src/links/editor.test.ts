@@ -152,11 +152,14 @@ describe("mountLinkEditor", () => {
     expect(api.updateLink).toHaveBeenCalledWith("L0", "both wet, both grey");
   });
 
-  it("the combobox omits the focus and references already linked to it", () => {
+  it("the combobox omits the focus and references already linked to it", async () => {
+    api.search = vi.fn(async () => ({ hits: [], techniques: 0, references: ["D", "A", "C"] })); // the app's own search (F10-1)
     mountLinkEditor(host, api, store, { fromRef: "A" });
     const titles = () => [...document.querySelectorAll(".le-opts [role=option]")].map((o) => o.textContent);
     expect(titles()).toEqual(["Pier", "Gulls"]); // not Harbour (A), not Dock (linked)
     type($(".le-q"), "raking"); // matches C's note
+    await flush();
+    expect(api.search).toHaveBeenCalledWith("raking", null);
     expect(titles()).toEqual(["Gulls"]);
   });
 

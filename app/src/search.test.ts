@@ -184,7 +184,7 @@ describe("search", () => {
     };
     mountSearch(document.body, api, hooks, life.signal);
     const input = document.querySelector<HTMLInputElement>("#q")!;
-    for (const q of ["b", "ba", "bac"]) {
+    for (const q of ["ba", "bac", "bach"]) {
       input.value = q;
       input.dispatchEvent(new Event("input"));
       await settle(20);
@@ -195,7 +195,7 @@ describe("search", () => {
     expect(group()!.textContent).toContain("Searching…");
     await settle(200);
     expect(similar).toHaveBeenCalledTimes(1);
-    expect(similar).toHaveBeenCalledWith("bac");
+    expect(similar).toHaveBeenCalledWith("bach");
     expect(group()!.textContent).toContain("Searching…");
     resolve(["x"]);
     await settle(0);
@@ -219,7 +219,7 @@ describe("search", () => {
     };
     mountSearch(document.body, api, hooks, life.signal);
     const input = document.querySelector<HTMLInputElement>("#q")!;
-    input.value = "x";
+    input.value = "xx";
     input.dispatchEvent(new Event("input"));
     await settle(0);
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));

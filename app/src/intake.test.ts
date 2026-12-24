@@ -167,7 +167,7 @@ describe("intake", () => {
     paste(document.body, [{ type: "image/png", file }], { "text/uri-list": "# comment\r\nhttps://ex.org/b.png" });
     await flush();
     await flush();
-    expect(vi.mocked(api.importBytes).mock.calls[0]).toEqual(["pasted.png", expect.any(Uint8Array), { sourceUrl: "https://ex.org/b.png" }]);
+    expect(vi.mocked(api.importBytes).mock.calls[0]).toEqual(["b.png", expect.any(Uint8Array), { sourceUrl: "https://ex.org/b.png" }]); // its address names it (S5-3)
     paste(document.body, [{ type: "image/png", file }], { "text/html": `<img src="javascript:alert(1)">` });
     await flush();
     await flush();
@@ -442,15 +442,15 @@ describe("intake", () => {
 describe("dupRows", () => {
   const rep = (id: string): ImportReport => ({ added: [], duplicates: [["C:/in/x.jpg", id]], skipped: [] });
   it("an existing reference lacking the carried sourceUrl gives merge", () => {
-    expect(dupRows(rep("e"), store, { sourceUrl: "https://ex.org/x.png" })).toEqual([
+    expect(dupRows(rep("e"), store, [{ sourceUrl: "https://ex.org/x.png" }])).toEqual([
       { index: 0, file: "x", existingId: "e", title: "Plate e", action: "merge", fills: ["sourceUrl"], added: false },
     ]);
   });
   it("no metadata gives show", () => {
-    expect(dupRows(rep("e"), store, {})).toEqual([{ index: 0, file: "x", existingId: "e", title: "Plate e", action: "show", fills: [], added: false }]);
+    expect(dupRows(rep("e"), store, [])).toEqual([{ index: 0, file: "x", existingId: "e", title: "Plate e", action: "show", fills: [], added: false }]);
   });
   it("both fields missing gives both fills; a filled field is never overwritten", () => {
-    const meta = { note: "moody", sourceUrl: "https://ex.org/x.png" };
+    const meta = [{ note: "moody", sourceUrl: "https://ex.org/x.png" }];
     expect(dupRows(rep("e"), store, meta)[0].fills).toEqual(["note", "sourceUrl"]);
     store.apply(change([ref("e", { note: "mine" })]));
     expect(dupRows(rep("e"), store, meta)[0].fills).toEqual(["sourceUrl"]);

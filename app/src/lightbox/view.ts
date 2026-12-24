@@ -32,6 +32,9 @@ const pct = (v: number) => `${+(v * 100).toFixed(4)}%`;
 const PAN_STEP = 0.1; // an arrow pan, in 0..1 of the viewport
 const ZOOM_KEYS: Record<string, number> = { "+": 1.25, "=": 1.25, "-": 0.8 };
 const PREVIEW_NOTE = "Showing a preview — this format can't be shown at full size here.";
+/** Every format was readable when it was added: a file that is refused now has gone or changed (S8-5). */
+const BROKEN_NOTE = "The image file is missing or damaged. This is its preview. Add the original again to repair it.";
+const PREPARING = "Preparing the full size…"; // the first look at a very large picture takes seconds (P4-1)
 const TALL = 3; // height ÷ width past which a picture opens at its full width (d8)
 const CLICK = 4; // px: a press that moves less is a click, never a sliver of a region
 const EDGE = 8; // px: this near its edge, a drag resizes the selected region; elsewhere in it, it moves it
@@ -608,14 +611,17 @@ export function openLightbox(
     note.textContent = text;
     note.hidden = !text;
   };
-  const sayPreview = () => sayNote(PREVIEW_NOTE);
+  const slow = setTimeout(() => sayNote(PREPARING), 400);
+  signal.addEventListener("abort", () => clearTimeout(slow));
+  const ready = (text: string) => (clearTimeout(slow), sayNote(text));
+  const sayBroken = () => ready(BROKEN_NOTE);
   void Promise.resolve()
     .then(() => api.lightboxSource(refId))
     .then((s) => {
       if (closed) return;
       // A missing or malformed reply is a refusal too: never a throw, never a blank pane.
-      if (!s || typeof s.path !== "string" || !s.path) return sayPreview();
-      sayNote(noteFor(s));
+      if (!s || typeof s.path !== "string" || !s.path) return sayBroken();
+      if (note.textContent !== PREPARING) sayNote(noteFor(s)); // else that stays until the picture is in
       q(".lb-back").hidden = s.alpha !== true;
       if (s.originalWidth > 0 && s.originalHeight > 0) {
         if (!fit) view.scale *= imgSize.w / s.originalWidth; // the same picture on screen, counted in its true pixels
@@ -624,13 +630,17 @@ export function openLightbox(
         layout();
       }
       const url = api.assetUrl(s.path);
-      if (ref.animated) return void (motion = playIn(img, q(".anim"), api.assetUrl(ref.thumb1024), async () => url));
+      if (ref.animated) return ready(noteFor(s)), void (motion = playIn(img, q(".anim"), api.assetUrl(ref.thumb1024), async () => url));
       const pre = new Image();
-      pre.addEventListener("load", () => void (!closed && img.setAttribute("src", url)), { once: true });
-      pre.addEventListener("error", sayPreview, { once: true }); // e.g. the original gone from disk
+      pre.addEventListener("load", () => {
+        if (closed) return;
+        ready(noteFor(s));
+        img.setAttribute("src", url);
+      }, { once: true });
+      pre.addEventListener("error", sayBroken, { once: true }); // e.g. the original gone from disk
       pre.src = url;
     })
-    .catch(sayPreview); // refused (an unknown or hidden reference, an undecodable file): the thumbnail stays
+    .catch(sayBroken); // refused: the thumbnail stays
   document.body.append(el);
   renderBoxes();
   layout();

@@ -373,7 +373,9 @@ impl Taxonomy {
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         match std::fs::read(path) {
             Ok(current) if serde_json::from_slice::<Taxonomy>(&current).is_ok() => {
-                write_atomic(&dir.join("taxonomy.bak.json"), &current)?;
+                if let Err(e) = write_atomic(&dir.join("taxonomy.bak.json"), &current) {
+                    eprintln!("Horus: taxonomy.bak.json was not updated: {e}"); // as in library.rs
+                }
             }
             Ok(damaged) => keep_damaged(path, &damaged)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

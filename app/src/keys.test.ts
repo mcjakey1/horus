@@ -10,7 +10,7 @@ let off = () => {};
 
 function setup() {
   const api = { undo: vi.fn(async () => undone), redo: vi.fn(async () => redone) } as unknown as Api;
-  const store = { apply: vi.fn() } as unknown as Store;
+  const store = { apply: vi.fn(), subscribe: vi.fn(() => () => {}) } as unknown as Store;
   const notice = vi.fn<(html: string) => void>();
   off = wireUndoKeys(document, api, store, notice);
   return { api, store, notice };

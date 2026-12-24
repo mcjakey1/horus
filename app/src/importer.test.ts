@@ -27,11 +27,13 @@ describe("importer", () => {
         skipped: [
           ["C:/lib/images", { kind: "insideLibrary" }],
           ["C:/in/a.psd", { kind: "unsupported", detail: "unrecognised file type" }],
+          ["C:/in/a.blend", { kind: "unsupported", detail: "unrecognised file type" }],
         ],
       }),
     );
     expect(out).toContain("images already inside the library folder");
-    expect(out).toContain("a.psd not a type Horus reads");
+    expect(out).toContain("a.psd holds no picture Horus can read"); // the name says a type Horus reads (S6-4)
+    expect(out).toContain("a.blend not a type Horus reads");
   });
 
   const many = (n: number, ext: string, skip: Skip): [string, Skip][] => Array.from({ length: n }, (_, i) => [`C:/in/f${i}.${ext}`, skip]);
@@ -55,7 +57,9 @@ describe("importer", () => {
 
   it("a stored file that was gone and came back is said as that, not as a fault", () => {
     const { all } = lines({ duplicates: [["C:/in/a.png", "a"]], warnings: [["C:/in/a.png", "the library's own file was missing and is back in place"]] });
-    expect(all).toEqual(["1 picture in the library had lost its image file. It is back."]);
+    expect(all).toEqual(["1 picture in the library had a missing or changed image file. It is right again."]);
+    const kept = lines({ duplicates: [["C:/in/a.png", "a"]], warnings: [["C:/in/a.png", "the library's own file was changed and is back in place; the changed one is kept as images/abc-changed.png"]] });
+    expect(kept.all).toEqual(["1 picture in the library had a missing or changed image file. It is right again. The changed file is kept beside it, with “-changed” in its name."]);
   });
 
   it("e12 p10: groups skipped files by reason and type, damaged ones first, and folds the list away", () => {

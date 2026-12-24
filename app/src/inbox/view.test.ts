@@ -73,7 +73,7 @@ describe("Inbox", () => {
   it("selecting an item docks the picker for it, in Inbox mode", () => {
     const { openPicker } = setup([ref("a"), ref("b")]);
     tiles()[1].click();
-    expect(openPicker).toHaveBeenLastCalledWith({ refId: "b", inbox: true });
+    expect(openPicker).toHaveBeenLastCalledWith({ refId: "b", inbox: true, onNext: expect.any(Function) });
     expect(picker()?.dataset.ref).toBe("b");
     expect(cur()).toBe("b");
   });

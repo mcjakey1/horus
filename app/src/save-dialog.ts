@@ -1,28 +1,66 @@
 // The window's close was stopped because the final save failed (B5, Review Focus 2). Rust
 // keeps the window open; this asks what to do. Styled with the first-run sheet's classes.
 import type { Api } from "./api";
+import { askFirst } from "./confirm";
 import { esc } from "./esc";
+
+type Field = HTMLInputElement | HTMLTextAreaElement;
+const FIELDS = 'textarea, input[type="text"], input:not([type])';
+/** They save when they lose the keyboard. */
+const SAVES_ITSELF = ".insp-field, .bd-rename";
+/** Fields with something typed in them that is saved nowhere yet. A search, or the name of a board
+ * that is still to be made, is no loss. */
+function typed(): Field[] {
+  const plain = (s: string) => s.replace(/[\r\n]/g, ""); // a field rewrites line breaks by itself
+  const all = [...document.querySelectorAll<Field>(FIELDS)];
+  return all.filter((f) => plain(f.value) !== plain(f.defaultValue) && !f.matches(".le-q, .bm-name, .bd-new-name"));
+}
+const WAITING = "Horus closes as soon as it has finished copying your pictures.";
 
 /** A failed background save is shown at once, not only at close (SPEC §9, §11); the next good save
  * clears it. Only our own notice is cleared: an import summary shown since stays. A close that
- * waits for a running import says so (I1). */
+ * waits for a running import or export says so (I1), in first run too (S1-2), and one that would
+ * lose typed words asks (E8-1). */
 export function wireSaveStatus(root: HTMLElement, api: Api): () => void {
   const notice = root.querySelector<HTMLElement>("#import-notice")!;
   const body = notice.querySelector<HTMLElement>("[data-body]")!;
   const offs: (() => void)[] = [];
   let gone = false;
   const keep = (u: () => void) => (gone ? u() : offs.push(u));
-  void api
-    .onCloseWaiting(() => {
-      body.innerHTML = `<p data-close-waiting>Finishing the import before closing.</p>`;
+  let told = false; // what Rust knows about typed words
+  const tell = (on: boolean) => ((told = on), void api.setTyping(on).catch(() => {}));
+  // Only typing sets it. A field that went away is noticed at the close, before the question.
+  const onInput = () => {
+    const now = typed().length > 0;
+    if (now !== told) tell(now);
+  };
+  document.addEventListener("input", onInput);
+  offs.push(() => document.removeEventListener("input", onInput));
+  let asking = false;
+  async function onWaiting() {
+    if (asking) return;
+    asking = true;
+    const at = document.activeElement as HTMLElement | null;
+    if (at?.matches(FIELDS)) at.blur();
+    for (let i = 0; i < 20 && typed().some((f) => f.matches(SAVES_ITSELF)); i++) await new Promise((r) => setTimeout(r, 50));
+    const close = !typed().length || (await askFirst({ title: "Close Horus without saving what you typed?", body: "It is not saved yet.", ok: "Close without saving", no: "Keep writing", final: true }));
+    asking = false;
+    if (at?.isConnected) at.focus();
+    if (!close) return void api.stayOpen().catch(() => {});
+    const first = root.querySelector<HTMLElement>("#fr-status");
+    if (first) first.textContent = WAITING;
+    else {
+      body.innerHTML = `<p data-close-waiting>${WAITING}</p>`;
       notice.hidden = false;
-    })
-    .then(keep);
+    }
+    tell(false); // with nothing else to wait for, the window closes now
+  }
+  void api.onCloseWaiting(() => void onWaiting()).then(keep);
   void api
     .onSaveStatus((s) => {
       if (!s.ok) {
         const reason = (s.message ?? "an unknown error").replace(/\.$/, "");
-        body.innerHTML = `<p data-save-failed>Couldn't save your last changes: ${esc(reason)}. Horus will try again with your next change, and before it closes.</p>`;
+        body.innerHTML = `<p data-save-failed>Couldn't save your last changes: ${esc(reason)}. Horus tries again every few seconds, and before it closes.</p>`;
         notice.hidden = false;
       } else if (body.querySelector("[data-save-failed]")) {
         body.innerHTML = "";

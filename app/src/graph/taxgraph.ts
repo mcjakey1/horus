@@ -15,6 +15,12 @@ export type Via = { techId: string; branchId: string; region?: Region; state: "f
 /** op→branches, branch→techs, tech→refs. Every node has an entry, possibly empty. */
 export type TaxGraph = { nodes: Map<string, TaxNode>; children: Map<string, string[]> };
 
+/** The branch a path to `n` goes through: the one `came` accepts, when `n` lies under it; else its first (F8-3). */
+export function branchOf(n: TaxNode | undefined, came: (branchId: string) => boolean): string | undefined {
+  const all = n?.kind === "branch" ? [n.branchId] : n?.kind === "tech" ? n.parents : n?.kind === "ref" ? n.vias.map((v) => v.branchId) : [];
+  return all.find(came) ?? all[0];
+}
+
 /** What the artist calls it: an operation by its plain words, a picture by its title. */
 export function nameOf({ tax, refs }: Snapshot, n: TaxNode): string {
   if (n.kind === "op") return opLabel(tax, n.opId).plain;

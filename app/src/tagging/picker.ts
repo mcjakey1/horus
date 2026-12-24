@@ -603,6 +603,11 @@ export function mountPicker(
   });
 
 
+  // What the keyboard is on never stops under the bar, however high it has grown (E1-5).
+  const bar = el.querySelector<HTMLElement>(".pk-bar")!;
+  const barSize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => el.style.setProperty("--bar", `${bar.offsetHeight + 8}px`)) : null;
+  barSize?.observe(bar);
+
   const unsubscribe = store.subscribe((c) => {
     if (c.reset) demoCache.delete(api); // technique ids resolve against the new library's taxonomy
     if (!store.refs.has(opts.refId)) return close();
@@ -625,6 +630,7 @@ export function mountPicker(
     if (S.closed) return;
     S.closed = true;
     unsubscribe();
+    barSize?.disconnect();
     const hadFocus = el.contains(document.activeElement);
     el.remove();
     if (hadFocus && opener?.isConnected) opener.focus(); // back where the artist opened it from

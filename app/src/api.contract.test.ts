@@ -76,6 +76,8 @@ const rows: [keyof Api, string, string[], (a: Api) => Promise<unknown>][] = [
   ["addRepeats", "add_repeats", ["items"], (a) => a.addRepeats([{ refId: "r", title: "t" }])],
   ["moveRegion", "move_region", ["refId", "region", "tagIds"], (a) => a.moveRegion("r", ["t"], { x: 0, y: 0, w: 1, h: 1 })],
   ["showMenu", "show_menu", ["on"], (a) => a.showMenu(false)],
+  ["setTyping", "set_typing", ["on"], (a) => a.setTyping(true)],
+  ["stayOpen", "stay_open", [], (a) => a.stayOpen()],
   ["cropReference", "crop_reference", ["refId", "region", "title"], (a) => a.cropReference("r", { x: 0, y: 0, w: 1, h: 1 }, "t")],
   ["findDuplicates", "find_duplicates", [], (a) => a.findDuplicates()],
   ["mergeReferences", "merge_references", ["dropIds", "keepId"], (a) => a.mergeReferences("a", ["b"])],

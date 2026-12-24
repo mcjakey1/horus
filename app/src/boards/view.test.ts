@@ -223,7 +223,8 @@ describe("mountBoards", () => {
     await flush();
     expect(api.deleteBoard).toHaveBeenCalledWith("h");
     expect($("#board-scope").textContent).toBe("Board removed — showing all references");
-    expect($(".bd-name").textContent).toBe("Ships"); // the next board is shown
+    expect(document.querySelector(".bd-name")).toBeNull(); // another client's board never opens by itself (P10-3)
+    expect($(".bd-choose").hidden).toBe(false);
   });
 
   describe("export", () => {

@@ -6,6 +6,7 @@
 use crate::commands::library_error;
 use crate::library::{self, Library, LibraryError, Writer};
 use crate::taxonomy::Taxonomy;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +15,9 @@ use std::time::{Duration, Instant};
 pub const SAVE_DEBOUNCE_MS: u64 = 500;
 /// Tagging at speed leaves no quiet spell: then the save comes this long after the first edit.
 const LONGEST_WAIT: Duration = Duration::from_secs(3);
+/// A failed save is tried again after this long, or with the next edit: a sync program lets go of
+/// the file, a drive comes back (O10-2).
+const RETRY: Duration = Duration::from_secs(5);
 
 /// What is waiting to be saved, and since when. Pure: the caller passes the clock.
 pub struct Debounce {
@@ -22,8 +26,8 @@ pub struct Debounce {
     touched: Option<(Instant, Instant)>,
     dirty_library: bool,
     dirty_taxonomy: bool,
-    /// The last flush failed: wait for the next edit instead of retrying in a loop.
-    failed: bool,
+    /// When the last flush failed, until the next edit.
+    failed: Option<Instant>,
     /// A background save took the library's edits and has not got them on disk (yet).
     writing: Arc<AtomicBool>,
 }
@@ -35,22 +39,28 @@ impl Debounce {
             touched: None,
             dirty_library: false,
             dirty_taxonomy: false,
-            failed: false,
+            failed: None,
             writing: Arc::default(),
         }
     }
 
     /// An edit happened. Also clears `failed`, so a new edit retries a failed save.
     pub fn touch(&mut self, now: Instant, library: bool, taxonomy: bool) {
-        let first = self.touched.filter(|_| self.waiting());
+        let waiting = self.dirty() && self.failed.is_none();
+        let first = self.touched.filter(|_| waiting);
         self.touched = Some((first.map_or(now, |(first, _)| first), now));
         self.dirty_library |= library;
         self.dirty_taxonomy |= taxonomy;
-        self.failed = false;
+        self.failed = None;
     }
 
-    fn waiting(&self) -> bool {
-        (self.dirty_library || self.dirty_taxonomy) && !self.failed
+    fn dirty(&self) -> bool {
+        self.dirty_library || self.dirty_taxonomy
+    }
+
+    /// The save that is due now is another try at one that failed, with no edit since.
+    pub fn retrying(&self) -> bool {
+        self.dirty() && self.failed.is_some()
     }
 
     pub fn due(&self, now: Instant) -> bool {
@@ -59,8 +69,11 @@ impl Debounce {
 
     /// When `due` turns true, for the saver thread's `Condvar` timeout. `None` when idle.
     pub fn deadline(&self) -> Option<Instant> {
-        let (first, last) = self.touched.filter(|_| self.waiting())?;
-        Some((last + self.delay).min(first + LONGEST_WAIT))
+        let (first, last) = self.touched.filter(|_| self.dirty())?;
+        Some(match self.failed {
+            Some(at) => at + RETRY,
+            None => (last + self.delay).min(first + LONGEST_WAIT),
+        })
     }
 
     /// Returns and clears the dirty flags, as `(library, taxonomy)`.
@@ -71,11 +84,11 @@ impl Debounce {
         flags
     }
 
-    /// Re-marks what a failed save did not write, and holds until the next `touch`.
+    /// Re-marks what a failed save did not write, for another try.
     pub fn restore(&mut self, library: bool, taxonomy: bool) {
         self.dirty_library |= library;
         self.dirty_taxonomy |= taxonomy;
-        self.failed = true;
+        self.failed = Some(Instant::now());
     }
 
     /// Waits for a background save that is under way, and takes back what it could not save.
@@ -97,13 +110,10 @@ impl Debounce {
 }
 
 /// Saves what is dirty: taxonomy.json first, so after an addition a failed library.json save
-/// can only leave an unused technique behind. After a removal (a delete or a re-key, R16) no
-/// order is safe: a failed library.json save, or "Quit without saving", can leave tags on disk
-/// naming a technique or branch taxonomy.json no longer has. Plan 3 accepts these dangling ids:
-/// they are kept (SPEC §9), the UI shows the id and a neutral ink, and Plan 6's integrity check
-/// reports them. Never writes
-/// taxonomy.json when `!tax_writable` (the read-only seed fallback). On `Err` the unsaved parts
-/// stay dirty, and `d` waits for the next edit. Errors are worded as `library_error` words them.
+/// can only leave an unused technique behind. After a removal library.json is first, so no tag on
+/// disk names a technique that taxonomy.json no longer has (O10-3); a re-key (R16) removes too.
+/// Never writes taxonomy.json when `!tax_writable` (the read-only seed fallback). On `Err` the
+/// unsaved parts stay dirty, for another try. Errors are worded as `library_error` words them.
 pub fn flush(
     lib: &mut Library,
     tax: &Taxonomy,
@@ -111,15 +121,39 @@ pub fn flush(
     d: &mut Debounce,
 ) -> Result<(), String> {
     d.settle();
+    if library_first(lib, tax, tax_writable, d) {
+        save_library(lib, d)?;
+        d.clear_library();
+    }
     if flush_taxonomy(lib, tax, tax_writable, d)? {
-        if let Err(e) = lib.save() {
-            d.restore(true, false);
-            return Err(library_error(e));
-        }
-        // library.json is good again, so the "opened from the backup" warning no longer applies.
-        lib.recovered_from_backup = false;
+        save_library(lib, d)?;
     }
     Ok(())
+}
+
+fn save_library(lib: &mut Library, d: &mut Debounce) -> Result<(), String> {
+    if let Err(e) = lib.save() {
+        d.restore(true, false);
+        return Err(library_error(e));
+    }
+    // library.json is good again, so the "opened from the backup" warning no longer applies.
+    lib.recovered_from_backup = false;
+    Ok(())
+}
+
+/// Both files are to be saved, and taxonomy.json still names something that `tax` has no more.
+fn library_first(lib: &Library, tax: &Taxonomy, tax_writable: bool, d: &Debounce) -> bool {
+    fn ids(t: &Taxonomy) -> HashSet<&str> {
+        let operations = t.operations.iter().map(|x| x.id.as_str());
+        let branches = t.branches.iter().map(|x| x.id.as_str());
+        let techniques = t.techniques.iter().map(|x| x.id.as_str());
+        operations.chain(branches).chain(techniques).collect()
+    }
+    d.dirty_library
+        && d.dirty_taxonomy
+        && tax_writable
+        && Taxonomy::load(&lib.root.join("taxonomy.json"))
+            .is_ok_and(|old| !ids(&old).is_subset(&ids(tax)))
 }
 
 /// The first half of a save; `true` when library.json is to be written next.
@@ -156,12 +190,15 @@ pub struct Write {
 /// `library_dirty` wait for it and count the edits as unsaved, so a close, an import or another
 /// library never misses them.
 pub fn begin(
-    lib: &Library,
+    lib: &mut Library,
     tax: &Taxonomy,
     tax_writable: bool,
     d: &mut Debounce,
 ) -> Result<Option<Write>, String> {
     d.settle();
+    if library_first(lib, tax, tax_writable, d) {
+        return flush(lib, tax, tax_writable, d).map(|()| None);
+    }
     if !flush_taxonomy(lib, tax, tax_writable, d)? {
         return Ok(None);
     }
@@ -193,7 +230,9 @@ pub fn failed(d: &mut Debounce) -> bool {
     if d.writing.swap(false, Ordering::SeqCst) {
         let newer = d.deadline().is_some();
         d.restore(true, false);
-        d.failed = !newer;
+        if newer {
+            d.failed = None;
+        }
     }
     d.dirty_library
 }
@@ -266,15 +305,17 @@ mod tests {
     }
 
     #[test]
-    fn failed_flush_waits_for_touch() {
+    fn failed_flush_waits_for_touch_or_a_few_seconds() {
         let t0 = Instant::now();
         let mut d = Debounce::new(500 * MS);
         d.touch(t0, true, false);
         let (l, t) = d.take();
+        assert!(!d.retrying());
         d.restore(l, t);
-        assert!(!d.due(t0 + 1_000_000 * MS), "a failed save must not spin");
-        assert_eq!(d.deadline(), None);
+        assert!(!d.due(t0 + 4_900 * MS), "a failed save must not spin");
+        assert!(d.retrying() && d.due(t0 + RETRY + 1_000 * MS));
         d.touch(t0 + 2_000 * MS, false, false);
+        assert!(!d.retrying());
         assert!(d.due(t0 + 2_500 * MS));
         assert_eq!(d.take(), (true, false));
     }
@@ -333,7 +374,7 @@ mod tests {
         let mut d = Debounce::new(500 * MS);
         board(&mut lib, "a");
         d.touch(Instant::now(), true, false);
-        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        let write = begin(&mut lib, &tax, true, &mut d).unwrap().unwrap();
         assert_eq!(d.deadline(), None);
         board(&mut lib, "b"); // an edit while the first is being written
         d.touch(Instant::now(), true, false);
@@ -354,7 +395,7 @@ mod tests {
         let mut d = Debounce::new(500 * MS);
         board(&mut lib, "a");
         d.touch(Instant::now(), true, false);
-        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        let write = begin(&mut lib, &tax, true, &mut d).unwrap().unwrap();
         assert!(write.run().is_err());
         assert!(d.library_dirty(), "still to be saved");
         assert!(flush(&mut lib, &tax, true, &mut d).is_err());
@@ -363,20 +404,20 @@ mod tests {
         flush(&mut lib, &tax, true, &mut d).unwrap();
         assert!(!failed(&mut d), "saved meanwhile");
         assert_eq!(note(&lib), 1);
-        // Seen to by the saver itself: held until the next edit, not lost.
+        // Seen to by the saver itself: held for another try, not lost.
         fs::create_dir(&blocked).unwrap();
         d.touch(Instant::now(), true, false);
-        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        let write = begin(&mut lib, &tax, true, &mut d).unwrap().unwrap();
         assert!(write.run().is_err());
         assert!(failed(&mut d));
-        assert_eq!(d.deadline(), None);
+        assert!(d.retrying());
         // An edit during the write that fails is a new edit: it tries again.
         d.touch(Instant::now(), true, false);
-        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        let write = begin(&mut lib, &tax, true, &mut d).unwrap().unwrap();
         d.touch(Instant::now(), true, false);
         assert!(write.run().is_err());
         assert!(failed(&mut d));
-        assert!(d.deadline().is_some());
+        assert!(d.deadline().is_some() && !d.retrying());
         assert_eq!(d.take(), (true, false));
     }
 
@@ -393,7 +434,7 @@ mod tests {
             err.starts_with("Could not read or write the library") && !err.contains("I/O error"),
             "{err}"
         );
-        assert!(!d.due(t0 + 10_000 * MS)); // held until the next touch
+        assert!(!d.due(t0 + 4_000 * MS)); // held for a moment
         // taxonomy.json was saved first (ruling 3), so only the library stays dirty.
         assert_eq!(d.take(), (true, false));
     }
@@ -414,6 +455,26 @@ mod tests {
         // No tags on disk that point at a technique taxonomy.json lacks.
         assert_eq!(fs::read(&lib_path).unwrap(), before);
         assert_eq!(d.take(), (true, true));
+    }
+
+    /// O10-3: a technique is gone and its tags are on another one.
+    #[test]
+    fn after_a_removal_the_library_saves_first() {
+        let (dir, mut lib, tax) = open();
+        let tax_path = dir.path().join("taxonomy.json");
+        changed(&tax).save(&tax_path).unwrap(); // `tax` has one technique less
+        let before = fs::read(&tax_path).unwrap();
+        let blocked = dir.path().join("library.json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        let mut d = Debounce::new(500 * MS);
+        d.touch(Instant::now(), true, true);
+        assert!(begin(&mut lib, &tax, true, &mut d).is_err());
+        assert!(flush(&mut lib, &tax, true, &mut d).is_err());
+        assert_eq!(fs::read(&tax_path).unwrap(), before, "the technique stays");
+        fs::remove_dir(&blocked).unwrap();
+        assert!(begin(&mut lib, &tax, true, &mut d).unwrap().is_none());
+        assert_ne!(fs::read(&tax_path).unwrap(), before);
+        assert_eq!(d.take(), (false, false));
     }
 
     #[test]

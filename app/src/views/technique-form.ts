@@ -3,7 +3,7 @@
 import type { Api } from "../api";
 import { sayError } from "./move-tags";
 
-export function mountTechniqueForm(host: HTMLElement, api: Api, branchId: string): void {
+export function mountTechniqueForm(host: HTMLElement, api: Api, branchId: string, close = () => host.replaceChildren()): void {
   // Branch ids are `<operation>.<domain>` and both are slugs ([a-z0-9-]): the first dot splits them.
   const dot = branchId.indexOf(".");
   const operationId = branchId.slice(0, dot);
@@ -17,7 +17,7 @@ export function mountTechniqueForm(host: HTMLElement, api: Api, branchId: string
   const form = host.querySelector<HTMLFormElement>("form")!;
   const err = form.querySelector<HTMLElement>(".insp-err")!;
   form.querySelector<HTMLInputElement>('[name="name"]')!.focus();
-  form.querySelector(".tx-cancel")!.addEventListener("click", () => host.replaceChildren());
+  form.querySelector(".tx-cancel")!.addEventListener("click", close);
   let busy = false;
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -28,7 +28,7 @@ export function mountTechniqueForm(host: HTMLElement, api: Api, branchId: string
     busy = true;
     // C17: one argument; the wrapper sends `tag: null`.
     api.addTechnique({ name, description, operationId, domainId }).then(
-      () => host.replaceChildren(),
+      close,
       (x) => {
         busy = false;
         err.textContent = sayError(x);

@@ -39,6 +39,15 @@ export type Store = {
   inbox(): Reference[];
 };
 
+/** The names of the boards `ids` are on. Under "Show only this board" the others are only counted: a
+ * name may be another client's (P10-6). */
+export function boardsOf(store: Store, ids: Iterable<string>): string[] {
+  const of = new Set(ids);
+  const on = store.boards.filter((b) => b.referenceIds.some((id) => of.has(id)));
+  const named = on.filter((b) => store.scope === null || b.id === store.scope).map((b) => b.name), rest = on.length - named.length;
+  return rest ? [...named, rest === 1 ? "1 other board" : `${rest} other boards`] : named;
+}
+
 export function createStore(view: LibraryView, tax: Taxonomy): Store {
   const subs = new Set<(c: StoreEvent) => void>();
   const emit = (c: StoreEvent) => subs.forEach((fn) => fn(c));

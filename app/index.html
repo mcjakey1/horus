@@ -34,18 +34,20 @@
   </button>
 </header>
 
+<h1 class="sr-only" id="view-name">Reference</h1>
+
 <section class="record" aria-label="Path">
   <div class="cell" data-level="op"><span class="k">01 Operation</span><span class="v serif" data-v></span></div>
   <div class="cell" data-level="domain"><span class="k">02 Domain</span><span class="v" data-v></span></div>
   <div class="cell" data-level="tech"><span class="k">03 Technique</span><span class="v serif" data-v></span></div>
   <div class="cell" data-level="ref"><span class="k">04 Reference <span class="ref-id mono" id="ref-id"></span></span><span class="v serif italic" data-v></span></div>
-  <button class="back" id="back" disabled aria-label="Back to previous reference">
+  <button class="back" id="back" disabled>
     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
     <span id="back-label">Back</span>
   </button>
 </section>
 
-<main class="work">
+<main class="work" aria-label="Reference">
   <section class="lab" id="lab" aria-label="Specimen">
     <figure class="specimen" id="specimen" tabindex="-1">
       <div class="plate" id="plate"></div>
@@ -66,11 +68,11 @@
   </aside>
 </main>
 
-<section class="inbox" id="inbox" aria-label="Library"></section>
-<section class="graph-host" data-view-host="tree"></section>
-<section class="graph-host" data-view-host="galaxy"></section>
-<section class="graph-host" data-view-host="radial"></section>
-<section class="graph-host" data-view-host="boards" aria-label="Boards"></section>
+<main class="inbox" id="inbox" aria-label="Library"></main>
+<main class="graph-host" data-view-host="tree" aria-label="Tree"></main>
+<main class="graph-host" data-view-host="galaxy" aria-label="Galaxy"></main>
+<main class="graph-host" data-view-host="radial" aria-label="Radial"></main>
+<main class="graph-host" data-view-host="boards" aria-label="Boards"></main>
 
 <footer class="status">
   <span class="mono" id="lib-count"></span>

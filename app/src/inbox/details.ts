@@ -38,7 +38,7 @@ export function openBulkDetails(refs: Reference[], api: Api, store: Pick<Store, 
       ${FIELDS.map(([k, label]) => {
         const attrs = `id="bd-${k}" name="${k}"${was[k] === null ? ` placeholder="Several values"` : ""}`;
         const input = k === "note" || k === "credit" ? `<textarea ${attrs} rows="3">${esc(was[k] ?? "")}</textarea>` : `<input ${attrs} type="text" value="${esc(was[k] ?? "")}">`;
-        const clear = was[k] === null ? `<button type="button" class="text-btn dt-clear" data-clear="${k}" aria-pressed="false" aria-label="Clear ${label} on all ${refs.length}">Clear on all ${refs.length}</button>` : "";
+        const clear = was[k] === null ? `<button type="button" class="text-btn dt-clear" data-clear="${k}" aria-pressed="false" aria-label="Clear on all ${refs.length}: ${label}">Clear on all ${refs.length}</button>` : "";
         return `<div class="dt-row"><label for="bd-${k}">${label}</label>${input}${clear}</div>`;
       }).join("")}
       <p class="dt-err" role="status" hidden></p>

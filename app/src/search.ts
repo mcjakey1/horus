@@ -10,6 +10,8 @@ export type SearchHooks = {
   techniqueName(id: string): string;
   operationLabel(id: string): { name: string; plain: string; color: string };
   referenceTitle(id: string): string | undefined;
+  /** The address of its small picture. */
+  thumb?(id: string): string;
   onTechnique(id: string): void;
   onReference(id: string): void;
   /** The board the views are scoped to: only its pictures are searched. */
@@ -19,6 +21,8 @@ export type SearchHooks = {
   /** Plan 5 option B: reference ids that look like the words, best first. Absent while Find
    * similar is off (read on every keystroke, so it can come and go). */
   similar?: (q: string) => Promise<string[]>;
+  /** While Find similar has not looked at every picture yet: "14 of 50 pictures". */
+  soFar?(): string | null;
 };
 
 /** R16: option B runs the text encoder, so it waits for a pause in typing; option A never waits. */
@@ -80,8 +84,11 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
       return `<li role="option" id="opt-${k}" data-t="${esc(h.id)}" aria-selected="false"><span class="sw" data-css="background:${op.color}"></span><span><b class="serif">${esc(hooks.techniqueName(h.id))}</b><small>${esc(op.plain)} · ${esc(op.name)}</small></span><span class="n">${h.count}</span></li>`;
     }
     const why = hooks.matchedIn?.(h.id, h.field, searched()) || "reference";
-    return `<li role="option" id="opt-${k}" data-r="${esc(h.id)}" aria-selected="false"><span class="sw sw-ref"></span><span><b class="serif" title="${esc(hooks.referenceTitle(h.id) ?? h.id)}">${esc(hooks.referenceTitle(h.id) ?? h.id)}</b><small>${esc(why)}</small></span><span></span></li>`;
+    return `<li role="option" id="opt-${k}" data-r="${esc(h.id)}" aria-selected="false">${look(h.id)}<span><b class="serif" title="${esc(hooks.referenceTitle(h.id) ?? h.id)}">${esc(hooks.referenceTitle(h.id) ?? h.id)}</b><small>${esc(why)}</small></span><span></span></li>`;
   }
+
+  /** A picture is known by its look, not by its name (F6-2). */
+  const look = (id: string) => (hooks.thumb ? `<img class="q-thumb" src="${esc(hooks.thumb(id))}" alt="" loading="lazy">` : `<span></span>`);
 
   const note = (text: string) => `<li class="q-note" role="presentation">${esc(text)}</li>`;
   const pictures = (n: number) => (n === 1 ? "1 picture" : `${n} pictures`);
@@ -122,8 +129,10 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
     else {
       const ids = similar.ids.filter((id) => hooks.referenceTitle(id) !== undefined).slice(0, SIMILAR_ROWS);
       count = ids.length;
-      const rows = ids.map((id, k) => `<li role="option" id="opt-s${k}" class="sim-opt" data-r="${esc(id)}" aria-selected="false"><span class="sw sw-ref"></span><span><b class="serif" title="${esc(hooks.referenceTitle(id)!)}">${esc(hooks.referenceTitle(id)!)}</b><small>reference · looks alike</small></span><span></span></li>`);
-      body = rows.join("") || `<li class="sim-note" role="presentation">Nothing in this library looks like that yet.</li>`;
+      const rows = ids.map((id, k) => `<li role="option" id="opt-s${k}" class="sim-opt" data-r="${esc(id)}" aria-selected="false">${look(id)}<span><b class="serif" title="${esc(hooks.referenceTitle(id)!)}">${esc(hooks.referenceTitle(id)!)}</b><small>reference · looks alike</small></span><span></span></li>`);
+      const soFar = hooks.soFar?.(); // F6-1: no answer about the whole library yet
+      body = rows.join("") || (soFar ? "" : `<li class="sim-note" role="presentation">Nothing in this library looks like that yet.</li>`);
+      if (soFar) body += `<li class="sim-note" role="presentation">Horus has looked at ${esc(soFar)} so far${rows.length ? "" : " and found none like that"}.</li>`;
     }
     if (count !== null) announce(count === 1 ? "1 looks similar" : `${count} look similar`);
     // decision 3: the hint is about words, so a dropped image's group goes without it.
@@ -247,6 +256,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
       move(e.key === "ArrowDown" ? 1 : -1);
     }
     if (e.key === "Enter") {
+      if (ul.hidden && !stale) return void render(); // the same (F3-2)
       asked = stale;
       choose(selected());
     }
@@ -254,6 +264,9 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
       clear();
       input.blur();
     }
+  }, { signal });
+  input.addEventListener("click", () => {
+    if (ul.hidden && !stale) void render();
   }, { signal });
   // The list covers the page, so it closes once the keyboard is elsewhere in it (F3-1). Another
   // program's window in front leaves the box its keyboard: then the list stays.

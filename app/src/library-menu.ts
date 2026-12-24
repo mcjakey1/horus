@@ -10,6 +10,11 @@ import type { Store } from "./store";
 
 export const SEEDING = "Creating the library and importing the demo set. This can take a minute.";
 
+/** A folder with other files in it gets a library folder of its own inside. Only Rust looks into the
+ * folder, so this is said afterwards (S2-1). `picked`: what the artist chose. */
+export const ownFolder = (picked: string, root: string) =>
+  root.length > picked.length + 1 ? `<p>“${esc(fileName(picked))}” has other files in it, so your library is in a folder of its own inside it: “${esc(fileName(root))}”.</p>` : "";
+
 export function mountLibraryMenu(
   button: HTMLButtonElement,
   api: Api,
@@ -56,8 +61,9 @@ export function mountLibraryMenu(
     form.inert = on;
     if (!on) status.textContent = "";
   };
-  /** `say(false)` while an import still runs, `say(true)` once the switch itself does. */
-  async function switchTo(open: () => Promise<LibraryView>, say: (now: boolean) => void) {
+  /** `say(false)` while an import still runs, `say(true)` once the switch itself does. `made`: the
+   * folder chosen for a new library. */
+  async function switchTo(open: () => Promise<LibraryView>, say: (now: boolean) => void, made?: string) {
     if (busy) return;
     lock(true);
     say(!intake.busy());
@@ -66,6 +72,8 @@ export function mountLibraryMenu(
         say(true);
         const view = await open();
         store.reset(view, await api.getTaxonomy()); // the views show view.warning, if any
+        const own = made && ownFolder(made, view.root);
+        if (own) notice(own);
       });
       lock(false);
       show(false);
@@ -76,7 +84,8 @@ export function mountLibraryMenu(
     if (document.activeElement === document.body) button.focus(); // locking took the keyboard away
   }
 
-  const onButton = () => {
+  const onButton = (e: MouseEvent) => {
+    if (e.detail > 1) return; // a double-click opens it, and leaves it open (E10-6)
     show(menu.hidden !== false); // closed (hidden may also read "until-found")
     if (!menu.hidden) items.querySelector<HTMLElement>("button")?.focus();
   };
@@ -107,7 +116,7 @@ export function mountLibraryMenu(
     if (!path) return;
     void switchTo(() => api.createLibrary(path, demo), (now) => {
       status.textContent = !now ? "The new library is made when the import is done." : demo ? SEEDING : "Creating the library…";
-    });
+    }, path);
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") {

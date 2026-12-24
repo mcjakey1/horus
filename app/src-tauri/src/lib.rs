@@ -109,6 +109,7 @@ pub fn run() {
             // (tauri.conf.json), so it is never seen to jump.
             if let Some(w) = app.get_webview_window("main") {
                 let st = app.state::<commands::AppState>();
+                place::dress(&w, commands::theme(&st));
                 let placed = place::open_at(&w.as_ref().window(), commands::last_place(&st));
                 *st.place.lock().unwrap_or_else(PoisonError::into_inner) = placed;
             }

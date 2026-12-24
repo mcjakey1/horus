@@ -11,7 +11,7 @@ import { layoutRadial } from "../graph/layout-radial";
 import type { Placed } from "../graph/layout-tree";
 import { canvasKeys, move } from "../graph/navigate";
 import { createScene } from "../graph/scene";
-import { buildTaxGraph, nameOf, type TaxGraph, type Via } from "../graph/taxgraph";
+import { branchOf, buildTaxGraph, nameOf, type TaxGraph, type Via } from "../graph/taxgraph";
 import { opInk } from "../ops";
 import type { ViewHandle } from "../views";
 import { renderInspector, selectionOf } from "./inspector";
@@ -177,6 +177,7 @@ export function mountRadial(
       select: (x) => select(x?.id ?? null),
       assetUrl: (p) => deps.api.assetUrl(p),
       centreOp: op,
+      branch: branchOf(sel ? l.g.nodes.get(sel) : undefined, (b) => l.here.has(b)),
     });
     if (!scene) return;
     const ink = opInk(s.tax, op).base;

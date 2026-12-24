@@ -9,7 +9,7 @@ import { clipLabel, mountCanvasOrFallback, type Scene, type SceneEdge, type Scen
 import { blockTech, labelRows, layoutTree, type Placed } from "../graph/layout-tree";
 import { canvasKeys, move } from "../graph/navigate";
 import { createScene } from "../graph/scene";
-import { buildTaxGraph, nameOf, type TaxGraph, type TaxNode } from "../graph/taxgraph";
+import { branchOf, buildTaxGraph, nameOf, type TaxGraph, type TaxNode } from "../graph/taxgraph";
 import { opInk } from "../ops";
 import type { ViewHandle } from "../views";
 import { renderInspector, sayError, selectionOf } from "./inspector";
@@ -71,21 +71,15 @@ function oneBranch(g: TaxGraph, branch: string, inScope: (refId: string) => bool
   return out;
 }
 
-/** The selection's path: its operation, branch, technique and reference node ids. */
-function pathOf(g: TaxGraph, sel: string | null): { op: string | null; ids: Set<string> } {
+/** The selection's path: its operation, branch (`came`, when it lies there), technique and reference node ids. */
+function pathOf(g: TaxGraph, sel: string | null, came?: string): { op: string | null; ids: Set<string> } {
   const ids = new Set<string>();
   const n = sel ? g.nodes.get(sel) : undefined;
   if (!n) return { op: null, ids };
   ids.add(n.id);
   if (n.kind === "op") return { op: n.opId, ids };
-  let branch: string | undefined;
-  if (n.kind === "branch") branch = n.id;
-  else if (n.kind === "tech") branch = n.parents[0] && `br:${n.parents[0]}`; // the first parent, as ↑ goes
-  else {
-    ids.add(`tech:${n.via.techId}`);
-    branch = `br:${n.via.branchId}`;
-  }
-  const b = branch ? g.nodes.get(branch) : undefined;
+  if (n.kind === "ref") ids.add(`tech:${n.via.techId}`);
+  const b = g.nodes.get(`br:${branchOf(n, (x) => x === came)}`); // as ↑ goes
   if (b?.kind !== "branch") return { op: null, ids };
   ids.add(b.id).add(`op:${b.opId}`);
   return { op: b.opId, ids };
@@ -118,6 +112,7 @@ export function mountTree(
   let scene: Scene | null = null;
   let dead = false;
   let sel: string | null = null;
+  let came: string | undefined; // the branch the selected path goes through (F8-3)
   let zoomed: string | null = null; // the one branch drawn, chosen in the side panel; null is the whole tree
   let fitted: string | null = null; // the `zoomed` the camera last fitted
   let g: TaxGraph = buildTaxGraph(data.get());
@@ -163,12 +158,14 @@ export function mountTree(
       apply: deps.apply,
       notice: deps.notice,
       focusCanvas: () => stage.querySelector("canvas")?.focus(),
+      branch: came,
     });
+    allBtn.hidden = !!zoomed; // one branch on its own draws a few pictures of each, whatever this says
     if (!scene) return;
     const view = (drawn = zoomed && g.nodes.has(zoomed) ? oneBranch(g, zoomed, s.inScope) : g);
     const placed = view === g ? layoutTree(g) : layoutBranch(view);
     const rows = labelRows(view, placed); // labels on 3 staggered rows in each band (I1)
-    const path = pathOf(sel && view.nodes.has(sel) ? view : g, sel);
+    const path = pathOf(sel && view.nodes.has(sel) ? view : g, sel, came);
     const ink = path.op ? opInk(s.tax, path.op).base : HAIR;
     const colorOf = (id: string) => (path.op && path.ids.has(id) ? ink : OFF); // a technique with no branch has no path ink
     const opOfBranch = (b: string) => s.tax.branches.find((x) => x.id === b)?.operationId ?? "";
@@ -261,6 +258,7 @@ export function mountTree(
       return;
     }
     sel = id;
+    came = branchOf(id ? g.nodes.get(id) : undefined, (b) => b === came);
     render();
     live.textContent = sel ? nameOf(data.get(), g.nodes.get(sel)!) : "";
   }
@@ -289,8 +287,8 @@ export function mountTree(
         // So are the pictures a zoomed technique has but doesn't draw.
         const step = dir === "child" ? "next" : dir;
         const skip = (id: string) => refused(id) || (id.startsWith("ref:") && !drawn.nodes.has(id));
-        let next = move(g, sel, dir);
-        for (let n = g.nodes.size; next && skip(next) && n > 0; n--) next = move(g, next, step);
+        let next = move(g, sel, dir, came);
+        for (let n = g.nodes.size; next && skip(next) && n > 0; n--) next = move(g, next, step, came);
         if (next) select(next);
       },
       // With a selection, Enter is the scene's: it emits `activate` (carry-in 1). With none, Enter

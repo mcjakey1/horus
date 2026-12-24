@@ -1,8 +1,10 @@
 //! The window opens where it was when Horus closed, and always whole on a screen: that screen
 //! may be gone, or smaller than the window (E9-1).
 
+use crate::settings::Theme;
 use serde::{Deserialize, Serialize};
-use tauri::{PhysicalPosition, PhysicalSize, Runtime, Window};
+use tauri::window::Color;
+use tauri::{PhysicalPosition, PhysicalSize, Runtime, WebviewWindow, Window};
 
 /// The whole window with its frame and menu bar, in the screen's own pixels.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -85,6 +87,23 @@ fn put<R: Runtime>(w: &Window<R>, to: Place) {
         let height = (to.height).saturating_sub(outer.height - inner.height.min(outer.height));
         let _ = w.set_size(PhysicalSize::new(width, height));
     }
+}
+
+/// The title bar, the menu and the ground under the page in the artist's theme. Before the window
+/// shows, or a dark start is a white window until the page is drawn (E6-3).
+pub fn dress<R: Runtime>(w: &WebviewWindow<R>, theme: Theme) {
+    let chosen = match theme {
+        Theme::System => None,
+        Theme::Light => Some(tauri::Theme::Light),
+        Theme::Dark => Some(tauri::Theme::Dark),
+    };
+    let _ = w.set_theme(chosen);
+    // styles.css `--shell`
+    let shell = match chosen.or_else(|| w.theme().ok()) {
+        Some(tauri::Theme::Dark) => Color(0x15, 0x15, 0x15, 0xFF),
+        _ => Color(0xF3, 0xF3, 0xF2, 0xFF),
+    };
+    let _ = w.set_background_color(Some(shell));
 }
 
 /// Shows the window at `last`, or on a first run where the system puts it. Returns its place.

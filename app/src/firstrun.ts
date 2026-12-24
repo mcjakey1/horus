@@ -8,8 +8,8 @@ import { noticeIn } from "./importer";
 import { dockPicker, mountInbox } from "./inbox/view";
 import { openDuplicates } from "./duplicates/view";
 import { type DropWin, wireIntake } from "./intake";
-import { wireUndoKeys } from "./keys";
-import { mountLibraryMenu, SEEDING } from "./library-menu";
+import { guardRepeats, wireUndoKeys } from "./keys";
+import { mountLibraryMenu, ownFolder, SEEDING } from "./library-menu";
 import { mountReference } from "./reference/view";
 import { mountSaveDialog, wireSaveStatus } from "./save-dialog";
 import { storeSource } from "./data";
@@ -25,7 +25,7 @@ import { CATCH_ALL, FIND_SIMILAR_COPY, fmtBytes } from "./settings/find-similar"
 import { mountSettings } from "./settings/panel";
 import { playIntro, shouldPlayIntro } from "./intro/intro";
 import { demoCredits, FONTS, mountAbout } from "./about";
-import { showProgress } from "./importer";
+import { showProgress, someOf } from "./importer";
 
 const reducedMotion = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -42,6 +42,8 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   // A reload mid-queue leaves Rust's intake flag set, so every close would wait: clear it first,
   // before first run can wait on the artist. It also takes a close owed before the reload.
   void api.intakeBusy(false).catch(() => {});
+  void api.setTyping(false).catch(() => {});
+  const unwireSaveStatus = wireSaveStatus(root, api); // from the start: making a library takes a while too (S1-2)
   // Plan 6 Task 2: subscribed before any open (its rebuild can end before the views exist);
   // ids heard that early wait in `early` until the views are up.
   let early: [string[], RebuiltSize[]?][] | null = [];
@@ -74,6 +76,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   restoreScope(store); // before any view shows a picture
   const notice = noticeIn(root);
   const unwire = wireUndoKeys(document, api, store, notice);
+  const unguard = guardRepeats(document, store);
   // Plan 4 Task 7: the one Compare opener (R22). Closing it never navigates (review I2): from the
   // Reference view it just closes over the view underneath; the Galaxy's call passes an onClose.
   const openCompare = makeOpenCompare(root, api, store);
@@ -88,6 +91,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     openCompare: (a, b) => openCompare(a, b), // no onClose: Esc only closes; filter and pins stay
     onShow: (id) => ((lastShown = id), similar?.show(id)),
     similar: () => similar?.search(),
+    soFar: () => similar?.soFar() ?? null,
   });
   // The graph views' read-only data seam; Tasks 6-8 pass it to their views.
   const source = storeSource(store);
@@ -152,7 +156,6 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
   });
   const menu = mountLibraryMenu(root.querySelector<HTMLButtonElement>("#library-menu")!, api, store, notice, unIntake);
   const unmountSaveDialog = mountSaveDialog(root, api);
-  const unwireSaveStatus = wireSaveStatus(root, api);
   const settingsPanel = mountSettings(root, api); // Plan 5 Task 6: the top bar's gear
   similar = wireSimilar(root, api, store, win ?? null, {
     search: view.search,
@@ -196,7 +199,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     store,
     source,
     destroy: () =>
-      (unwire(), unKeep(), document.removeEventListener(SHOW_MATCHES, onMatches), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
+      (unwire(), unguard(), unKeep(), document.removeEventListener(SHOW_MATCHES, onMatches), unScope(), unIntake(), menu.destroy(), unmountSaveDialog(), unwireSaveStatus(), settingsPanel.close(), similar?.destroy(), (destroyed = true), unThumbs?.(), unMenu?.(), about?.close(), dock?.close(), inbox.destroy(), shell.destroy(), view.destroy()),
   };
 }
 
@@ -221,12 +224,7 @@ export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html
     const r = await api.verifyImageFiles();
     prog.stop();
     const ids = [...r.changed, ...r.missing];
-    /** "Two hands and Harbour", "Two hands, Harbour, Gulls and 4 more". */
-    const named = (of: string[]) => {
-      const t = of.slice(0, 3).map((id) => `“${esc(title(id))}”`), rest = of.length - t.length;
-      if (rest) t.push(`${rest} more`);
-      return t.length > 1 ? `${t.slice(0, -1).join(", ")} and ${t[t.length - 1]}` : t[0];
-    };
+    const named = (of: string[]) => someOf(of.map(title));
     if (r.checked < r.total) notice(`<p>Verify stopped after ${r.checked} of ${r.total} image files.</p>`);
     else if (!ids.length) notice(`<p>All ${r.total} image files match the library.</p>`);
     else
@@ -389,6 +387,8 @@ export function firstRun(
           const lib = S.mode === "create" ? await api.createLibrary(S.path, demo.checked) : await api.openLibrary(S.path);
           el.remove();
           shell.forEach((x) => (x.inert = false));
+          const own = S.mode === "create" && ownFolder(S.path, lib.root);
+          if (own) noticeIn(root)(own);
           // "on": similarEnable saves it before it starts the download.
           if (S.findSimilar === "on") enableInBackground(root, api);
           else if (S.findSimilar === "off") {

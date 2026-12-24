@@ -37,6 +37,9 @@
 /* Always wins: the minifier folds a list with :has() into one :is(), which outweighs a plain [hidden] rule. */
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
+/* Until the theme is known the window's own ground shows (place.rs `dress`), never a white page (E6-3). */
+:root:not([data-theme]) body { background: none; }
+:root:not([data-theme]) body > * { visibility: hidden; }
 body {
   display: grid; grid-template-rows: 52px auto 1fr 36px; grid-template-columns: minmax(0, 1fr);
   background: var(--shell); color: var(--ink);
@@ -126,6 +129,11 @@ body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter:
 /* one line, inside the 48px below the specimen: never over the plate. Only the credit shrinks
    (design review F2); the separator leads each later item, so the credit's ellipsis never eats it. */
 .lab-meta { max-width: calc(100% - 32px); display: flex; white-space: nowrap; overflow: hidden; }
+/* A low card, as on a small laptop with big text, gives its height to the picture (E3-4). */
+@container (max-height: 300px) {
+  .specimen { width: min(100cqw - 120px, (100cqh - 48px) * var(--ar, .75)); margin-bottom: 28px; }
+  .lab-meta { bottom: 4px; }
+}
 .lab-meta .lab-credit { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lab-meta span + span::before { content: " · "; white-space: pre; }
 /* Design review F1: the plate's actions in one row, clear of the readout. Design judgement #7:
@@ -383,7 +391,7 @@ body[data-view="radial"] > [data-view-host="radial"] { display: grid; }
 .inbox-title { margin: 0; font: 500 17px/1.25 var(--serif); }
 .inbox-actions { display: flex; gap: 14px; margin-left: auto; }
 .inbox-body { display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-height: 0; }
-.inbox-grid { overflow: auto; padding: 20px; min-height: 0; }
+.inbox-grid { overflow: auto; padding: 20px; min-height: 0; overflow-anchor: none; } /* windowed.ts keeps the place */
 .inbox-grid[hidden], .inbox-empty[hidden] { display: none; }
 .inbox-empty { margin: 0; padding: 20px; }
 .inbox-dock { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--panel); }
@@ -651,7 +659,7 @@ body[data-view="boards"] > [data-view-host="boards"] { display: grid; }
 .bd-empty-hint { margin: 0; font-size: 13px; color: var(--ink-2); }
 .pane-tip { margin: 2px 0 8px; font-size: 12px; color: var(--ink-2); }
 kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2); border-radius: 2px; }
-.bd-grid { flex: 1; min-height: 0; overflow: auto; padding: 4px 4px 24px; } /* 4px: room for the focus ring */
+.bd-grid { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 4px 4px 24px; } /* 4px: room for the focus ring */
 .bd-tile { position: relative; width: var(--wg-tile); touch-action: none; cursor: grab; }
 .bd-tile:focus-visible { outline: none; }
 .bd-tile.is-at .bd-plate { outline: 2px solid var(--ink); outline-offset: 1px; } /* Present starts here */
@@ -679,7 +687,6 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .details-open { padding: 5px 10px; background: var(--panel); color: var(--ink); font-weight: 500; font-size: 13px; } /* Task 3c: a chip like its row */
 .off-board { position: absolute; top: 14px; left: 16px; padding: 3px 8px; background: var(--ink); color: var(--panel); font: 500 12px var(--mono); }
 .off-board[hidden] { display: none; }
-.off-board-note { color: var(--ink-2); font-style: italic; }
 .board-scope b { font-weight: 600; }
 /* Plan 4 Task 5, fix round 1: no native image drag on board tiles (I1); the focus's boards (S1). */
 .bd-tile img { -webkit-user-drag: none; }
@@ -713,6 +720,7 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .compare li[data-tech] { cursor: default; }
 .cmp-dock:empty { display: none; }
 @media (max-width: 900px) { .cmp-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 901px) { .cmp-title { min-height: 2.6em; } } /* two lines, so both pictures start at one height (F9-2) */
 
 /* Plan 5 Task 6: the Settings panel and its Find similar section. A lifted sheet (Menu lift)
    over the dimmed window; hairlines inside; ink only, no chroma (the switch, the bar). */
@@ -754,7 +762,8 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .q-results .sim-head:hover, .q-results .sim-note:hover { background: none; }
 .q-results .sim-head { font-size: 12px; font-weight: 600; color: var(--ink); }
 .q-results .sim-note { font-size: 12px; color: var(--ink-2); }
-.q-results .sw-ref { background: var(--ink-3); }
+.q-results [data-r] { grid-template-columns: 40px 1fr auto; align-items: center; }
+.q-results .q-thumb { width: 40px; height: 40px; object-fit: contain; }
 /* The drop target sits beside the listbox (C7), directly under it (design judgement §7: to its
    left it covered the record header), while the dropdown is open or a file is dragged over the window. Square, a solid strong hairline (dashed means a partial
    tag, so -0c's dashed drop-target border is not used: design judgement #9), no shadow (it is not a
@@ -859,6 +868,17 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .is-sel .inbox-tick::before { border-color: var(--ink); background: var(--ink); }
 .is-sel .inbox-tick::after { content: ""; position: absolute; top: 10px; left: 13px; width: 6px; height: 10px; border: solid var(--panel); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 @media (forced-colors: active) { .inbox-tick::before, .is-sel .inbox-tick::before, .is-sel .inbox-tick::after { forced-color-adjust: none; } }
+/* A contrast theme takes shadows and pale grounds away: what is chosen has a line in its own colour (E4-1). */
+@media (forced-colors: active) {
+  :is(.tab, .m-tab, .radial-op, .lib-seg) { border-bottom: 3px solid Canvas; }
+  :is(.tab.is-on, .m-tab.is-on, .radial-op[aria-pressed="true"], .lib-seg[aria-pressed="true"]) { border-bottom-color: Highlight; }
+  :is(.q-results li, .le-opts li, .bd-pick) { border-left: 3px solid Canvas; }
+  :is(.q-results li[aria-selected="true"], .le-opts [aria-selected="true"], .bd-pick[aria-current="true"]) { border-left-color: Highlight; }
+  .text-btn[aria-pressed="false"] { text-decoration: none; }
+  .fs-knob { background: ButtonText; }
+  .fs-switch[aria-checked="true"] { background: Highlight; forced-color-adjust: none; }
+  .fs-switch[aria-checked="true"] .fs-knob { background: HighlightText; }
+}
 .inbox-now { padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .inbox-now p { margin: 0; overflow-wrap: anywhere; }
 .now-title { font: 500 17px/1.3 var(--serif); }
@@ -897,7 +917,7 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .pr-stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; padding: 24px; container-type: size; }
 .pr-stage.is-tall { display: block; overflow-y: auto; }
 .pr-stage:focus { outline: none; } /* the whole screen is the picture; its place is said in the bar */
-.pr-img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.pr-img { display: block; width: 100%; height: 100%; max-width: calc(4px * var(--w)); max-height: calc(4px * var(--h)); margin: auto; object-fit: contain; } /* an icon stays an icon: four times its size at most */
 .pr-img.is-clear { width: min(100cqw, 100cqh * var(--ar)); height: auto; margin: auto; background: var(--card); } /* the card is the picture's size */
 .is-tall .pr-img { width: 100%; height: auto; }
 .present.is-still, .present.is-still * { cursor: none; }
@@ -950,7 +970,7 @@ body.value .inbox-plate img, body.value .bd-plate img, body.value .dup-plate img
 /* ---------- end of U1 ---------- */
 /* ===== Artist update, package U2 (Reference, search, lightbox, Compare, tagging, graphs) ===== */
 /* the picker: nothing shrinks, and what Apply will do stays in view under a long list */
-.picker { padding-bottom: 0; }
+.picker { padding-bottom: 0; scroll-padding-bottom: var(--bar, 64px); } /* what the keyboard is on never stops under Apply (E1-5) */
 .picker > * { flex: none; }
 .picker > :last-child { padding-bottom: 24px; }
 .pk-title { margin: 0; font: 500 18px/1.25 var(--serif); }

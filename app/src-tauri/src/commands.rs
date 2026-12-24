@@ -12,7 +12,7 @@ use crate::integrity::{self, IntegrityReport};
 use crate::library::{Library, LibraryError, SUBFOLDER, thumb_path_in};
 use crate::model::{Board, LibraryData, Link, Reference, Region, Tag, Trashed};
 use crate::pending::{self, Pending};
-use crate::place::Place;
+use crate::place::{self, Place};
 use crate::previews;
 use crate::saver::{self, Debounce, SAVE_DEBOUNCE_MS};
 use crate::search::{self, SearchResult};
@@ -466,7 +466,7 @@ pub(crate) fn library_error(e: LibraryError) -> String {
         // Plan 6 D13: a plain hint for the artist; the OS text goes to stderr only.
         LibraryError::Io(e) => {
             eprintln!("Library I/O error: {e}");
-            "Could not read or write the library. Check that the library folder isn't read-only and that the disk has space.".into()
+            "Could not read or write the library. Check that the library folder isn't read-only, that the disk has space and that no other program is using the library's files.".into()
         }
         LibraryError::Gone(root) => format!(
             "Your library folder is not at {} any more. If you renamed or moved it, or took its drive out, put it back. Or close Horus and open the library from its new place.",
@@ -511,7 +511,7 @@ fn flush_open(o: &mut Open) -> Result<(), String> {
 /// The saver thread's `flush_open`: the write itself runs with the state lock free.
 fn begin_save(o: &mut Open) -> Result<Option<saver::Write>, String> {
     let writable = o.tax_source != TaxSource::SeedReadOnly;
-    saver::begin(&o.lib, &o.tax, writable, &mut o.debounce)
+    saver::begin(&mut o.lib, &o.tax, writable, &mut o.debounce)
 }
 
 /// `number`: the open the write belongs to.
@@ -815,7 +815,7 @@ fn scan(lib: &Library) -> IntegrityReport {
     pending::settle(&lib.root, &lib.data);
     let report = IntegrityReport {
         swept_tmp: swept,
-        ..integrity::check(lib)
+        ..integrity::check_and_tidy(lib)
     };
     // What is offered now is found by its date, or because the backup was opened. The next save
     // ends both, so it goes on the list and stays on offer until it is in the library.
@@ -2256,7 +2256,12 @@ pub fn get_settings<R: Runtime>(app: AppHandle<R>) -> Result<Settings, String> {
 /// `s` is a patch: absent or null fields keep their stored value.
 #[tauri::command]
 pub fn set_settings<R: Runtime>(app: AppHandle<R>, s: SettingsPatch) -> Result<(), String> {
-    update_settings(&app.state::<AppState>(), s)
+    let theme = s.theme;
+    update_settings(&app.state::<AppState>(), s)?;
+    if let (Some(theme), Some(w)) = (theme, app.get_webview_window("main")) {
+        place::dress(&w, theme);
+    }
+    Ok(())
 }
 
 /// Total physical memory in whole GB, for the first-run Find similar step. `None` if unknown.
@@ -2269,8 +2274,9 @@ pub fn system_ram_gb() -> Option<u64> {
 }
 
 /// The background saver: flushes the open library once its debounce is due. It waits on the
-/// `saver` Condvar, with the deadline as the timeout, and with none when idle or after a
-/// failed flush (held until the next edit), so it never spins. Emits `save-status`.
+/// `saver` Condvar, with the deadline as the timeout, and with none when idle, so it never spins.
+/// Emits `save-status`, but not for another try that fails too: that says nothing new, and a
+/// notice that was closed stays closed.
 pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -2286,6 +2292,7 @@ pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
                     woke.unwrap_or_else(PoisonError::into_inner).0
                 }
                 Some(_) => {
+                    let again = open.as_ref().is_some_and(|o| o.debounce.retrying());
                     let begun = open.as_mut().map(|o| (o.number, begin_save(o)));
                     drop(open); // never write library.json or emit under the state lock
                     let saved = match begun {
@@ -2297,7 +2304,9 @@ pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
                         Ok(()) => serde_json::json!({ "ok": true }),
                         Err(message) => serde_json::json!({ "ok": false, "message": message }),
                     };
-                    let _ = app.emit("save-status", status);
+                    if !again || status["ok"] == true {
+                        let _ = app.emit("save-status", status);
+                    }
                     lock(&st.open)
                 }
             };
@@ -2379,6 +2388,10 @@ pub fn keep_place(st: &AppState) {
 /// Where the window was when Horus closed.
 pub fn last_place(st: &AppState) -> Option<Place> {
     load_settings(st).window
+}
+
+pub fn theme(st: &AppState) -> settings::Theme {
+    load_settings(st).theme
 }
 
 fn load_settings(st: &AppState) -> Settings {

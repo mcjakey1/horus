@@ -16,6 +16,7 @@ import type { Store } from "../store";
 import { toggleValue, valueOn } from "../value";
 import { sides } from "./sides";
 
+const RELATED = 0.05; // correlate.rs `MIN_SCORE`: under it the Related list calls two pictures not related (F5-3)
 const TILE = 420; // the N5 tile each plate letterboxes into (px)
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea, [href], [tabindex]";
 const aspect = (r: Reference) => (r.width && r.height ? r.width / r.height : 3 / 4);
@@ -88,7 +89,7 @@ export function mountCompare(
     const branches = (scored?.sharedBranches ?? []).filter((br) => !onShared(br));
     const link = store.links.find((l) => (l.fromRef === A && l.toRef === B) || (l.fromRef === B && l.toRef === A));
     // The answer leads the Shared column as a Readout, with a caption (design judgement #5).
-    const score = scored === null ? "" : scored.score > 0 ? `<b class="cmp-num">${scored.score.toFixed(2)}</b> <span class="cmp-cap">related by technique</span>` : `<span class="cmp-cap">not related by technique</span>`;
+    const score = scored === null ? "" : scored.score >= RELATED ? `<b class="cmp-num">${scored.score.toFixed(2)}</b> <span class="cmp-cap">related by technique</span>` : `<span class="cmp-cap">not related by technique</span>`;
     const side = (key: "a" | "b", r: Reference, only: string[], partial: string[]) => `
       <section class="cmp-side" data-side="${key}">
         <h2 class="cmp-title" title="${esc(r.title)}">${esc(r.title)}</h2>

@@ -1,6 +1,19 @@
 // A yes or no question that must be read: what happens, in one or two plain sentences.
 import { esc } from "./esc";
 import { holdModal } from "./modal";
+import { boardsOf, type Store } from "./store";
+
+const MANY = 20; // moving more than this to the Trash asks first
+/** Before pictures go to the Trash: asks when they are many, or on a board, which they leave. */
+export async function askTrash(store: Store, ids: string[]): Promise<boolean> {
+  const boards = boardsOf(store, ids);
+  if (!boards.length && ids.length <= MANY) return true;
+  const on = ids.filter((id) => store.boards.some((b) => b.referenceIds.includes(id))).length;
+  const where = boards.length
+    ? `${on === ids.length ? (on === 1 ? "It is" : "They are") : `${on} of them ${on === 1 ? "is" : "are"}`} on ${boards.join(", ")} and will leave ${boards.length === 1 ? "that board" : "those boards"}. `
+    : "";
+  return askFirst({ title: `Move ${ids.length} ${ids.length === 1 ? "picture" : "pictures"} to the Trash?`, body: `${where}Restoring brings back tags, notes, links and board places. Your own source files are not touched.`, ok: "Move to Trash" });
+}
 
 /** `no`: Cancel's own words. `final`: it can't be undone, so Cancel has the focus. Focus returns to the opener. */
 export function askFirst(o: { title: string; body: string; ok: string; no?: string; final?: boolean }): Promise<boolean> {
