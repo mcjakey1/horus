@@ -5,7 +5,10 @@ Asked for on 2026-12-24: "just do more QA with user stories and then check for i
 ## Show only this board
 
 - It is for a client's eyes. It now limits every view: Library (Inbox, All, Matches), Reference, Tags, Related, Links, the Link box, search, Looks similar, Boards, Tree, Galaxy and Radial.
-- The Trash is the one exception: it shows everything and names every board, because a picture there is on no board any more.
+- The Trash is the one exception: it shows all its pictures, because a picture there is on no board any more. It names only the board that shows and counts the others.
+- Looks similar and the searches by words or by a dropped file ask for the board's own best list. Cutting the whole library's list down to the board left good matches out.
+- Find duplicates compares only the board's pictures. Verify names only those and counts the rest.
+- What a message says keeps to the board too: undo and redo say "a change outside this board", and a repeated import whose original is off the board does not name it.
 - A link to a picture off the board is only counted: no title, no reason. This changes SPEC §4 ("always shown"), and the spec says so now.
 - The list of boards shows only the one board, and the field for a new board is hidden, because a new board would leave the limit at once.
 - The Reference view goes to the board's first picture when the open one is not on it. A picture off the board that somebody opens all the same (from the Trash, or from a link) says so.
@@ -19,12 +22,18 @@ Asked for on 2026-12-24: "just do more QA with user stories and then check for i
 - A note typed under one import is saved with the pictures it was typed for, before the next import starts.
 - Too long is said, and nothing is cut.
 - Closing the window asks about typed text, and waits for an export. A failed export ends the waiting.
+- There is no "Close now" button. Closing the window again, five seconds or more after a close that still waits, goes ahead. It never goes past the question about typed text.
+- A note typed for an import fills only empty notes. A picture that has a note keeps it, and Horus says how many did.
+- Opening another library asks once about typed text. A note typed for an import is saved first, without a question.
+- A held Enter answers no question.
 
 ## Saving and files
 
-- A failed save is tried again every 5 seconds. Only the first failure is announced.
+- A failed save is tried again every 5 seconds. Only the first failure is announced. It stays in sight, above other messages, until a save works or somebody dismisses it.
 - A backup that can't be written no longer stops the save itself.
-- A damaged `library.json` or `taxonomy.json` is kept as `….damaged.json` before a good one takes its place.
+- A damaged `library.json` or `taxonomy.json` is kept as `….damaged.json` before a good one takes its place. The same bytes are kept once.
+- A technique list that stands in for a lost one is marked with `standsIn` in the file, because tags may still name techniques that it lacks.
+- Cleaning up never goes through a linked folder.
 - An import never makes the folder of a vanished library anew. Horus says that the folder is gone.
 - Adding the original again repairs a missing or changed image file. The changed file is kept beside it with `-changed` in its name, because somebody may have painted in it on purpose.
 - An empty image file counts as missing. An export copies a changed file and names it.
@@ -55,7 +64,7 @@ Asked for on 2026-12-24: "just do more QA with user stories and then check for i
 - Present enlarges at most four times. A picture more than three times as high as wide fills the width and scrolls.
 - In the Tree and the Radial a technique with several branches shows the path that the artist came by.
 - Compare and Related use the same limit (0.05) for "not related by technique".
-- Find duplicates also compares fine detail, so pages of one book are no longer "very likely the same picture".
+- Find duplicates also compares fine detail, so pages of one book are no longer "very likely the same picture". The limits were measured on 2,002 pictures and 1,164 copies of them; the numbers are in `duplicates.rs`.
 
 ## Window
 
@@ -63,11 +72,17 @@ Asked for on 2026-12-24: "just do more QA with user stories and then check for i
 - The title bar, the menu and the ground before the first picture follow the chosen theme. The page stays hidden until the theme is known.
 - The least height is 500 px, for small laptops with large text.
 
+- On a Mac, "Quit Horus" is our own menu item, so that it asks about typed text as closing the window does.
+
 ## The technique list, version 3
 
 - One new technique, Rule of thirds, under Differentiate, Space. Its citation is `null`; `taxonomy/README.md` says why.
 - German, French, Spanish and Italian names are synonyms, not translations of the app.
 - British and American spelling and accents make no difference in any search.
+
+## The independent review
+
+After the fixes, three reviewers who had not written them read the whole change. Everything they found is fixed, and the decisions above include it. The usual second tool for this check is paused, so three subagents did it.
 
 ## Left as it is
 
