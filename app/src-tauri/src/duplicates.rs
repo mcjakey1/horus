@@ -240,8 +240,9 @@ pub fn find(root: &Path, refs: &[Reference]) -> Vec<DupGroup> {
     for (&i, fine) in rest.iter().zip(fines) {
         prints[i].fine = fine;
     }
-    let (likely, rest) = cluster(&prints, rest, Certainty::Likely);
-    let (maybe, _) = cluster(&prints, rest, Certainty::Maybe);
+    let copies = copies(&prints, &rest, threads);
+    let (likely, rest) = cluster(&copies, rest, Certainty::Likely);
+    let (maybe, _) = cluster(&copies, rest, Certainty::Maybe);
 
     let mut out = vec![];
     for (certainty, pairs) in [
@@ -267,21 +268,40 @@ pub fn find(root: &Path, refs: &[Reference]) -> Vec<DupGroup> {
     out
 }
 
+/// Of a picture, those before it that can be the same one: which, and what `compare` says.
+type Copies = HashMap<usize, Vec<(usize, u32, Certainty)>>;
+
+/// Compares every two of `items` once, on all threads.
+// ponytail: about 50 million comparisons at 10,000 pictures; a BK-tree if libraries grow past
+// that.
+fn copies(prints: &[Print], items: &[usize], threads: usize) -> Copies {
+    let places: Vec<usize> = (0..items.len()).collect();
+    let found = each(&places, threads, |&n| {
+        let i = items[n];
+        let with = |&k: &usize| {
+            let (bits, certainty) = compare(&prints[k], &prints[i])?;
+            Some((k, bits, certainty))
+        };
+        let before: Vec<_> = items[..n].iter().filter_map(with).collect();
+        (!before.is_empty()).then_some((i, before))
+    });
+    found.into_iter().flatten().collect()
+}
+
 /// Each picture joins the closest leader it matches, or becomes one. Members are never compared
-/// with each other's matches, so a slow pan can't chain a whole shoot into one group. Returns
-/// the (leader, member) pairs and the leaders.
-// ponytail: every picture against every leader, about 50 million comparisons at 10,000 pictures;
-// a BK-tree if libraries grow past that.
+/// with each other's matches, so a slow pan can't chain a whole shoot into one group. `items` are
+/// in ascending order, and so are the leaders. Returns the (leader, member) pairs and the leaders.
 fn cluster(
-    prints: &[Print],
+    copies: &Copies,
     items: Vec<usize>,
     certainty: Certainty,
 ) -> (Vec<(usize, usize)>, Vec<usize>) {
+    debug_assert!(items.is_sorted());
     let (mut pairs, mut leaders): (Vec<(usize, usize)>, Vec<usize>) = (vec![], vec![]);
     for i in items {
-        let close = leaders.iter().filter_map(|&l| {
-            let (bits, c) = compare(&prints[l], &prints[i])?;
-            (c == certainty).then_some((bits, l))
+        let before = copies.get(&i).into_iter().flatten();
+        let close = before.filter_map(|&(l, bits, c)| {
+            (c == certainty && leaders.binary_search(&l).is_ok()).then_some((bits, l))
         });
         match close.min() {
             Some((_, l)) => pairs.push((l, i)),
@@ -509,9 +529,10 @@ mod tests {
         };
         // 0 to 1 and 1 to 2 are 4 bits apart, 0 to 2 is 8.
         let prints = [print(0, 0), print(1, 0xF), print(2, 0xFF)];
-        let (pairs, leaders) = cluster(&prints, vec![0, 1, 2], Certainty::Likely);
+        let copies = copies(&prints, &[0, 1, 2], 2);
+        let (pairs, leaders) = cluster(&copies, vec![0, 1, 2], Certainty::Likely);
         assert_eq!((pairs, leaders.clone()), (vec![(0, 1)], vec![0, 2]));
-        let (pairs, _) = cluster(&prints, leaders, Certainty::Maybe);
+        let (pairs, _) = cluster(&copies, leaders, Certainty::Maybe);
         assert_eq!(pairs, [(0, 2)]);
     }
 
