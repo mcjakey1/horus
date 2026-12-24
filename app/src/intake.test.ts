@@ -276,6 +276,93 @@ describe("intake", () => {
     expect(body().textContent).toContain("Note saved");
   });
 
+  describe("pictures added one after the other (S4-3, S5-1, S5-2)", () => {
+    const one = (id: string, more: Partial<ImportReport> = {}) => result({ added: [id], ...more }, [ref(id)]);
+    const field = () => body().querySelector<HTMLInputElement>('form[data-intake-note] [name="note"]')!;
+    const save = () => field().form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    afterEach(() => void vi.restoreAllMocks());
+
+    it("close together they share one notice and one note, and what the first ones said stays", async () => {
+      vi.mocked(api.importPaths)
+        .mockResolvedValueOnce(result({ added: ["n1", "n2"], skipped: [["C:/in/a.psd", { kind: "unsupported", detail: "x" }]] }, [ref("n1"), ref("n2")]))
+        .mockResolvedValueOnce(one("n3", { duplicates: [["C:/in/e.png", "e"]] }));
+      dropAt(1, 1);
+      await flush();
+      dropAt(1, 1);
+      await flush();
+      expect(body().textContent).toContain("Added 3 to the Inbox");
+      expect(body().textContent).toContain("1 file skipped");
+      expect(body().textContent).toContain("e is the same picture as Plate e.");
+      store.apply({ ...change([]), removed: ["n3"] }); // the last import undone: the notice is about the rest
+      expect(body().textContent).toContain("Added 2 to the Inbox");
+      expect(document.querySelector<HTMLElement>("#import-notice")!.hidden).toBe(false);
+      store.apply(change([ref("n3")]));
+      field().value = "harbour";
+      save();
+      await flush();
+      expect(api.setField).toHaveBeenCalledWith(["n1", "n2"], { note: "harbour" });
+    });
+
+    it("words typed for the pictures on show are saved with those before the next ones come", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(one("n1")).mockResolvedValueOnce(one("n2"));
+      const did: string[] = [];
+      vi.mocked(api.setField).mockImplementation(async (ids, patch) => (did.push(`${ids}: ${patch.note}`), change([])));
+      dropAt(1, 1);
+      await flush();
+      field().value = "hands";
+      dropAt(1, 1);
+      await flush();
+      await flush();
+      expect(did).toEqual(["n1: hands"]);
+      expect(body().textContent).toContain("Your note “hands” is saved with the pictures added before.");
+      expect(body().textContent).toContain("Added 1 to the Inbox");
+      expect(field().value).toBe("");
+      field().value = "gulls";
+      save();
+      await flush();
+      expect(did).toEqual(["n1: hands", "n2: gulls"]);
+    });
+
+    it("a note that can't be saved is given back in words, and the pictures still come in", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(one("n1")).mockResolvedValueOnce(one("n2"));
+      vi.mocked(api.setField).mockRejectedValueOnce("the disk is full");
+      dropAt(1, 1);
+      await flush();
+      field().value = "hands";
+      dropAt(1, 1);
+      await flush();
+      await flush();
+      expect(body().textContent).toContain("Your note “hands” was not saved: the disk is full");
+      expect(store.refs.has("n2")).toBe(true);
+    });
+
+    it("later ones get a notice of their own", async () => {
+      vi.mocked(api.importPaths).mockResolvedValueOnce(one("n1")).mockResolvedValueOnce(one("n2"));
+      const now = vi.spyOn(Date, "now");
+      now.mockReturnValue(1_000_000);
+      dropAt(1, 1);
+      await flush();
+      now.mockReturnValue(1_016_000);
+      dropAt(1, 1);
+      await flush();
+      expect(body().textContent).toContain("Added 1 to the Inbox");
+    });
+  });
+
+  it("a copied picture is named after what its page says of it, or else its address (S5-3)", async () => {
+    const png = (name: string) => new File([new Uint8Array([1])], name, { type: "image/png" });
+    const named = async (name: string, tag = "") => {
+      paste(document.body, [{ type: "image/png", file: png(name) }], tag ? { "text/html": tag } : {});
+      await flush();
+      await flush();
+      return vi.mocked(api.importBytes).mock.lastCall![0];
+    };
+    expect(await named("image.png", `<img src="https://ex.org/a/two%20hands.jpg?w=2" alt="Two hands: study">`)).toBe("Two hands study.png");
+    expect(await named("image.png", `<img src="https://ex.org/a/two%20hands.jpg?w=2">`)).toBe("two hands.png");
+    expect(await named("image.png")).toBe("image.png");
+    expect(await named("gulls.png", `<img src="https://ex.org/x.jpg" alt="Harbour">`)).toBe("gulls.png");
+  });
+
   it("the status bar's buttons go through the same queue and get the same note field", async () => {
     document.body.insertAdjacentHTML("beforeend", `<button data-import="files">Add images…</button>`);
     document.querySelector<HTMLButtonElement>('[data-import="files"]')!.click();

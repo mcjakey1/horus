@@ -261,6 +261,46 @@ describe("technique picker", () => {
     expect(document.activeElement).toBe(el.querySelector('.pk-ops [tabindex="0"]'));
   });
 
+  it("Ctrl+Enter tags and asks for the next picture, plain Enter stays; elsewhere the panel leaves Ctrl+Enter alone (O1-1)", async () => {
+    const onNext = vi.fn(), onDone = vi.fn();
+    const { el, api } = mount({ inbox: true, onNext, onDone });
+    expect(el.querySelector(".pk-tip")!.textContent).toBe("Ctrl+Enter also goes to the next picture");
+    key(row(el), "1");
+    key(row(el), "Enter", { ctrlKey: true });
+    await flush();
+    expect([sent(api).length, onNext.mock.calls.length, onDone.mock.calls.length]).toEqual([1, 1, 0]);
+    key(row(el), "2");
+    key(row(el), "Enter");
+    await flush();
+    expect([sent(api).length, onNext.mock.calls.length, onDone.mock.calls.length]).toEqual([2, 1, 1]);
+    const other = mount();
+    expect(other.el.querySelector(".pk-tip")).toBeNull();
+    key(row(other.el), "1");
+    expect(key(row(other.el), "Enter", { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(sent(other.api)).toHaveLength(0);
+  });
+
+  it("a name or description that is too long is said, and kept as typed, never cut (O4-2)", async () => {
+    const { el, api } = mount();
+    key(row(el), "1");
+    type(el, "x".repeat(81));
+    newCard(el)!.click();
+    const form = el.querySelector<HTMLFormElement>(".pk-form")!;
+    const field = (n: string) => form.querySelector<HTMLInputElement>(`[name="${n}"]`)!;
+    const submit = () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const said = () => el.querySelector(".pk-msg")!.textContent;
+    submit();
+    expect([field("name").value.length, said()]).toEqual([81, "That name is too long: 80 characters at most."]);
+    field("name").value = "Halo glow";
+    field("description").value = "y".repeat(201);
+    submit();
+    expect([field("description").value.length, said()]).toEqual([201, "That description is too long: 200 characters at most."]);
+    expect(api.addTechnique).not.toHaveBeenCalled();
+    field("description").value = "y".repeat(200);
+    submit();
+    expect(api.addTechnique).toHaveBeenCalledTimes(1);
+  });
+
   it("e14: Cancel in the form puts focus back in the search", () => {
     const { el } = mount();
     key(row(el), "1");

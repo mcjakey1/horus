@@ -411,6 +411,36 @@ describe("boot wiring (Task 9)", () => {
     view.destroy();
   });
 
+  it("Show only this board stays on after a restart, for that library, until Show all (P10-3)", async () => {
+    localStorage.clear();
+    const mk = (id: string): Reference => ({
+      id, title: `Plate ${id}`, file: `images/${id}.jpg`, hash: id, width: 3, height: 4,
+      addedAt: "2026-11-25T00:00:00Z", tags: [], thumb256: id, thumb1024: id,
+    });
+    const start = async (root: string) => {
+      document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+      const library: LibraryView = { root, references: ["a", "b"].map(mk), links: [], boards: [{ id: "h", name: "Harbour", referenceIds: ["b"] }], warning: null, taxonomyReadOnly: false };
+      const view = await boot(document.body, { ...fakeApi(root), openLibrary: vi.fn(async () => library) });
+      await view.ready;
+      return view;
+    };
+    const first = await start("C:/lib");
+    expect(first.store.scope).toBeNull();
+    first.store.setScope("h");
+    first.destroy();
+    const other = await start("C:/other");
+    expect(other.store.scope).toBeNull(); // each library has its own
+    other.destroy();
+    const again = await start("C:/lib");
+    expect(again.store.scope).toBe("h");
+    expect($("#board-scope").textContent).toContain("Harbour");
+    again.store.setScope(null);
+    again.destroy();
+    const last = await start("C:/lib");
+    expect(last.store.scope).toBeNull();
+    last.destroy();
+  });
+
   it("horus:show-matches opens the Library on those pictures, from any view", async () => {
     const mk = (id: string): Reference => ({
       id, title: `Plate ${id}`, file: `images/${id}.jpg`, hash: id, width: 3, height: 4,

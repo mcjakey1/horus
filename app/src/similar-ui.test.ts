@@ -200,6 +200,35 @@ describe("Find similar UI", () => {
       expect($("#pane-ranked")!.innerHTML).toBe(ranked);
     });
 
+    it("while pictures are still being looked at it says how many, and asks again when that is done (F6-1)", async () => {
+      $('[data-pane="similar"]')!.click();
+      await settle(0);
+      const pane = $("#pane-similar")!, asked = vi.mocked(r.api.similarByRef);
+      expect(pane.textContent).not.toContain("so far");
+      const before = asked.mock.calls.length;
+      r.emit(status("indexing", { indexed: 14, total: 50 }));
+      await settle(0);
+      expect(pane.textContent).toContain("Horus has looked at 14 of 50 pictures so far.");
+      const during = asked.mock.calls.length;
+      expect(during).toBeGreaterThan(before);
+      r.emit(status("indexing", { indexed: 15, total: 50 })); // at once: not asked again for every picture
+      await settle(0);
+      expect(asked.mock.calls.length).toBe(during);
+      asked.mockResolvedValueOnce([{ id: "c", score: 0.9 }, { id: "b", score: 0.8 }]);
+      r.emit(status("ready", { indexed: 50, total: 50 }));
+      await settle(0);
+      expect([...pane.querySelectorAll<HTMLElement>("[data-go]")].map((e) => e.dataset.go)).toEqual(["c", "b"]);
+      expect(pane.textContent).not.toContain("so far");
+    });
+
+    it("a picture that goes to the Trash leaves the list (F6-3)", async () => {
+      $('[data-pane="similar"]')!.click();
+      await settle(0);
+      r.store.apply({ references: [], removed: ["b"], canUndo: true, canRedo: false });
+      await settle(0);
+      expect([...$("#pane-similar")!.querySelectorAll<HTMLElement>("[data-go]")].map((e) => e.dataset.go)).toEqual(["c"]);
+    });
+
     it("tab_not_indexed_yet", async () => {
       vi.mocked(r.api.similarByRef).mockRejectedValue("NotIndexedYet");
       $('[data-pane="similar"]')!.click();

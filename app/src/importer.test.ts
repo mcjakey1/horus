@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../index.html?raw";
 import type { Api, Change, ImportReport, ImportResult, Skip } from "./api";
-import { clearOnUndo, integrityHTML, markImport, mountNotice, noticeIn, summaryHTML } from "./importer";
+import { clearOnUndo, integrityHTML, markImport, mountNotice, noPictures, noticeIn, summaryHTML } from "./importer";
 import { wireIntake } from "./intake";
 import { createStore } from "./store";
 
@@ -114,6 +114,11 @@ describe("importer", () => {
     expect(all[1]).toContain("1 picture may be turned the wrong way: turn.jpg.");
     expect(all[2]).toContain("1 picture looks cut off, so part of it is missing: cut.jpg.");
     expect(all[3]).toBe("1 picture added with a warning: odd.jpg (something <new>).");
+  });
+
+  it("a library with everything in the Trash is not called new", () => {
+    const words = (n: number) => noPictures({ trash: { length: n } } as Parameters<typeof noPictures>[0]);
+    expect([0, 1, 4].map((n) => words(n).split(".")[0])).toEqual(["No pictures yet", "The only picture is in the Trash", "All 4 pictures are in the Trash"]);
   });
 
   it("e4: pictures that came back from the Trash are reported", () => {

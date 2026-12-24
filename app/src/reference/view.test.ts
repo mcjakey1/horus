@@ -1069,6 +1069,7 @@ describe("Reference view", () => {
     store.apply({ ...none, references: [ref("u", "Plate U", [tag("u1", "sequence", "rhythm", "sequence-x")])] });
     await settle();
     expect($("#pane-ranked").textContent).toContain("Plate U"); // U is now in S.ranked
+    expect($('#pane-ranked .row[data-go="u"] .sc').textContent).toBe(""); // it matches, but shares nothing: no "0.00"
     // U loses the filtered technique: it shares nothing with the focus, but it was ranked
     store.apply({ ...none, references: [ref("u", "Plate U", [tag("u1", "infer")])] });
     await settle();
@@ -1385,6 +1386,23 @@ describe("links you draw", () => {
     const ids = [...document.querySelectorAll<HTMLElement>("#pane-ranked .row")].map((r) => r.dataset.go);
     expect(ids).toEqual(["c", "b"]);
     expect($("#pane-ranked .row.linked").textContent).toContain("0.50");
+  });
+
+  it("Related is one Tab stop, and the arrow keys go through it (E1-6)", async () => {
+    await mount();
+    const rows = () => [...document.querySelectorAll<HTMLElement>("#pane-ranked .row")];
+    const press = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    $('.m-tab[data-pane="ranked"]').click();
+    expect(rows().map((r) => r.tabIndex)).toEqual([0, -1]);
+    rows()[0].focus();
+    press("ArrowDown");
+    expect([document.activeElement, ...rows().map((r) => r.tabIndex)]).toEqual([rows()[1], -1, 0]);
+    press("ArrowDown"); // the last one
+    expect(document.activeElement).toBe(rows()[1]);
+    press("Home");
+    expect([document.activeElement, ...rows().map((r) => r.tabIndex)]).toEqual([rows()[0], 0, -1]);
+    press("End");
+    expect(document.activeElement).toBe(rows()[1]);
   });
 
   it("keeps 'Linked by you' under a technique filter", async () => {

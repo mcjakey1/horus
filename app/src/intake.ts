@@ -97,7 +97,7 @@ function pastedName(f: File, alt: string, url = ""): string {
   try {
     end = decodeURIComponent(end);
   } catch {} // a stray % is part of the name
-  const name = [alt, end].map((s) => s.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").trim().slice(0, 80).trim()).find(Boolean);
+  const name = [alt, end].map((s) => s.replace(/[\s\\/:*?"<>|\u0000-\u001f]+/g, " ").trim().slice(0, 80).trim()).find(Boolean);
   return name ? `${name}.png` : f.name || "pasted.png";
 }
 
