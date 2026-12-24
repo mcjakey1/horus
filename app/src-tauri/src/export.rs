@@ -3,6 +3,7 @@
 //! Each export makes its own dated folder, so two never mix (A16). Nothing is ever
 //! overwritten: names that are taken get ` (2)`, ` (3)` and so on.
 
+use crate::integrity::blake3_of;
 use crate::library::image_path_in;
 use crate::model::{Board, Reference};
 use serde::Serialize;
@@ -10,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use tempfile::NamedTempFile;
 
 const OUTSIDE: &str = "Choose a folder outside the library.";
@@ -26,6 +28,9 @@ pub struct ExportReport {
     pub credits: Option<String>,
     /// (reference id, reason). Serialises as `[string, string][]`.
     pub skipped: Vec<(String, String)>,
+    /// Reference ids of copied files that are not as they were added: damaged, or changed by
+    /// another program.
+    pub changed: Vec<String>,
     /// The new folder the files went into, absolute, under `dest` as it was picked.
     pub folder: String,
 }
@@ -80,6 +85,12 @@ pub fn export_board(
             });
         match copied {
             Ok(name) => {
+                let hash = image_path_in(&root, &r.file)
+                    .ok()
+                    .and_then(|src| blake3_of(&src, &AtomicBool::new(false)).ok()?);
+                if hash.as_ref() != Some(&r.hash) {
+                    report.changed.push(id.clone());
+                }
                 taken.insert(name.to_lowercase());
                 report.written.push(name.clone());
                 entries.push((name, r));
@@ -302,6 +313,7 @@ mod tests {
     fn lib(titles: [&str; 3]) -> Lib {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Library");
+        fs::create_dir(&root).unwrap();
         let paths: Vec<PathBuf> = ["small.jpg", "rotated.jpg", "p3_red.png"]
             .iter()
             .map(|n| fixture(n))
@@ -517,6 +529,19 @@ mod tests {
             want,
             "no leftover temp file of any name"
         );
+    }
+
+    #[test]
+    fn a_damaged_original_is_copied_and_named() {
+        // S8-5: half a file was given to a client without a word.
+        let l = lib(["Harbour", "Pier", "Gull"]);
+        let file = image_path_in(&l.root, &l.refs[1].file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let rep = export_board(&l.root, &l.board, &l.refs, dest.path()).unwrap();
+        assert_eq!(rep.written.len(), 3);
+        assert_eq!(rep.changed, [l.refs[1].id.clone()]);
     }
 
     #[test]
@@ -757,12 +782,13 @@ mod tests {
             written: vec!["1 - a.jpg".into()],
             credits: Some("credits.txt".into()),
             skipped: vec![("r1".into(), "missing".into())],
+            changed: vec!["r2".into()],
             folder: "/x/B 2026-12-23".into(),
         };
         let v = serde_json::to_value(&rep).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({ "written": ["1 - a.jpg"], "credits": "credits.txt", "skipped": [["r1", "missing"]], "folder": "/x/B 2026-12-23" })
+            serde_json::json!({ "written": ["1 - a.jpg"], "credits": "credits.txt", "skipped": [["r1", "missing"]], "changed": ["r2"], "folder": "/x/B 2026-12-23" })
         );
     }
 }

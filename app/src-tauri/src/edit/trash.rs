@@ -86,7 +86,7 @@ pub fn to_trash(data: &LibraryData, ids: &[String], at: &str) -> Result<Edit, Ed
     let touches = |l: &Link| want.contains(l.from_ref.as_str()) || want.contains(l.to_ref.as_str());
     let mut links: Vec<&Link> = data.links.iter().filter(|l| touches(l)).collect();
     let index: Vec<usize> = places(data.references.len(), gone_from_library(&data.trash)).collect();
-    let on_board: Vec<HashMap<&str, usize>> = data
+    let mut on_board: Vec<HashMap<&str, usize>> = data
         .boards
         .iter()
         .map(|b| {
@@ -97,11 +97,11 @@ pub fn to_trash(data: &LibraryData, ids: &[String], at: &str) -> Result<Edit, Ed
     let mut items = vec![];
     // From the last to the first: the Trash shows its newest first.
     for (i, r) in gone.iter().rev() {
-        let boards = data.boards.iter().zip(&on_board);
+        let boards = data.boards.iter().zip(&mut on_board);
         let boards = boards.filter_map(|(b, on)| {
             Some(Place {
                 board_id: b.id.clone(),
-                index: *on.get(r.id.as_str())?,
+                index: on.remove(r.id.as_str())?, // once, should two pictures share an id
             })
         });
         let boards = boards.collect();

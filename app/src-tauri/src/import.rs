@@ -1016,6 +1016,7 @@ mod tests {
         fs::create_dir_all(&sub).unwrap();
         fs::copy(fixture("small.jpg"), sub.join("small.jpg")).unwrap();
         let lib = dir.path().join("lib");
+        fs::create_dir(&lib).unwrap();
         let out = import(&lib, &[dir.path().join("Été")]);
         assert_eq!(out.references.len(), 1);
         assert!(out.report.skipped.is_empty());
@@ -1117,6 +1118,7 @@ mod tests {
     fn parent_folder_import_skips_library() {
         let dir = tempfile::tempdir().unwrap();
         let lib = dir.path().join("Horus");
+        fs::create_dir(&lib).unwrap();
         fs::copy(fixture("small.jpg"), dir.path().join("outside.jpg")).unwrap();
         let first = import(&lib, &[dir.path().to_path_buf()]);
         assert_eq!(first.references.len(), 1);

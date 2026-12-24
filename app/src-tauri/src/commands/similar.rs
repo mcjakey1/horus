@@ -264,12 +264,13 @@ fn set_phase<R: Runtime>(app: &AppHandle<R>, run: u64, phase: Phase) -> bool {
     true
 }
 
-/// Raw text to stderr, copy to the artist (R11).
+/// Raw text to stderr, copy to the artist (R11). A pause ends with it.
 fn set_find_similar(st: &AppState, v: FindSimilar) -> Result<(), String> {
     update_settings(
         st,
         SettingsPatch {
             find_similar: Some(v),
+            find_similar_paused: Some(false),
             ..SettingsPatch::default()
         },
     )
@@ -776,11 +777,21 @@ pub fn on_change<R: Runtime>(app: &AppHandle<R>, change: &Change) {
 /// Start-up (B4): when the settings say "on", resume the `.part` download if any, load, index.
 pub fn resume_on_start<R: Runtime>(app: &AppHandle<R>) {
     let st = app.state::<AppState>();
-    if settings::load(&st.config_dir).find_similar != FindSimilar::On {
+    let settings = settings::load(&st.config_dir);
+    if settings.find_similar != FindSimilar::On {
         return;
     }
+    similar_of(app).paused = settings.find_similar_paused;
     if let Some((run, cancel)) = begin(app) {
         spawn_pipeline(app, run, cancel);
+    }
+}
+
+/// Horus ends: the pass stops within one picture, and what it has read is saved.
+pub fn finish<R: Runtime>(app: &AppHandle<R>) {
+    let indexer = similar_of(app).indexer.take();
+    if let Some(i) = indexer {
+        i.stop();
     }
 }
 
@@ -873,6 +884,7 @@ pub fn similar_status<R: Runtime>(app: AppHandle<R>) -> Result<SimilarStatus, St
 #[tauri::command(async)]
 pub fn similar_enable<R: Runtime>(app: AppHandle<R>) -> Result<SimilarStatus, String> {
     set_find_similar(&app.state::<AppState>(), FindSimilar::On)?;
+    similar_of(&app).paused = false;
     if let Some((run, cancel)) = begin(&app) {
         spawn_pipeline(&app, run, cancel);
     }
@@ -954,6 +966,13 @@ pub fn similar_pause<R: Runtime>(app: AppHandle<R>, paused: bool) -> Result<Simi
                 Phase::Indexing
             };
         }
+    }
+    let patch = SettingsPatch {
+        find_similar_paused: Some(paused),
+        ..SettingsPatch::default()
+    };
+    if let Err(e) = update_settings(&app.state::<AppState>(), patch) {
+        eprintln!("Find similar: {e}"); // it is paused now, only the next start won't know
     }
     publish(&app, true);
     Ok(build_status(&app))

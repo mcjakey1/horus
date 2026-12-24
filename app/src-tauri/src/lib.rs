@@ -232,6 +232,7 @@ pub fn run() {
                     }
                     CloseDecision::Wait => eprintln!("Horus: an import was still running on exit."),
                 }
+                commands::similar::finish(app);
             }
         });
 }

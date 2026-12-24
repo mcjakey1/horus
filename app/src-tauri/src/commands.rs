@@ -2616,7 +2616,10 @@ mod tests {
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"lastLibrary": null, "theme": "system", "findSimilar": "unset", "introSeen": false})
+            serde_json::json!({
+                "lastLibrary": null, "theme": "system", "findSimilar": "unset",
+                "findSimilarPaused": false, "introSeen": false, "window": null
+            })
         );
     }
 
@@ -2671,7 +2674,7 @@ mod tests {
         let e = created();
         assert_eq!(
             create_library(e.handle(), e.lib.clone(), false).unwrap_err(),
-            "That folder already contains a Horus library. Open it instead."
+            "That folder already contains a Horus library. Open it instead, or choose another folder."
         );
         let empty = Path::new(&e.lib)
             .join("images")
@@ -2701,7 +2704,7 @@ mod tests {
     #[test]
     fn create_refuses_existing_library_with_open_hint() {
         let e = created();
-        let hint = "That folder already contains a Horus library. Open it instead.";
+        let hint = "That folder already contains a Horus library. Open it instead, or choose another folder.";
         assert_eq!(
             create_library(e.handle(), e.lib.clone(), false).unwrap_err(),
             hint

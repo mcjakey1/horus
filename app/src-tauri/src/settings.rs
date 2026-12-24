@@ -33,6 +33,8 @@ pub struct Settings {
     pub last_library: Option<String>,
     pub theme: Theme,
     pub find_similar: FindSimilar,
+    /// Paused by the artist: the next start waits too.
+    pub find_similar_paused: bool,
     /// Plan 6 Task 4: the intro played once (or was skipped); "Play intro" never changes it.
     pub intro_seen: bool,
     /// Where the window was when Horus closed.
@@ -47,6 +49,7 @@ pub struct SettingsPatch {
     pub last_library: Option<String>,
     pub theme: Option<Theme>,
     pub find_similar: Option<FindSimilar>,
+    pub find_similar_paused: Option<bool>,
     pub intro_seen: Option<bool>,
     pub window: Option<Place>,
 }
@@ -61,6 +64,9 @@ impl Settings {
         }
         if let Some(f) = p.find_similar {
             self.find_similar = f;
+        }
+        if let Some(paused) = p.find_similar_paused {
+            self.find_similar_paused = paused;
         }
         if let Some(seen) = p.intro_seen {
             self.intro_seen = seen;

@@ -295,7 +295,7 @@ fn importing_a_picture_again_puts_a_changed_file_right_and_keeps_it() {
     };
     for (n, kept) in [(1, "changed.jpg"), (2, "changed-2.jpg")] {
         // A program saved over it, and its thumbnail was made again from that.
-        let other = [fixture("rotated.jpg"), fixture("baseline.jpg")][n - 1].clone();
+        let other = [fixture("rotated.jpg"), fixture("p3_red.png")][n - 1].clone();
         fs::copy(&other, &file).unwrap();
         fs::write(&thumb, b"of the changed one").unwrap();
         let r = e.import("small.jpg").unwrap();

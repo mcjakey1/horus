@@ -80,11 +80,16 @@ pub fn sweep_tmp(root: &Path) -> Vec<PathBuf> {
     swept
 }
 
+/// A plain file with something in it: a power cut can leave an empty one.
+fn whole(m: fs::Metadata) -> bool {
+    m.is_file() && m.len() > 0
+}
+
 /// True when both thumbnails of `hash` exist (the rebuild skips those).
 pub fn has_thumbs(root: &Path, hash: &str) -> bool {
     [256, 1024]
         .iter()
-        .all(|&s| thumb_path_in(root, hash, s).is_ok_and(|p| p.is_file()))
+        .all(|&s| thumb_path_in(root, hash, s).is_ok_and(|p| fs::metadata(p).is_ok_and(whole)))
 }
 
 /// What is in the library's picture folders, from one listing of each: asking the system about
@@ -92,7 +97,7 @@ pub fn has_thumbs(root: &Path, hash: &str) -> bool {
 /// file (a link), is still asked for by its path.
 pub struct Files<'a> {
     root: &'a Path,
-    /// Name, and whether it is a plain file.
+    /// Name, and whether it is a plain file with something in it.
     images: HashMap<String, bool>,
     thumbs: [HashMap<String, bool>; 2],
 }
@@ -103,7 +108,7 @@ impl Files<'_> {
             let entries = fs::read_dir(dir).into_iter().flatten().flatten();
             let name = |e: &fs::DirEntry| e.file_name().to_string_lossy().into_owned();
             entries
-                .map(|e| (name(&e), e.file_type().is_ok_and(|t| t.is_file())))
+                .map(|e| (name(&e), e.metadata().is_ok_and(whole)))
                 .collect()
         };
         Files {
@@ -115,7 +120,7 @@ impl Files<'_> {
 
     pub fn has_image(&self, file: &str) -> bool {
         self.images.get(file) == Some(&true)
-            || image_path_in(self.root, file).is_ok_and(|p| p.is_file())
+            || image_path_in(self.root, file).is_ok_and(|p| fs::metadata(p).is_ok_and(whole))
     }
 
     /// `has_thumbs`, from the listing.
@@ -549,6 +554,11 @@ pub(crate) mod tests {
         rebuild_thumbs(&lib.root, &r.hash, &r.file).unwrap();
         assert!(thumb.exists());
         assert!(check(&lib).missing_thumbs.is_empty());
+        // What a power cut leaves is no thumbnail, and no picture.
+        fs::write(&thumb, b"").unwrap();
+        assert_eq!(check(&lib).missing_thumbs, vec![r.id.clone()]);
+        fs::write(image_path_in(&lib.root, &r.file).unwrap(), b"").unwrap();
+        assert_eq!(check(&lib).missing_originals, vec![r.id.clone()]);
     }
 
     #[test]

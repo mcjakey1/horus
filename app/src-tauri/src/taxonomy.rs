@@ -1031,7 +1031,7 @@ mod tests {
         // Spot-check the fields the brief names.
         assert!(back["operations"][0].get("color").is_some());
         assert!(back["techniques"][0].get("examples").is_some());
-        assert_eq!(back["version"], Value::from(2));
+        assert_eq!(back["version"], Value::from(TAXONOMY_VERSION));
     }
 
     #[test]
@@ -1308,7 +1308,7 @@ mod tests {
         let root = dir.path();
         let mut v: Value =
             serde_json::from_str(&std::fs::read_to_string(seed_path()).unwrap()).unwrap();
-        v["version"] = Value::from(3);
+        v["version"] = Value::from(TAXONOMY_VERSION + 1);
         let bytes = serde_json::to_vec(&v).unwrap();
         std::fs::write(root.join("taxonomy.json"), &bytes).unwrap();
         std::fs::copy(seed_path(), root.join("taxonomy.bak.json")).unwrap();
