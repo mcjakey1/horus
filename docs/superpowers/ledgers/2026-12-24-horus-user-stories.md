@@ -65,6 +65,7 @@ Asked for on 2026-12-24: "just do more QA with user stories and then check for i
 - In the Tree and the Radial a technique with several branches shows the path that the artist came by.
 - Compare and Related use the same limit (0.05) for "not related by technique".
 - Find duplicates also compares fine detail, so pages of one book are no longer "very likely the same picture". The limits were measured on 2,002 pictures and 1,164 copies of them; the numbers are in `duplicates.rs`.
+- That makes the scan slower: 1.8 seconds instead of 1 with 10,000 pictures, a third of which look roughly like another one. It stays so, because the quick answer was wrong 972 times there. Each pair is compared once, on all threads; before that it took 3.5 seconds.
 
 ## Window
 
