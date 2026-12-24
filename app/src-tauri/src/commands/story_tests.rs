@@ -186,9 +186,84 @@ fn a_close_waits_for_typed_text() {
     set_typing(e.handle(), false); // saved, or to be thrown away
     assert!(!owed(), "the close went on");
     assert_eq!(close_decision(&state), CloseDecision::Close);
-    // Without its window there is nobody left to ask.
+}
+
+fn first_tag(e: &Env) -> serde_json::Value {
+    saved(e)["references"][0]["tags"][0]["techniqueId"].clone()
+}
+
+/// A sign-out, and Quit from the Dock on a Mac, send `Exit` alone. Nobody is left to ask, and
+/// nothing is waited for.
+#[test]
+fn an_exit_saves_at_once_whatever_still_runs() {
+    let (e, id) = with_small();
+    add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
+    let state = st(&e);
     set_typing(e.handle(), true);
-    assert_eq!(exit_decision(&state), CloseDecision::Close);
+    let _gate = lock(&state.import_gate);
+    crate::on_run(&e.handle(), &tauri::RunEvent::Exit);
+    assert_eq!(first_tag(&e), "chiaroscuro");
+}
+
+#[test]
+fn another_close_goes_ahead_when_one_waits_too_long() {
+    let (e, id) = with_small();
+    let state = st(&e);
+    let _gate = lock(&state.import_gate); // a copy that hangs
+    add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
+    let later = || {
+        let mut since = lock(&state.close_since);
+        *since = Some(since.unwrap() - PATIENCE);
+    };
+    assert_eq!(window_close(&state), CloseDecision::Wait);
+    assert_eq!(window_close(&state), CloseDecision::Wait, "a double click");
+    later();
+    set_typing(e.handle(), true); // the window asks about typed text
+    assert_eq!(window_close(&state), CloseDecision::Wait);
+    later(); // and says nothing more
+    assert_eq!(window_close(&state), CloseDecision::Close);
+    assert_eq!(first_tag(&e), "chiaroscuro");
+}
+
+/// The end of the typing closed the window, which found the gate held and was told to wait, which
+/// ended the typing again, as fast as both could.
+#[test]
+fn a_close_is_left_to_whoever_holds_the_gate() {
+    let e = created();
+    let state = st(&e);
+    let owed = || state.close_owed.load(Ordering::SeqCst);
+    let h = e.handle();
+    let gate = hold_gate(&h);
+    assert_eq!(close_decision(&state), CloseDecision::Wait);
+    set_typing(e.handle(), false);
+    assert!(owed(), "not tried while the gate is held");
+    drop(gate);
+    assert!(!owed());
+}
+
+#[test]
+fn a_rebuild_stops_for_a_close() {
+    let e = created();
+    let names = ["small.jpg", "p3_red.png", "rotated.jpg"];
+    let ids = names.map(|n| e.import(n).unwrap().added[0].clone());
+    wait_saved(&e);
+    let root = root_of(&e);
+    ids.iter().for_each(|id| drop_thumbs(&root, id));
+    let slow = &crate::integrity::tests::SLOW;
+    lock(slow).push((root.clone(), Duration::from_millis(400)));
+    open_library(e.handle(), e.lib.clone()).unwrap();
+    let state = st(&e);
+    until("the rebuild began", || {
+        state.import_gate.try_lock().is_err()
+    });
+    assert_eq!(close_decision(&state), CloseDecision::Wait);
+    until("the close was taken", || {
+        !state.close_owed.load(Ordering::SeqCst)
+    });
+    assert!(
+        !crate::integrity::has_thumbs(&root, &ids[2]),
+        "it went on to the end"
+    );
 }
 
 #[test]

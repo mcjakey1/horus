@@ -320,10 +320,15 @@ pub fn search(tax: &Taxonomy, data: &LibraryData, q: &str, board: Option<&Board>
     }
     let members: Option<HashSet<&str>> =
         board.map(|b| b.reference_ids.iter().map(String::as_str).collect());
-    let shown = |r: &&Reference| members.as_ref().is_none_or(|m| m.contains(r.id.as_str()));
-    let refs: Vec<&Reference> = data.references.iter().filter(shown).collect();
+    let on = |id: &str| members.as_ref().is_none_or(|m| m.contains(id));
+    let refs = data.references.iter().filter(|r| on(&r.id));
+    let refs: Vec<&Reference> = refs.collect();
     let mut whys: HashMap<&str, Vec<&str>> = HashMap::new();
     for l in &data.links {
+        // Words about a picture that is not on the board are not the board's.
+        if !(on(&l.from_ref) && on(&l.to_ref)) {
+            continue;
+        }
         for end in [&l.from_ref, &l.to_ref] {
             whys.entry(end).or_default().push(&l.why);
         }
@@ -1071,6 +1076,19 @@ mod tests {
             matches!(&r.hits[0], Hit::Technique { count: 1, .. }),
             "{r:?}"
         );
+        // A link's words: only when both its pictures are on the board.
+        lib.links = [("r6", "r7", "same curve"), ("r7", "r0", "other client")]
+            .map(|(from, to, why)| crate::model::Link {
+                id: why.into(),
+                from_ref: from.into(),
+                to_ref: to.into(),
+                why: why.into(),
+            })
+            .into();
+        let hits = |q: &str| super::search(&seed(), &lib, q, Some(&board)).references;
+        assert_eq!(hits("same curve"), ["r6", "r7"]);
+        assert!(hits("other client").is_empty());
+        assert_eq!(found(&lib, "other client").references, ["r0", "r7"]);
     }
 
     #[test]

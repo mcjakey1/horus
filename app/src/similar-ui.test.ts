@@ -190,7 +190,7 @@ describe("Find similar UI", () => {
       const ranked = $("#pane-ranked")!.innerHTML;
       $('[data-pane="similar"]')!.click();
       await settle(0);
-      expect(r.api.similarByRef).toHaveBeenCalledWith("a");
+      expect(r.api.similarByRef).toHaveBeenCalledWith("a", null);
       const pane = $("#pane-similar")!;
       expect(pane.hidden).toBe(false);
       expect(pane.textContent).toContain("Looks alike — not about technique.");
@@ -273,9 +273,15 @@ describe("Find similar UI", () => {
       await settle(0);
       const ids = () => [...$("#pane-similar")!.querySelectorAll<HTMLElement>("[data-go]")].map((e) => e.dataset.go);
       expect(ids()).toEqual(["b"]);
+      expect(r.api.similarByRef).toHaveBeenLastCalledWith("a", "bd"); // the best of that board, not what is left of the best of all
+      vi.mocked(r.api.similarByRef).mockReturnValueOnce(new Promise(() => {}));
       r.store.setScope(null);
+      expect(ids()).toEqual([]); // nothing old stays while Rust looks
+      r.store.setScope("bd");
+      vi.mocked(r.api.similarByRef).mockResolvedValue([]);
+      r.store.apply({ references: [], removed: [], canUndo: true, canRedo: false, boards: [{ id: "bd", name: "Posters", referenceIds: ["a"] }] });
       await settle(0);
-      expect(ids()).toEqual(["b", "c"]);
+      expect($("#pane-similar")!.textContent).toContain("Nothing on this board looks like it yet.");
     });
 
     it("group_filters_by_scope", async () => {
@@ -284,8 +290,10 @@ describe("Find similar UI", () => {
       await settle();
       const ids = () => [...group()!.querySelectorAll<HTMLElement>('[role="option"]')].map((e) => e.dataset.r);
       expect(ids()).toEqual(["b"]);
+      expect(r.api.similarByText).toHaveBeenLastCalledWith("backlit", "bd");
       r.store.setScope(null);
-      await settle(0);
+      expect(ids()).toEqual([]); // asked again
+      await settle();
       expect(ids()).toEqual(["b", "c"]);
     });
 
@@ -299,7 +307,7 @@ describe("Find similar UI", () => {
     it("drop_searches_not_imports", async () => {
       r.drop("drop", ["C:\\x\\dropped.png"]);
       await settle(0);
-      expect(r.api.similarByFile).toHaveBeenCalledWith("C:\\x\\dropped.png");
+      expect(r.api.similarByFile).toHaveBeenCalledWith("C:\\x\\dropped.png", null);
       expect(r.api.importPaths).not.toHaveBeenCalled();
       const ids = [...group()!.querySelectorAll<HTMLElement>('[role="option"]')].map((e) => e.dataset.r);
       expect(ids).toEqual(["c"]);
@@ -320,13 +328,13 @@ describe("Find similar UI", () => {
       await settle(0);
       style.remove();
       expect(r.api.importPaths).not.toHaveBeenCalled();
-      expect(r.api.similarByFile).toHaveBeenCalledWith("C:\\x\\dropped.png");
+      expect(r.api.similarByFile).toHaveBeenCalledWith("C:\\x\\dropped.png", null);
       expect($(".search")!.classList.contains("is-drag")).toBe(false);
     });
 
     it("first_reference_reaches_tab_without_a_manual_show (review 1)", async () => {
       // The rig never calls show(): the view's own first show() was buffered until wiring.
-      expect(r.api.similarByRef).toHaveBeenCalledWith("a");
+      expect(r.api.similarByRef).toHaveBeenCalledWith("a", null);
       $('[data-pane="similar"]')!.click();
       await settle(0);
       expect([...$("#pane-similar")!.querySelectorAll<HTMLElement>("[data-go]")].length).toBe(2);

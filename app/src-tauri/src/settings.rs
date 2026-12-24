@@ -110,7 +110,10 @@ pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
     if let Ok(old) = std::fs::read(&file)
         && parse(&old).is_some()
     {
-        write_atomic(&dir.join(BACKUP), &old)?;
+        // The change matters more than the backup of what was there before.
+        if let Err(e) = write_atomic(&dir.join(BACKUP), &old) {
+            eprintln!("Horus: {BACKUP} was not updated: {e}");
+        }
     }
     let json = serde_json::to_vec_pretty(s).map_err(std::io::Error::other)?;
     write_atomic(&file, &json)
@@ -163,6 +166,13 @@ mod tests {
         assert_eq!(load(dir.path()), s, "the one before the last change");
         save(dir.path(), &s).unwrap(); // and the damaged one is not kept in its place
         write("");
+        assert_eq!(load(dir.path()), s);
+        // A backup that can't be written stops no change.
+        let blocked = dir.path().join(format!("{BACKUP}.tmp"));
+        std::fs::create_dir(&blocked).unwrap();
+        save(dir.path(), &s).unwrap();
+        s.theme = Theme::Dark;
+        save(dir.path(), &s).unwrap();
         assert_eq!(load(dir.path()), s);
     }
 }

@@ -46,6 +46,7 @@ export function mountLinkEditor(
   opts: { fromRef: string; toRef?: string; linkId?: string },
 ): { close(): void; el: HTMLElement } {
   const name = `le${++uid}`;
+  const library = store.root; // the one these words are for: a switch closes the box once the next one is open
   const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
   const title = (id: string) => store.refs.get(id)?.title ?? id;
   const st = {
@@ -83,6 +84,8 @@ export function mountLinkEditor(
 
   let seq = 0; // drops the answers to earlier words
   let found: SearchResult | null = null; // what the words found, best first; null while there are none
+  let stale = false; // the rows still up are for the words before these: no key chooses one
+  let asked = false; // Enter came before these words' answer: its first row is chosen when it lands
   /** The words go to the search at the top of the window: this box finds what that one does (F10-1),
    * and under "Show only this board" it keeps to that board too (P10-5). */
   function ask() {
@@ -92,8 +95,12 @@ export function mountLinkEditor(
       if (mine !== seq || st.toRef) return; // typed on, or chosen
       found = r;
       st.active = 0;
+      stale = false;
       renderOpts();
+      if (asked) chooseActive();
     };
+    stale = true;
+    asked = false;
     if (tooShort(q)) show(null);
     else api.search(q, store.scope).then(show, () => show({ hits: [], techniques: 0, references: [] }));
   }
@@ -115,12 +122,12 @@ export function mountLinkEditor(
       const n = $(".le-opts").children.length;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        if (n) st.active = (st.active + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+        if (n && !stale) st.active = (st.active + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
         renderOpts();
       } else if (e.key === "Enter" && !e.isComposing) {
         e.preventDefault();
-        const id = $(".le-opts").children[st.active]?.getAttribute("data-r");
-        if (id) choose(id);
+        asked = stale;
+        if (!stale) chooseActive();
       }
     });
     $(".le-opts").addEventListener("click", (e) => {
@@ -150,6 +157,10 @@ export function mountLinkEditor(
     } else q.removeAttribute("aria-activedescendant");
   }
 
+  function chooseActive() {
+    const id = $(".le-opts").children[st.active]?.getAttribute("data-r");
+    if (id) choose(id);
+  }
   function choose(id: string) {
     st.toRef = id;
     renderPick();
@@ -216,7 +227,7 @@ export function mountLinkEditor(
   }
 
   if (st.linkId) why.value = why.defaultValue = existing()?.why ?? "";
-  const draftKey = (to: string | null) => `${store.root}|${opts.linkId ?? `${opts.fromRef}>${to ?? ""}`}`;
+  const draftKey = (to: string | null) => `${library}|${opts.linkId ?? `${opts.fromRef}>${to ?? ""}`}`;
   // Opened for one picture or link: its own draft. Opened to choose one: the last draft from here.
   const begun = opts.linkId || st.toRef ? draftKey(st.toRef) : [...drafts.keys()].reverse().find((k) => k.startsWith(draftKey(null)) && store.inScope(drafts.get(k)!.toRef ?? opts.fromRef));
   const draft = begun ? drafts.get(begun) : undefined;

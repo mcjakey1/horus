@@ -147,7 +147,7 @@ export function wireSimilar(
     asking = true;
     let next: PaneState;
     try {
-      next = { ids: (await api.similarByRef(id)).map((h) => h.id) };
+      next = { ids: (await api.similarByRef(id, store.scope)).map((h) => h.id) };
     } catch (err) {
       const code = String(err);
       next = code === "NotIndexedYet"
@@ -177,7 +177,7 @@ export function wireSimilar(
         .map((r, k) => `<button class="row sim-row" tabindex="${k ? -1 : 0}" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}"><span class="t"><img src="${esc(api.assetUrl(r.thumb256))}" alt="${esc(r.title)}" loading="lazy"></span><span><b>${esc(r.title)}</b></span></button>`);
       const part = soFar(); // F6-1: no answer about the whole library yet
       body = (part ? `<p class="none">Horus has looked at ${part} so far${rows.length ? "" : " and found none like it"}.</p>` : "") + rows.join("");
-      body ||= `<p class="none">Nothing in this library looks like it yet.</p>`;
+      body ||= `<p class="none">Nothing ${store.scope === null ? "in this library" : "on this board"} looks like it yet.</p>`;
     }
     const at = el.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.go : undefined;
     el.innerHTML = `<p class="pane-note">${NOTE}</p>${body}`;
@@ -196,7 +196,7 @@ export function wireSimilar(
     // The response slot is taken now: a typed query, Esc or a later drop makes this one stale.
     const show = hooks.search.beginDrop();
     show({ note: "Searching…" });
-    api.similarByFile(p.paths[0]).then(
+    api.similarByFile(p.paths[0], store.scope).then(
       (hits) => on && show({ ids: hits.map((h) => h.id) }),
       (err) => on && show({ note: DROP_NOTES[String(err)] ?? FAILED }),
     );
@@ -207,8 +207,9 @@ export function wireSimilar(
     // A switch shows the new library's first reference right after (onShow), so `current`
     // stays as it is; only the old library's rows go.
     if (e.reset && on && current) pending();
-    if (e.scope || e.scopeCleared) {
-      paintPane();
+    if (e.scope || e.scopeCleared || (e.boards && store.scope !== null)) {
+      if (on && current) pending(); // Rust lists the best of the board alone: another board, another list
+      void load();
       hooks.search.refresh();
     } else if (e.references.length || e.removed.length) paintPane(); // a renamed title (Task 3c), a picture in the Trash (F6-3)
   });
@@ -229,7 +230,7 @@ export function wireSimilar(
       void load();
     },
     soFar,
-    search: () => (on ? async (q: string) => (await api.similarByText(q)).map((h) => h.id) : undefined),
+    search: () => (on ? async (q: string) => (await api.similarByText(q, store.scope)).map((h) => h.id) : undefined),
     destroy() {
       life.abort();
       unsub();

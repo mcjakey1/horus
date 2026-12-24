@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api, Change } from "./api";
+import { ref, storeWith } from "./boards/boards.test-util";
 import { guardRepeats, wireUndoKeys } from "./keys";
 import type { Store } from "./store";
 
@@ -199,6 +200,30 @@ describe("undo keys", () => {
     press(document.body, { key: "y", ctrlKey: true });
     await tick();
     expect(said()[0]).toBe("Nothing to redo."); // an empty Change has no step
+  });
+
+  it("under Show only this board it names no other board, and no picture of one (P10-6)", async () => {
+    document.body.innerHTML = `<p id="did"></p>`;
+    const long = "Portrait for the other client, second sitting in the studio";
+    const boards = [{ id: "h", name: "Harbour", referenceIds: ["a"] }, { id: "x", name: "Rival Ltd", referenceIds: ["b", "c"] }];
+    const store = storeWith([ref("a", "Pier"), ref("b", long), ref("c", "Gulls")], boards);
+    const said = async (step: string, c: Partial<Change> = {}) => {
+      off();
+      off = wireUndoKeys(document, { undo: vi.fn(async () => ({ ...undone, ...c, step })) } as unknown as Api, store, vi.fn());
+      press(document.body, { key: "z", ctrlKey: true });
+      await tick();
+      return document.getElementById("did")!.textContent;
+    };
+    const cut = `title of “${long.slice(0, 40)}…” changed`;
+    expect(await said(cut)).toBe(`Undone: ${cut}`);
+    store.setScope("h");
+    const hidden = "Undone: a change outside this board";
+    expect(await said(cut)).toBe(hidden);
+    expect(await said("link from “Pier” to “Gulls” added")).toBe(hidden);
+    expect(await said("board “Rival Ltd” renamed to “Rival”", { boards: [boards[0], { ...boards[1], name: "Rival" }] })).toBe(hidden);
+    expect(await said("“Pier” taken off board “Harbour”")).toBe("Undone: “Pier” taken off board “Harbour”");
+    expect(await said("title of “Quay” changed", { references: [ref("a", "Quay")] })).toBe("Undone: title of “Quay” changed");
+    expect(await said("“Gulls” added", { removed: ["c"] })).toBe(hidden); // named by what it was
   });
 
   it("a refused undo changes nothing and says why in plain words (M4)", async () => {

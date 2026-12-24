@@ -45,6 +45,7 @@ describe("search", () => {
     scope = null;
     answer({ hits: refHits("a"), references: ["a"] });
     h.refresh();
+    expect(list().textContent).toBe(""); // the other board's answer goes at once
     await settle(0);
     expect(api.search).toHaveBeenLastCalledWith("logo", null);
     expect(list().querySelector('[data-r="a"]')).not.toBeNull();

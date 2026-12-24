@@ -463,6 +463,26 @@ describe("intake", () => {
     expect(review).toHaveBeenCalledWith([{ ids: ["n1", "e"], certainty: "same" }]);
   });
 
+  it("under Show only this board a picture of another one is not named, shown or merged into (P10-6)", async () => {
+    store.boards = [{ id: "h", name: "Harbour", referenceIds: ["r1"] }];
+    store.setScope("h");
+    const twice: [string, string][] = [["C:/in/a.jpg", "e"], ["C:/in/b.jpg", "r1"], ["C:/in/c.jpg", "n1"]];
+    vi.mocked(api.importBytes).mockResolvedValueOnce(result({ added: ["n1"], similar: [["n1", "e"]], duplicates: twice }, [ref("n1")]));
+    paste(document.body, [{ type: "image/png", file: new File([new Uint8Array([1])], "x.png", { type: "image/png" }) }], { "text/uri-list": "https://ex.org/x.png" });
+    await flush();
+    await flush();
+    const rows = () => [...body().querySelectorAll(".intake-dups li")].map((li) => li.textContent);
+    expect(rows()).toEqual([
+      "a is the same picture as one that is not on this board. Add anyway",
+      "b is the same picture as Plate r1. Add anyway Show Merge",
+      "c is the same picture as Plate n1. Add anyway Show Merge", // added just now
+    ]);
+    expect(body().innerHTML).not.toContain("Plate e");
+    store.setScope(null);
+    expect(rows()[0]).toBe("a is the same picture as Plate e. Add anyway Show Merge");
+    expect(body().textContent).toContain("Plate n1 is the same picture as Plate e, in a different file.");
+  });
+
   it("two files with one name are told apart by their type, in both kinds of row", async () => {
     store.apply(change([ref("e", { title: "sky", file: "images/e.hdr" })]));
     const twin = ref("n1", { title: "sky", file: "images/n1.exr" });

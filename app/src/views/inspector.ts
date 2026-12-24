@@ -196,7 +196,7 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
     const tiles = members(node.id).map((id) => {
       const r = g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>;
       const ref = s.refs.get(r.refId)!;
-      return `<button class="thumb" data-open="${esc(ref.id)}" title="${esc(ref.title)}" aria-label="Open ${esc(ref.title)}"><span class="t"><span class="tplate">${opts.assetUrl ? `<img alt="" src="${esc(opts.assetUrl(ref.thumb256))}">` : ""}</span>${r.via.region ? `<span class="treg"></span>` : ""}</span></button>`;
+      return `<button class="thumb" data-open="${esc(ref.id)}" title="${esc(ref.title)}" aria-label="Open ${esc(ref.title)}"><span class="t"><span class="tplate">${opts.assetUrl ? `<img alt="" loading="lazy" src="${esc(opts.assetUrl(ref.thumb256))}">` : ""}</span>${r.via.region ? `<span class="treg"></span>` : ""}</span></button>`;
     });
     const refsHTML = `<h3 class="insp-h">References ${count(node.count)}</h3>
       ${tiles.length ? `<div class="thumbs">${tiles.join("")}</div>` : `<p class="none">No reference has this technique yet.</p>`}`;
@@ -247,11 +247,12 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
 
   // Inks and tile geometry, through the CSSOM.
   if (opId) el.querySelector<HTMLElement>(".insp-crumb")!.style.setProperty("--op-text", opInk(tax, opId).text);
-  if (node?.kind === "tech")
-    for (const id of members(node.id)) {
+  if (node?.kind === "tech") {
+    const tiles = el.querySelectorAll<HTMLElement>(".thumb"); // in the members' order: a search for each is slow with thousands
+    members(node.id).forEach((id, i) => {
       const r = g.nodes.get(id) as Extract<TaxNode, { kind: "ref" }>;
       const ref = s.refs.get(r.refId)!;
-      const tile = el.querySelector<HTMLElement>(`.thumb[data-open="${CSS.escape(ref.id)}"]`)!;
+      const tile = tiles[i];
       const { plate, outline } = tileBox(ref.width / ref.height || 3 / 4, TILE, r.via.region);
       place(tile.querySelector<HTMLElement>(".tplate")!, plate);
       const reg = tile.querySelector<HTMLElement>(".treg");
@@ -259,7 +260,8 @@ export function renderInspector(el: HTMLElement, s: Snapshot, sel: Selection, op
         place(reg, outline);
         reg.style.setProperty("--c", opInk(tax, N.branch(r.via.branchId)?.operationId ?? "").base);
       }
-    }
+    });
+  }
   el.onclick = (e) => {
     const t = e.target as Element;
     const pick = t.closest<HTMLElement>("[data-sel]");

@@ -185,6 +185,15 @@ describe("Galaxy", () => {
     expect(lastEdges(t.sc).map((e) => [e.from, e.to].sort().join("-"))).toEqual(["a-c"]);
   });
 
+  it("a picture that left the board dims at once, before the new edges are there", async () => {
+    const t = setup();
+    await settle();
+    t.wk.finish();
+    vi.mocked(t.api.graphEdges).mockReturnValue(new Promise(() => {}));
+    t.change(snapOf(["a", "b", "c"], 2, (id) => id !== "b"));
+    expect(last(t.sc.calls.nodes).map((n) => [n.id, "dim" in n && n.dim])).toEqual([["a", false], ["b", true], ["c", false]]);
+  });
+
   it("the inspector lists no out-of-scope neighbour, and select of one does nothing (T7 M10)", async () => {
     const row = (id: string): Scored => ({ id, score: 0.5, sharedTechniques: [], sharedBranches: [] });
     const t = setup({ inScope: (id) => id !== "b", related: [row("b"), row("c")] });

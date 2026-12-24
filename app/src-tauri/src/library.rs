@@ -231,6 +231,9 @@ pub(crate) fn keep_damaged(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut aside = path.with_file_name(format!("{name}.damaged.json"));
     let mut n = 2;
     while aside.exists() {
+        if fs::read(&aside).is_ok_and(|kept| kept == bytes) {
+            return Ok(()); // by a save that failed after this
+        }
         aside = path.with_file_name(format!("{name}.damaged-{n}.json"));
         n += 1;
     }
@@ -305,15 +308,20 @@ fn is_empty(dir: &Path) -> io::Result<bool> {
 }
 
 fn new_root(chosen: &Path) -> Result<PathBuf, LibraryError> {
+    // "Open it instead" is no way on when it can't be opened (S8-2).
+    let taken = |root: &Path| match Library::open(root) {
+        Err(e @ LibraryError::Corrupt { .. }) => e,
+        _ => LibraryError::AlreadyALibrary,
+    };
     if is_library(chosen) {
-        return Err(LibraryError::AlreadyALibrary);
+        return Err(taken(chosen));
     }
     if is_empty(chosen)? {
         return Ok(chosen.to_path_buf());
     }
     let sub = chosen.join(SUBFOLDER);
     if is_library(&sub) {
-        return Err(LibraryError::AlreadyALibrary);
+        return Err(taken(&sub));
     }
     if is_empty(&sub)? {
         Ok(sub)
@@ -502,6 +510,28 @@ mod tests {
         opened.save().unwrap();
         assert_eq!(aside("library.damaged.json"), "{");
         assert_eq!(aside("library.damaged-2.json"), "{ again");
+    }
+
+    /// A program that reads library.json lets nothing take its place: every try fails after the
+    /// damaged file was kept.
+    #[cfg(windows)]
+    #[test]
+    fn tries_that_fail_keep_a_damaged_file_once() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let (dir, lib) = new_lib();
+        let data = dir.path().join("library.json");
+        fs::write(&data, "{").unwrap();
+        let mut only_read = fs::OpenOptions::new();
+        let held = only_read.read(true).share_mode(FILE_SHARE_READ);
+        let held = held.open(&data).unwrap();
+        for _ in 0..2 {
+            assert!(lib.save().is_err());
+        }
+        drop(held);
+        lib.save().unwrap();
+        assert!(dir.path().join("library.damaged.json").exists());
+        assert!(!dir.path().join("library.damaged-2.json").exists());
     }
 
     #[test]

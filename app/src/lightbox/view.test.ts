@@ -627,6 +627,40 @@ describe("openLightbox", () => {
     expect($(".lb-keys").textContent).toContain("← and → show the previous and next picture");
   });
 
+  it("Next never drops a region that is being drawn or moved", () => {
+    lb.close();
+    store = createStore({ root: "C:\\lib", references: [R, ref("s", [])], links: [], boards: [], warning: null, taxonomyReadOnly: false }, taxonomy);
+    lb = openLightboxWithPicker(api, store, "r", { list: ["r", "s"] });
+    stubStage();
+    const name = () => $(".lightbox").getAttribute("aria-label");
+    key("Enter", {}, $(".lb-stage"));
+    $(".lb-next").click();
+    expect([name(), $(".lb-draft").hidden, $(".lb-said").textContent]).toEqual(["Lightbox: Plate r", false, "Tag the region you drew first, or press Escape to let it go."]);
+    key("Escape", {}, $(".lb-stage"));
+    click(0.2, 0.3);
+    key("ArrowRight", {}, $(".lb-stage"));
+    $(".lb-next").click();
+    expect([name(), $(".lb-said").textContent]).toEqual(["Lightbox: Plate r", "Enter saves the region here. Escape leaves it where it was."]);
+    key("Escape", {}, $(".lb-stage"));
+    $(".lb-next").click();
+    expect(name()).toBe("Lightbox: Plate s");
+  });
+
+  it("zooming in never makes a small picture smaller", async () => {
+    await open({ ...R, width: 16, height: 16 }, { width: 16, height: 16, originalWidth: 16, originalHeight: 16 });
+    const whole = plate().width; // 600 px: more than 800%
+    key("+", {}, $(".lb-stage"));
+    expect(plate().width).toBeGreaterThanOrEqual(whole);
+  });
+
+  it("clicks go through the tags that share one region", () => {
+    const box = R.tags[0].region!;
+    store.apply({ ...none, references: [{ ...R, tags: [...R.tags, tag("t3", "sequence", { ...box })] }] });
+    const on = () => $('.lb-box[aria-pressed="true"]').dataset.tag;
+    const seen = [0, 1, 2].map(() => (click(0.2, 0.3), on()));
+    expect(seen).toEqual(["t1", "t3", "t1"]);
+  });
+
   it("p and f work with Caps Lock and on other layouts", () => {
     key("F", { code: "KeyF" });
     expect($(".lb-fit").textContent).toBe("Fit whole");
@@ -778,6 +812,13 @@ describe("openLightbox", () => {
     await tick();
     expect(api.updateTag).toHaveBeenCalledWith("r", "t1", one);
     expect(api.addTags).toHaveBeenCalledWith("r", [two]);
+    // Moved while the picker was open: it stays where it is now.
+    const moved = { ...region, x: 0.5 };
+    store.apply({ ...none, references: [{ ...R, tags: [{ ...R.tags[0], region: moved }, R.tags[1]] }] });
+    opts.onApply!([one, two]);
+    await tick();
+    expect(api.updateTag).toHaveBeenLastCalledWith("r", "t1", { ...one, region: moved });
+    expect(api.addTags).toHaveBeenLastCalledWith("r", [{ ...two, region: moved }]);
     vi.mocked(api.updateTag).mockRejectedValueOnce("disk full");
     opts.onApply!([one]);
     await tick();
@@ -793,6 +834,11 @@ describe("openLightbox", () => {
     await tick();
     expect(api.cropReference).toHaveBeenCalledWith("r", R.tags[0].region, "Plate r, detail");
     expect($(".lb-said").textContent).toBe("Saved “Plate r, detail” as its own picture.");
+    store.apply({ ...none, removed: ["n"] }); // undone: there is nothing to open
+    expect($(".lb-go").hidden).toBe(true);
+    $('.lb-acts [data-act="own"]').click();
+    await tick();
+    expect($(".lb-go").hidden).toBe(false);
     $(".lb-go").click();
     expect(opened).toHaveBeenCalledWith("n");
   });

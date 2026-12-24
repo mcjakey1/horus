@@ -401,10 +401,11 @@ export interface Api {
   /** Disable, then delete the model folder and the open library's embeddings.bin. */
   similarRemoveModel(): Promise<SimilarStatus>;
   similarPause(paused: boolean): Promise<SimilarStatus>;
-  similarByRef(id: string): Promise<SimHit[]>;
-  similarByText(q: string): Promise<SimHit[]>;
+  /** With `boardId`, here and in the two below, only that board's pictures are listed. */
+  similarByRef(id: string, boardId: string | null): Promise<SimHit[]>;
+  similarByText(q: string, boardId: string | null): Promise<SimHit[]>;
   /** An image file outside the library: decoded in memory, never imported. */
-  similarByFile(path: string): Promise<SimHit[]>;
+  similarByFile(path: string, boardId: string | null): Promise<SimHit[]>;
   /** Every phase change and progress tick (at most 4 a second). */
   onSimilarStatus(cb: (s: SimilarStatus) => void): Promise<() => void>;
 }
@@ -494,9 +495,9 @@ export const tauriApi: Api = {
   similarDisable: () => invoke("similar_disable"),
   similarRemoveModel: () => invoke("similar_remove_model"),
   similarPause: (paused) => invoke("similar_pause", { paused }),
-  similarByRef: (id) => invoke("similar_by_ref", { id }),
-  similarByText: (q) => invoke("similar_by_text", { q }),
-  similarByFile: (path) => invoke("similar_by_file", { path }),
+  similarByRef: (id, boardId) => invoke("similar_by_ref", { id, boardId }),
+  similarByText: (q, boardId) => invoke("similar_by_text", { q, boardId }),
+  similarByFile: (path, boardId) => invoke("similar_by_file", { path, boardId }),
   onSimilarStatus: (cb) => listen<SimilarStatus>("similar://status", (e) => cb(e.payload)),
   recoverOrphans: () => invoke("recover_orphans"),
   onThumbsRebuilt: (cb) => listen<{ ids: string[]; sizes: RebuiltSize[] }>("library://thumbs-rebuilt", (e) => cb(e.payload.ids, e.payload.sizes)),

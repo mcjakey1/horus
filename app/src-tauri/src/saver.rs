@@ -7,9 +7,9 @@ use crate::commands::library_error;
 use crate::library::{self, Library, LibraryError, Writer};
 use crate::taxonomy::Taxonomy;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 pub const SAVE_DEBOUNCE_MS: u64 = 500;
@@ -18,6 +18,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(3);
 /// A failed save is tried again after this long, or with the next edit: a sync program lets go of
 /// the file, a drive comes back (O10-2).
 const RETRY: Duration = Duration::from_secs(5);
+
+/// Bits of `Debounce.writing`.
+const LIBRARY: u8 = 1;
+const TAXONOMY: u8 = 2;
 
 /// What is waiting to be saved, and since when. Pure: the caller passes the clock.
 pub struct Debounce {
@@ -28,8 +32,8 @@ pub struct Debounce {
     dirty_taxonomy: bool,
     /// When the last flush failed, until the next edit.
     failed: Option<Instant>,
-    /// A background save took the library's edits and has not got them on disk (yet).
-    writing: Arc<AtomicBool>,
+    /// What a background save took and has not got on disk (yet): `LIBRARY`, `TAXONOMY`.
+    writing: Arc<AtomicU8>,
 }
 
 impl Debounce {
@@ -94,7 +98,15 @@ impl Debounce {
     /// Waits for a background save that is under way, and takes back what it could not save.
     fn settle(&mut self) {
         drop(library::writer());
-        self.dirty_library |= self.writing.swap(false, Ordering::SeqCst);
+        self.take_back();
+    }
+
+    /// Marks again what a background save has not got on disk. `false` when there is nothing.
+    fn take_back(&mut self) -> bool {
+        let left = self.writing.swap(0, Ordering::SeqCst);
+        self.dirty_library |= left & LIBRARY != 0;
+        self.dirty_taxonomy |= left & TAXONOMY != 0;
+        left != 0
     }
 
     /// Whether a library edit is waiting, so an import can put the flag back after a rollback.
@@ -166,75 +178,108 @@ fn flush_taxonomy(
     let (library, taxonomy) = d.take();
     if taxonomy
         && tax_writable
-        && let Err(e) = tax.save(&lib.root.join("taxonomy.json"))
+        && let Err(e) = save_taxonomy(&lib.root, tax)
     {
         d.restore(library, true);
-        return Err(library_error(match lib.root.is_dir() {
-            true => LibraryError::Io(e),
-            false => LibraryError::Gone(lib.root.clone()),
-        }));
+        return Err(e);
     }
     Ok(library)
 }
 
-/// library.json as it was when the save began, to be written with the state lock free: at
-/// 10,000 pictures that takes half a second, and every click would wait for it.
+fn save_taxonomy(root: &Path, tax: &Taxonomy) -> Result<(), String> {
+    tax.save(&root.join("taxonomy.json")).map_err(|e| {
+        library_error(match root.is_dir() {
+            true => LibraryError::Io(e),
+            false => LibraryError::Gone(root.into()),
+        })
+    })
+}
+
+/// What was to be saved, as it was when the save began, to be written with the state lock free:
+/// at 10,000 pictures that takes half a second, a file that another program reads is tried again
+/// for a second, and every click would wait for it.
 pub struct Write {
     writer: Writer,
     root: PathBuf,
-    json: Vec<u8>,
-    writing: Arc<AtomicBool>,
+    library: Option<Vec<u8>>,
+    taxonomy: Option<Taxonomy>,
+    library_first: bool,
+    left: Arc<AtomicU8>,
 }
 
-/// `flush`, up to the writing of library.json. Until `Write::run` has succeeded, `flush` and
-/// `library_dirty` wait for it and count the edits as unsaved, so a close, an import or another
-/// library never misses them.
+/// `flush`, up to the writing. Until `Write::run` has succeeded, `flush` and `library_dirty`
+/// wait for it and count the edits as unsaved, so a close, an import or another library never
+/// misses them.
 pub fn begin(
-    lib: &mut Library,
+    lib: &Library,
     tax: &Taxonomy,
     tax_writable: bool,
     d: &mut Debounce,
 ) -> Result<Option<Write>, String> {
     d.settle();
-    if library_first(lib, tax, tax_writable, d) {
-        return flush(lib, tax, tax_writable, d).map(|()| None);
-    }
-    if !flush_taxonomy(lib, tax, tax_writable, d)? {
+    let library_first = library_first(lib, tax, tax_writable, d);
+    let (library, taxonomy) = d.take();
+    let taxonomy = taxonomy && tax_writable;
+    let left = (LIBRARY * u8::from(library)) | (TAXONOMY * u8::from(taxonomy));
+    if left == 0 {
         return Ok(None);
     }
-    let writer = library::writer();
-    let json = lib.json().map_err(|e| {
-        d.restore(true, false);
+    let library = library.then(|| lib.json()).transpose().map_err(|e| {
+        d.restore(true, taxonomy);
         library_error(e)
     })?;
-    d.writing.store(true, Ordering::SeqCst);
+    let writer = library::writer();
+    d.writing.store(left, Ordering::SeqCst);
     Ok(Some(Write {
         writer,
         root: lib.root.clone(),
-        json,
-        writing: d.writing.clone(),
+        library,
+        taxonomy: taxonomy.then(|| tax.clone()),
+        library_first,
+        left: d.writing.clone(),
     }))
 }
 
 impl Write {
-    pub fn run(self) -> Result<(), String> {
-        library::write(&self.writer, &self.root, &self.json).map_err(library_error)?;
-        self.writing.store(false, Ordering::SeqCst); // before the writer is let go
-        Ok(())
+    /// In the order of `flush`. `Ok(true)` when library.json was among them.
+    pub fn run(self) -> Result<bool, String> {
+        // Each is off the list before the writer is let go.
+        let done = |bit: u8| self.left.fetch_and(!bit, Ordering::SeqCst);
+        let library = || -> Result<(), String> {
+            let Some(json) = &self.library else {
+                return Ok(());
+            };
+            library::write(&self.writer, &self.root, json).map_err(library_error)?;
+            done(LIBRARY);
+            Ok(())
+        };
+        let taxonomy = || -> Result<(), String> {
+            let Some(tax) = &self.taxonomy else {
+                return Ok(());
+            };
+            save_taxonomy(&self.root, tax)?;
+            done(TAXONOMY);
+            Ok(())
+        };
+        if self.library_first {
+            library()?;
+            taxonomy()?;
+        } else {
+            taxonomy()?;
+            library()?;
+        }
+        Ok(self.library.is_some())
     }
 }
 
 /// After a failed `Write::run`, under the state lock again. `false` when a later flush has saved
 /// those edits. An edit made during the write still saves in its time, and these with it.
 pub fn failed(d: &mut Debounce) -> bool {
-    if d.writing.swap(false, Ordering::SeqCst) {
-        let newer = d.deadline().is_some();
-        d.restore(true, false);
-        if newer {
-            d.failed = None;
-        }
+    let newer = d.deadline().is_some();
+    if d.take_back() {
+        d.failed = (!newer).then(Instant::now);
     }
-    d.dirty_library
+    d.dirty()
 }
 
 #[cfg(test)]
@@ -243,7 +288,6 @@ mod tests {
     use crate::library::Library;
     use crate::taxonomy::Taxonomy;
     use std::fs;
-    use std::path::{Path, PathBuf};
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -374,7 +418,7 @@ mod tests {
         let mut d = Debounce::new(500 * MS);
         board(&mut lib, "a");
         d.touch(Instant::now(), true, false);
-        let write = begin(&mut lib, &tax, true, &mut d).unwrap().unwrap();
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
         assert_eq!(d.deadline(), None);
         board(&mut lib, "b"); // an edit while the first is being written
         d.touch(Instant::now(), true, false);
@@ -395,7 +439,7 @@ mod tests {
         let mut d = Debounce::new(500 * MS);
         board(&mut lib, "a");
         d.touch(Instant::now(), true, false);
-        let write = begin(&mut lib, &tax, true, &mut d).unwrap().unwrap();
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
         assert!(write.run().is_err());
         assert!(d.library_dirty(), "still to be saved");
         assert!(flush(&mut lib, &tax, true, &mut d).is_err());
@@ -407,13 +451,13 @@ mod tests {
         // Seen to by the saver itself: held for another try, not lost.
         fs::create_dir(&blocked).unwrap();
         d.touch(Instant::now(), true, false);
-        let write = begin(&mut lib, &tax, true, &mut d).unwrap().unwrap();
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
         assert!(write.run().is_err());
         assert!(failed(&mut d));
         assert!(d.retrying());
         // An edit during the write that fails is a new edit: it tries again.
         d.touch(Instant::now(), true, false);
-        let write = begin(&mut lib, &tax, true, &mut d).unwrap().unwrap();
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
         d.touch(Instant::now(), true, false);
         assert!(write.run().is_err());
         assert!(failed(&mut d));
@@ -468,13 +512,37 @@ mod tests {
         fs::create_dir(&blocked).unwrap();
         let mut d = Debounce::new(500 * MS);
         d.touch(Instant::now(), true, true);
-        assert!(begin(&mut lib, &tax, true, &mut d).is_err());
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        assert!(write.run().is_err());
+        assert!(failed(&mut d));
         assert!(flush(&mut lib, &tax, true, &mut d).is_err());
         assert_eq!(fs::read(&tax_path).unwrap(), before, "the technique stays");
         fs::remove_dir(&blocked).unwrap();
-        assert!(begin(&mut lib, &tax, true, &mut d).unwrap().is_none());
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        assert_eq!(write.run(), Ok(true));
         assert_ne!(fs::read(&tax_path).unwrap(), before);
+        assert!(!failed(&mut d));
         assert_eq!(d.take(), (false, false));
+    }
+
+    #[test]
+    fn a_technique_is_written_with_the_state_lock_free_too() {
+        let (dir, lib, tax) = open();
+        let tax_path = dir.path().join("taxonomy.json");
+        let before = fs::read(&tax_path).unwrap();
+        let mut d = Debounce::new(500 * MS);
+        d.touch(Instant::now(), false, true);
+        let write = begin(&lib, &changed(&tax), true, &mut d).unwrap().unwrap();
+        assert_eq!(fs::read(&tax_path).unwrap(), before, "not by `begin`");
+        assert_eq!(write.run(), Ok(false), "library.json was not among them");
+        assert_ne!(fs::read(&tax_path).unwrap(), before);
+        // Only what is not on disk is still to be saved: here, after a removal, the list.
+        fs::create_dir(dir.path().join("taxonomy.json.tmp")).unwrap();
+        d.touch(Instant::now(), true, true);
+        let write = begin(&lib, &tax, true, &mut d).unwrap().unwrap();
+        assert!(write.run().is_err());
+        assert!(failed(&mut d) && d.retrying());
+        assert_eq!(d.take(), (false, true));
     }
 
     #[test]

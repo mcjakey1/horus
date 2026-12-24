@@ -159,6 +159,17 @@ describe("Tree view", () => {
     expect(drawn()).toContain("op:group");
   });
 
+  it("a zoomed branch that is deleted gives the whole tree back, fitted, with its switch", () => {
+    fake.emit("select", "op:differentiate");
+    host.querySelector<HTMLElement>('.insp [data-sel="br:differentiate.feature"]')!.click();
+    vi.mocked(fake.scene.fitAll).mockClear();
+    const gone = { ...seed, branches: seed.branches.filter((b) => b.id !== "differentiate.feature"), branchTechniques: seed.branchTechniques.filter((l) => l.branchId !== "differentiate.feature") };
+    src.set({ ...snap(gone, refs), version: 1 });
+    expect(fake.last().some((n) => n.id === "op:group")).toBe(true);
+    expect(fake.scene.fitAll).toHaveBeenCalledTimes(1);
+    expect(host.querySelector<HTMLElement>(".tree-all")!.hidden).toBe(false);
+  });
+
   it("in a zoomed branch the pictures start below the three rows of names, wide branch or narrow", () => {
     const many = Array.from({ length: 4 }, (_, i) => refOf(`m${i}`, [tagOf(seed, { tech: "chiaroscuro" }), tagOf(seed, { tech: "closure" }, 1)]));
     src.set({ ...snap(seed, many), version: 1 });

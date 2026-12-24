@@ -131,7 +131,7 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
       count = ids.length;
       const rows = ids.map((id, k) => `<li role="option" id="opt-s${k}" class="sim-opt" data-r="${esc(id)}" aria-selected="false">${look(id)}<span><b class="serif" title="${esc(hooks.referenceTitle(id)!)}">${esc(hooks.referenceTitle(id)!)}</b><small>reference · looks alike</small></span><span></span></li>`);
       const soFar = hooks.soFar?.(); // F6-1: no answer about the whole library yet
-      body = rows.join("") || (soFar ? "" : `<li class="sim-note" role="presentation">Nothing in this library looks like that yet.</li>`);
+      body = rows.join("") || (soFar ? "" : `<li class="sim-note" role="presentation">Nothing ${hooks.scope?.() ? "on this board" : "in this library"} looks like that yet.</li>`);
       if (soFar) body += `<li class="sim-note" role="presentation">Horus has looked at ${esc(soFar)} so far${rows.length ? "" : " and found none like that"}.</li>`;
     }
     if (count !== null) announce(count === 1 ? "1 looks similar" : `${count} look similar`);
@@ -279,11 +279,12 @@ export function mountSearch(root: HTMLElement, api: Api, hooks: SearchHooks, sig
   document.addEventListener("pointerdown", (e) => {
     if (!ul.hidden && !box.contains(e.target as Node)) close();
   }, { signal });
-  /** Scope changed, or Find similar turned off: an open list drops option B (off means absent). */
+  /** Scope changed: the words are searched again, and the old board's rows go at once. Find similar
+   * turned off: an open list drops option B (off means absent). */
   function refresh() {
     if (!hooks.similar) clearTimeout(timer); // a debounced option B never starts
     if (ul.hidden) return;
-    if (found && board !== (hooks.scope?.()?.id ?? null)) void lookUp(seq);
+    if (!dropped && board !== (hooks.scope?.()?.id ?? null)) void render();
     if (!hooks.similar && similar) {
       similar = null;
       if (!found) return close(); // the list held only a dropped image's group

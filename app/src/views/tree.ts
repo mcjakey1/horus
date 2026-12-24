@@ -144,6 +144,7 @@ export function mountTree(
 
   function render() {
     const s = data.get();
+    if (zoomed && !s.tax.branches.some((b) => `br:${b.id}` === zoomed)) zoomed = null; // deleted, or its making undone
     g = buildTaxGraph(s, expandedFor(sel));
     if (sel && (!g.nodes.has(sel) || refused(sel))) {
       sel = null; // gone since the change (Review Focus 3), or out of the board scope (Plan 4 T6 M2)
@@ -162,7 +163,7 @@ export function mountTree(
     });
     allBtn.hidden = !!zoomed; // one branch on its own draws a few pictures of each, whatever this says
     if (!scene) return;
-    const view = (drawn = zoomed && g.nodes.has(zoomed) ? oneBranch(g, zoomed, s.inScope) : g);
+    const view = (drawn = zoomed ? oneBranch(g, zoomed, s.inScope) : g);
     const placed = view === g ? layoutTree(g) : layoutBranch(view);
     const rows = labelRows(view, placed); // labels on 3 staggered rows in each band (I1)
     const path = pathOf(sel && view.nodes.has(sel) ? view : g, sel, came);
@@ -303,7 +304,7 @@ export function mountTree(
 
   const unsubscribe = data.subscribe((_s, e) => {
     if (e.reset) {
-      sel = null; // a library switch (C20)
+      sel = zoomed = null; // a library switch (C20)
       fitOnShow = true;
     }
     if (!shown) return void (stale = true);

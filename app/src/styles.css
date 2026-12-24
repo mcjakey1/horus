@@ -916,7 +916,7 @@ kbd { font: 500 12px var(--mono); padding: 0 4px; border: 1px solid var(--line-2
 .present[data-back="white"] { background: #fff; }
 .pr-stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; padding: 24px; container-type: size; }
 .pr-stage.is-tall { display: block; overflow-y: auto; }
-.pr-stage:focus { outline: none; } /* the whole screen is the picture; its place is said in the bar */
+.present:focus, .pr-stage:focus { outline: none; } /* the whole screen is the picture; its place is said in the bar */
 .pr-img { display: block; width: 100%; height: 100%; max-width: calc(4px * var(--w)); max-height: calc(4px * var(--h)); margin: auto; object-fit: contain; } /* an icon stays an icon: four times its size at most */
 .pr-img.is-clear { width: min(100cqw, 100cqh * var(--ar)); height: auto; margin: auto; background: var(--card); } /* the card is the picture's size */
 .is-tall .pr-img { width: 100%; height: auto; }

@@ -82,10 +82,10 @@ pub fn trash_references<R: Runtime>(app: AppHandle<R>, ids: Vec<String>) -> Resu
     })
 }
 
-/// The taxonomy to check a trashed picture's tags against. A backup, or the seed that stands in
-/// for a damaged taxonomy.json, may lack techniques the artist still has: then `None`.
+/// The taxonomy to check a trashed picture's tags against. One that stands in for a lost one may
+/// lack techniques the artist still uses: then `None`.
 pub(super) fn own_taxonomy(o: &Open) -> Option<&Taxonomy> {
-    (o.tax_source == TaxSource::File).then_some(&o.tax)
+    (!o.tax.stands_in()).then_some(&o.tax)
 }
 
 /// Back with tags, note, links and board places, in one undo step. IPC args: `{ ids }`.
@@ -610,7 +610,10 @@ mod tests {
         for f in ["taxonomy.json", "taxonomy.bak.json"] {
             fs::write(root_of(&e).join(f), "{").unwrap();
         }
-        open_library(e.handle(), e.lib.clone()).unwrap();
+        // The second open finds a whole file: the starting list, saved by the first.
+        for _ in 0..2 {
+            open_library(e.handle(), e.lib.clone()).unwrap();
+        }
         let own_list = get_taxonomy(e.handle()).unwrap();
         assert!(own_list.techniques.iter().all(|t| t.name != "Halo"));
         restore_references(e.handle(), vec![a.clone()]).unwrap();

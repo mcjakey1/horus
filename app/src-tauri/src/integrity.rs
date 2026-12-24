@@ -152,7 +152,13 @@ fn sweep_thumbs(lib: &Library, on_disk: &Files) {
     let all = lib.data.references.iter().chain(trashed);
     let mut used: HashSet<&str> = all.map(|r| r.hash.as_str()).collect();
     used.extend(on_disk.images.keys().filter_map(|n| n.split('.').next()));
+    // A link in their place can lead to another library's pictures, which have such names too.
+    let own = |dir: &Path| fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    let thumbs = lib.root.join("thumbs");
     for (size, names) in [256, 1024].into_iter().zip(&on_disk.thumbs) {
+        if !own(&thumbs) || !own(&thumbs.join(size.to_string())) {
+            continue;
+        }
         let hashes = names.keys().filter_map(|n| n.strip_suffix(".jpg"));
         for hash in hashes.filter(|h| !used.contains(h)) {
             if let Ok(path) = thumb_path_in(&lib.root, hash, size)
@@ -498,6 +504,43 @@ pub(crate) mod tests {
             assert!(thumb(&orphan, size).exists() && thumb(known, size).exists());
         }
         assert!(other.exists());
+    }
+
+    /// A folder that is another one: a junction, or a symbolic link.
+    fn link(at: &Path, to: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        {
+            let at: PathBuf = at.components().collect(); // mklink takes a "/256" for a switch
+            let mut cmd = std::process::Command::new("cmd");
+            let made = cmd.args(["/C", "mklink", "/J"]).arg(at).arg(to).output();
+            assert!(made.unwrap().status.success());
+        }
+    }
+
+    #[test]
+    fn an_open_removes_nothing_through_a_linked_folder() {
+        let (_other, other) = library(&["small.jpg"]);
+        let theirs = images_dir(&other.root).join(&other.data.references[0].file);
+        for linked in ["thumbs", "thumbs/256"] {
+            let (_d, lib) = library(&[]);
+            let at = lib.root.join(linked);
+            let _ = fs::remove_dir_all(&at);
+            let to = match linked {
+                "thumbs" => {
+                    // Another library's folder of pictures, called 256 there.
+                    let to = other.root.join("sizes");
+                    fs::create_dir_all(&to).unwrap();
+                    link(&to.join("256"), &images_dir(&other.root));
+                    to
+                }
+                _ => images_dir(&other.root),
+            };
+            link(&at, &to);
+            check_and_tidy(&lib);
+            assert!(theirs.exists(), "through {linked}");
+        }
     }
 
     #[test]

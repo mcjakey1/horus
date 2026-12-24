@@ -22,8 +22,8 @@ export type IntakeDeps = {
   /** Pictures that look the same as ones the library had: the artist reviews them side by side. */
   review?(groups: DupGroup[]): void;
 };
-/** `index`: its place in `report.duplicates`; `file`: the name it came with; `names`: both names with their file types, when only those tell them apart; `added`: "Add anyway" made it its own reference. */
-export type DupRow = { index: number; file: string; existingId: string; title: string; action: "show" | "merge"; fills: ("note" | "sourceUrl")[]; added: boolean; names?: [string, string] };
+/** `index`: its place in `report.duplicates`; `file`: the name it came with; `names`: both names with their file types, when only those tell them apart; `added`: "Add anyway" made it its own reference; `hidden`: "Show only this board" hides the existing one, so nothing is said of it (P10-6). */
+export type DupRow = { index: number; file: string; existingId: string; title: string; action: "show" | "merge"; fills: ("note" | "sourceUrl")[]; added: boolean; names?: [string, string]; hidden?: true };
 /** What `getCurrentWebview()` offers; the payload's position is in physical pixels. */
 export type DropWin = { onDragDropEvent(cb: (e: { payload: DragDropEvent }) => void): Promise<() => void> };
 
@@ -55,11 +55,12 @@ export function dupRows(report: ImportReport, store: Store, metas: IntakeMeta[],
   return report.duplicates.flatMap(([path, id], index) => {
     const r = store.refs.get(id);
     if (!r) return [];
-    const fills = merging.has(id) ? [] : FIELDS.filter((k) => metas[index]?.[k]?.trim() && !r[k]?.trim());
+    const hidden = !store.inScope(id) && !report.added.includes(id);
+    const fills = hidden || merging.has(id) ? [] : FIELDS.filter((k) => metas[index]?.[k]?.trim() && !r[k]?.trim());
     if (fills.length) merging.add(id);
     const mine = again.get(index);
     const came = { title: stem(path), file: path }, name = nameAmong(came, [r]);
-    return [{ index, file: stem(path), existingId: id, title: r.title, action: fills.length ? "merge" : "show", fills, added: mine !== undefined && store.refs.has(mine), ...(name === came.title ? {} : { names: [name, nameAmong(r, [came])] as [string, string] }) }];
+    return [{ index, file: stem(path), existingId: id, title: r.title, action: fills.length ? "merge" : "show", fills, added: mine !== undefined && store.refs.has(mine), ...(hidden ? { hidden } : name === came.title ? {} : { names: [name, nameAmong(r, [came])] as [string, string] }) }];
   });
 }
 
@@ -152,7 +153,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     const had = !!notice?.querySelector("[data-body]")?.contains(doc.activeElement);
     const similar = (report.similar ?? []).flatMap(([a, b]): [string, string][] => {
       const [x, y] = [store.refs.get(a), store.refs.get(b)];
-      return x && y ? [[nameAmong(x, [y]), nameAmong(y, [x])]] : [];
+      return x && y && store.inScope(b) ? [[nameAmong(x, [y]), nameAmong(y, [x])]] : [];
     });
     // New pictures are on no board yet, so under "Show only this board" the Library doesn't show them.
     const only = report.added.some((id) => !store.inScope(id)) && store.boards.find((b) => b.id === store.scope);

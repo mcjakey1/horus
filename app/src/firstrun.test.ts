@@ -338,7 +338,7 @@ describe("boot wiring (Task 9)", () => {
     await new Promise((r) => setTimeout(r, 260));
     const first = view.store.refs.keys().next().value;
     expect(first).toBeDefined();
-    expect(api.similarByRef).toHaveBeenCalledWith(first);
+    expect(api.similarByRef).toHaveBeenCalledWith(first, null);
     view.destroy();
   });
 
@@ -673,6 +673,17 @@ describe("Verify image files (Plan 6 Task 4)", () => {
     expect(n.textContent).toContain("Missing, or can't be read: “Plate c”, “Plate d”, “Plate e” and 1 more.");
     expect(n.textContent).toContain("If you still have the originals, add them again");
     expect(n.querySelector("[data-show-refs]")!.getAttribute("data-show-refs")).toBe("a b c d e f<b>");
+  });
+
+  it("under Show only this board it names and shows that board's pictures, and counts the others (P10-6)", async () => {
+    const api = { ...fakeApi("C:/lib"), verifyImageFiles: vi.fn(async () => ({ changed: ["a", "b"], missing: ["c", "d"], checked: 9, total: 9 })) } as Api;
+    const text = () => document.querySelector("#import-notice")!.textContent;
+    await verifyImageFiles(document, api, say, (id) => (id === "a" ? "Pier" : undefined));
+    expect(text()).toContain("Changed since they were added: “Pier”, and 1 not on this board.");
+    expect(text()).toContain("Missing, or can't be read: 2 not on this board.");
+    expect(document.querySelector<HTMLElement>("[data-show-refs]")!.dataset.showRefs).toBe("a");
+    await verifyImageFiles(document, api, say, () => undefined);
+    expect(document.querySelector("[data-show-refs]")).toBeNull();
   });
 
   it("runs once at a time: a second click keeps the live progress", async () => {

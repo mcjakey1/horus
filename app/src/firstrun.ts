@@ -149,6 +149,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     // ponytail: several new references each keep their preset; the Inbox lands on the last one
     openPicker: (o) => {
       if (o.preset?.length) dock?.remember(o.refId, o.preset);
+      if (!store.inScope(o.refId)) return; // "Show only this board" stays on: the notice says where it is
       landOn = o.refId;
       shell.select("inbox"); // the Inbox's show lands on landOn, a re-select included
       landOn = null;
@@ -182,7 +183,7 @@ export async function boot(root: HTMLElement, api: Api, win?: DropWin) {
     about?.close(); // its holdModal would keep the notice inert and catch the intro's keys
     if (id === "play-intro") void playIntro(root, { reducedMotion: reducedMotion() }); // introSeen stays
     else if (id === "about") void openAbout();
-    else if (id === "verify") void verifyImageFiles(root, api, notice, (id) => store.refs.get(id)?.title ?? id);
+    else if (id === "verify") void verifyImageFiles(root, api, notice, (id) => (store.inScope(id) ? (store.refs.get(id)?.title ?? id) : undefined));
   }).then((u) => (destroyed ? u() : (unMenu = u)));
   // Plan 6 Task 2: a rebuilt thumbnail replaces the broken image wherever it shows.
   onRebuilt = (ids, sizes) => reloadThumbs(root, api, store, ids, sizes);
@@ -212,10 +213,11 @@ function restoreScope(store: Store) {
 }
 
 /** Help > Verify image files…: progress and Cancel in the notice (D15's surface), then one line.
- * The ids it finds go to "Show them", like a missing original's. */
+ * The ids it finds go to "Show them", like a missing original's. `title`: none for a picture that
+ * "Show only this board" hides, which is only counted (P10-6). */
 let verifying = false;
 
-export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html: string) => void, title: (id: string) => string) {
+export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html: string) => void, title: (id: string) => string | undefined) {
   if (verifying) return; // one run: a second click would replace the live progress and Cancel
   verifying = true;
   const prog = showProgress(root, "Verifying image files", () => void api.cancelVerify().catch(() => {}));
@@ -223,8 +225,11 @@ export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html
   try {
     const r = await api.verifyImageFiles();
     prog.stop();
-    const ids = [...r.changed, ...r.missing];
-    const named = (of: string[]) => someOf(of.map(title));
+    const ids = [...r.changed, ...r.missing], shown = ids.filter((id) => title(id) !== undefined);
+    const named = (of: string[]) => {
+      const known = of.flatMap((id) => title(id) ?? []), rest = of.length - known.length;
+      return [known.length ? someOf(known) : "", rest ? `${rest} not on this board` : ""].filter(Boolean).join(", and ");
+    };
     if (r.checked < r.total) notice(`<p>Verify stopped after ${r.checked} of ${r.total} image files.</p>`);
     else if (!ids.length) notice(`<p>All ${r.total} image files match the library.</p>`);
     else
@@ -232,7 +237,9 @@ export async function verifyImageFiles(root: ParentNode, api: Api, notice: (html
         `<p>${r.total - ids.length} of ${r.total} image files match the library.</p>` +
           (r.changed.length ? `<p>Changed since ${r.changed.length === 1 ? "it was" : "they were"} added: ${named(r.changed)}.</p>` : "") +
           (r.missing.length ? `<p>Missing, or can't be read: ${named(r.missing)}.</p>` : "") +
-          `<p>If you still have ${ids.length === 1 ? "the original, add it" : "the originals, add them"} again: Horus puts ${ids.length === 1 ? "it" : "them"} back in place. <button type="button" class="text-btn" data-show-refs="${esc(ids.join(" "))}">Show ${ids.length === 1 ? "it" : "them"}</button></p>`,
+          `<p>If you still have ${ids.length === 1 ? "the original, add it" : "the originals, add them"} again: Horus puts ${ids.length === 1 ? "it" : "them"} back in place.${
+            shown.length ? ` <button type="button" class="text-btn" data-show-refs="${esc(shown.join(" "))}">Show ${shown.length === 1 ? "it" : "them"}</button>` : ""
+          }</p>`,
       );
   } catch (err) {
     prog.stop();

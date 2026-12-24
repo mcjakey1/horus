@@ -24,7 +24,7 @@ pub mod taxonomy;
 use commands::CloseDecision;
 use std::sync::PoisonError;
 use tauri::path::BaseDirectory;
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 
 /// The bundled ONNX Runtime library (Plan 5, B1), as fetched by `npm run fetch:ort`.
 fn ort_library_name() -> String {
@@ -134,7 +134,7 @@ pub fn run() {
                 }
                 WindowEvent::CloseRequested { api, .. } => {
                     commands::keep_place(&st);
-                    let (name, payload) = match commands::close_decision(&st) {
+                    let (name, payload) = match commands::window_close(&st) {
                         CloseDecision::Close => return,
                         CloseDecision::Prevent(message) => {
                             ("save-failed", serde_json::json!({ "message": message }))
@@ -221,21 +221,20 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            // A best-effort backstop for programmatic exits: no window is left to ask in.
-            if let RunEvent::ExitRequested { .. } = event
-                && let Some(st) = app.try_state::<commands::AppState>()
-            {
-                match commands::exit_decision(&st) {
-                    CloseDecision::Close => {}
-                    CloseDecision::Prevent(e) => {
-                        eprintln!("Horus: the last changes could not be saved on exit: {e}")
-                    }
-                    CloseDecision::Wait => eprintln!("Horus: an import was still running on exit."),
-                }
-                commands::similar::finish(app);
-            }
-        });
+        .run(|app, event| on_run(app, &event));
+}
+
+/// The app ends: no window is left to ask in, so this saves what it can. A sign-out, and Quit
+/// from the Dock on a Mac, send `Exit` alone.
+pub(crate) fn on_run<R: Runtime>(app: &AppHandle<R>, event: &RunEvent) {
+    if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event
+        && let Some(st) = app.try_state::<commands::AppState>()
+    {
+        if let CloseDecision::Prevent(e) = commands::exit_decision(&st) {
+            eprintln!("Horus: the last changes could not be saved on exit: {e}");
+        }
+        commands::similar::finish(app);
+    }
 }
 
 #[cfg(test)]

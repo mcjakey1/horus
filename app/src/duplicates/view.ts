@@ -40,7 +40,8 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
   let busy = false;
   let open = true;
 
-  const alive = (g: DupGroup) => g.ids.flatMap((id) => store.refs.get(id) ?? []);
+  /** Still in the library, and on the board under "Show only this board" (P10-6). */
+  const alive = (g: DupGroup) => g.ids.flatMap((id) => (store.inScope(id) && store.refs.get(id)) || []);
   const shown = () => groups.filter((g) => !kept.has(g) && alive(g).length > 1);
   /** Offered first: the one with the most work in it, then the largest. */
   const best = (refs: Reference[]) => [...refs].sort((a, b) => b.tags.length - a.tags.length || b.width * b.height - a.width * a.height)[0].id;
@@ -164,7 +165,7 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
         groups = gs;
         found = true;
         render();
-        say(shown().length ? count() : "No duplicates found.");
+        say(shown().length ? count() : `No duplicates found${store.scope === null ? "" : " on this board"}.`);
         if (shown().length) focusAt(0);
       },
       () => open && say("Horus couldn't compare the pictures. Close this and try again."),

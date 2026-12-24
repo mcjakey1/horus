@@ -175,6 +175,45 @@ describe("mountLinkEditor", () => {
     expect($<HTMLButtonElement>(".le-save").disabled).toBe(false);
   });
 
+  it("Enter before the answer waits for it, and never takes a picture of the words before", async () => {
+    let land = (_: { hits: []; techniques: number; references: string[] }) => {};
+    api.search = vi.fn(() => new Promise<{ hits: []; techniques: number; references: string[] }>((r) => (land = r)));
+    mountLinkEditor(host, api, store, { fromRef: "A" });
+    type($(".le-q"), "raking");
+    $(".le-q").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); // Pier is still first
+    expect(document.querySelector(".le-to")).toBeNull();
+    land({ hits: [], techniques: 0, references: ["C"] });
+    await flush();
+    expect($(".le-to").textContent).toContain("Gulls");
+  });
+
+  it("an unfinished reason waits for the next time, in its own library only", () => {
+    const words = () => $<HTMLTextAreaElement>(".le-why").value;
+    let box = mountLinkEditor(host, api, store, { fromRef: "A", toRef: "B" });
+    type($(".le-why"), "same wet stone");
+    box.close(); // another picture was opened
+    box = mountLinkEditor(host, api, store, { fromRef: "A", toRef: "B" });
+    expect([words(), $(".le-msg").textContent]).toEqual(["same wet stone", "Here is the reason you had begun."]);
+    store.reset({ root: "D:\\other", references: [ref("A", "Harbour"), ref("B", "Pier")], links: [], boards: [], warning: null, taxonomyReadOnly: false }, taxonomy);
+    box.close(); // as the view does on a switch
+    box = mountLinkEditor(host, api, store, { fromRef: "A", toRef: "B" });
+    expect(words()).toBe("");
+    box.close();
+    store.reset({ root: "C:\\lib", references: [ref("A", "Harbour"), ref("B", "Pier")], links: [], boards: [], warning: null, taxonomyReadOnly: false }, taxonomy);
+    box = mountLinkEditor(host, api, store, { fromRef: "A", toRef: "B" });
+    expect(words()).toBe("same wet stone");
+    $(".le-cancel").click(); // done with
+    mountLinkEditor(host, api, store, { fromRef: "A", toRef: "B" }).close();
+    expect(document.querySelector(".link-editor")).toBeNull();
+  });
+
+  it("under Show only this board it offers that board's pictures only (P10-5)", () => {
+    store.boards = [{ id: "h", name: "Harbour", referenceIds: ["A", "C"] }];
+    store.setScope("h");
+    mountLinkEditor(host, api, store, { fromRef: "A" });
+    expect([...document.querySelectorAll(".le-opts [role=option]")].map((o) => o.textContent)).toEqual(["Gulls"]);
+  });
+
   it("ignores Enter while an IME is composing", () => {
     mountLinkEditor(host, api, store, { fromRef: "A" });
     $(".le-q").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));

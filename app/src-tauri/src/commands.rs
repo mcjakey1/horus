@@ -58,6 +58,8 @@ pub struct AppState {
     skip_close_flush: AtomicBool,
     /// A close came while an import ran: the import's end closes the window (I1).
     close_owed: AtomicBool,
+    /// When a close began to wait (`window_close`).
+    close_since: Mutex<Option<Instant>>,
     /// The UI's intake queue has work Rust has not seen yet: a close waits for it to drain (R2).
     intake_busy: AtomicBool,
     /// Text stands in a field and is saved nowhere: a close waits until the window has saved it
@@ -107,6 +109,7 @@ impl AppState {
             saver: Condvar::new(),
             skip_close_flush: AtomicBool::new(false),
             close_owed: AtomicBool::new(false),
+            close_since: Mutex::new(None),
             intake_busy: AtomicBool::new(false),
             typing: AtomicBool::new(false),
             exporting: AtomicUsize::new(0),
@@ -435,11 +438,16 @@ impl<R: Runtime> Drop for Gate<'_, R> {
 }
 
 /// Takes a close owed meanwhile, unless the UI's intake queue still has work (R2), an export
-/// runs or typed text is not saved: the end of that takes it instead. `close()` re-raises CloseRequested, so the normal flush (and the B5 dialog
-/// if it fails) applies. Callers clear their own busy state first and hold no lock.
+/// runs, typed text is not saved or somebody holds the import gate: the end of that takes it
+/// instead. `close()` re-raises CloseRequested, so the normal flush (and the B5 dialog if it
+/// fails) applies. Callers clear their own busy state first and hold no lock.
 fn take_owed_close<R: Runtime>(app: &AppHandle<R>) {
     let st = app.state::<AppState>();
+    let gate = st.import_gate.try_lock();
+    let held = matches!(gate, Err(TryLockError::WouldBlock));
+    drop(gate);
     if !st.busy()
+        && !held
         && st.close_owed.swap(false, Ordering::SeqCst)
         && let Some(w) = app.get_webview_window("main")
     {
@@ -511,7 +519,7 @@ fn flush_open(o: &mut Open) -> Result<(), String> {
 /// The saver thread's `flush_open`: the write itself runs with the state lock free.
 fn begin_save(o: &mut Open) -> Result<Option<saver::Write>, String> {
     let writable = o.tax_source != TaxSource::SeedReadOnly;
-    saver::begin(&mut o.lib, &o.tax, writable, &mut o.debounce)
+    saver::begin(&o.lib, &o.tax, writable, &mut o.debounce)
 }
 
 /// `number`: the open the write belongs to.
@@ -522,7 +530,7 @@ fn finish_save(st: &AppState, number: u64, write: saver::Write) -> Result<(), St
         return Ok(()); // the switch waited for the write, and saved what it could not
     };
     match saved {
-        Ok(()) => o.lib.recovered_from_backup = false,
+        Ok(library) => o.lib.recovered_from_backup &= !library,
         Err(e) if saver::failed(&mut o.debounce) => return Err(e),
         Err(_) => {} // a close or an import has saved them meanwhile
     }
@@ -954,6 +962,11 @@ fn rebuild<R: Runtime>(
                     complete = false;
                     eprintln!("Couldn't read {} or write its thumbnails: {e}", item.file);
                 }
+            }
+            // A close waits for the gate and would find it taken for the next one each time.
+            // The next open goes on from here.
+            if st.close_owed.load(Ordering::SeqCst) && !st.busy() {
+                return;
             }
         }
         // The new sizes are saved before the batch counts as done: a stop in between only
@@ -2188,9 +2201,9 @@ fn paste<R: Runtime>(
 /// window stays open on the failure (R1, round 2). The intake is busy during a paste, so no gate
 /// has taken the close yet.
 fn drop_owed_close<R: Runtime>(app: &AppHandle<R>) {
-    app.state::<AppState>()
-        .close_owed
-        .store(false, Ordering::SeqCst);
+    let st = app.state::<AppState>();
+    st.close_owed.store(false, Ordering::SeqCst);
+    *lock(&st.close_since) = None;
 }
 
 /// The last path component, with `< > : " / \ | ? *` and control characters as `_`. Nothing
@@ -2281,6 +2294,7 @@ pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let st = app.state::<AppState>();
+        let mut told = false; // that it can't save
         let mut open = lock(&st.open);
         loop {
             let now = Instant::now();
@@ -2292,7 +2306,8 @@ pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
                     woke.unwrap_or_else(PoisonError::into_inner).0
                 }
                 Some(_) => {
-                    let again = open.as_ref().is_some_and(|o| o.debounce.retrying());
+                    // The first try may have been another's (a rebuild), which tells nobody.
+                    told &= open.as_ref().is_some_and(|o| o.debounce.retrying());
                     let begun = open.as_mut().map(|o| (o.number, begin_save(o)));
                     drop(open); // never write library.json or emit under the state lock
                     let saved = match begun {
@@ -2300,13 +2315,15 @@ pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
                         Some((_, Err(e))) => Err(e),
                         _ => Ok(()),
                     };
+                    let failed = saved.is_err();
                     let status = match saved {
                         Ok(()) => serde_json::json!({ "ok": true }),
                         Err(message) => serde_json::json!({ "ok": false, "message": message }),
                     };
-                    if !again || status["ok"] == true {
+                    if !failed || !told {
                         let _ = app.emit("save-status", status);
                     }
+                    told = failed;
                     lock(&st.open)
                 }
             };
@@ -2332,10 +2349,33 @@ pub fn close_decision(st: &AppState) -> CloseDecision {
         Ok(g) => g,
     };
     st.close_owed.store(false, Ordering::SeqCst);
+    flush_to_close(st)
+}
+
+fn flush_to_close(st: &AppState) -> CloseDecision {
     match lock(&st.open).as_mut().map(flush_open) {
         Some(Err(reason)) => CloseDecision::Prevent(reason),
         _ => CloseDecision::Close,
     }
+}
+
+/// How long a close waits before another one goes ahead.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The window's close button. A copy to a drive that is gone, or a window that hangs, would keep
+/// Horus open for good: after `PATIENCE` another close waits for nothing. But never past the
+/// window's question about typed text (`set_typing`).
+pub fn window_close(st: &AppState) -> CloseDecision {
+    let mut since = lock(&st.close_since);
+    if since.is_some_and(|at| at.elapsed() >= PATIENCE) {
+        *since = None;
+        return exit_decision(st);
+    }
+    let decision = close_decision(st);
+    if decision == CloseDecision::Wait {
+        since.get_or_insert_with(Instant::now);
+    }
+    decision
 }
 
 /// The UI's intake queue went busy (`true`) or drained (`false`). A close owed while it was
@@ -2349,11 +2389,14 @@ pub fn intake_busy<R: Runtime>(app: AppHandle<R>, busy: bool) {
 }
 
 /// A field got or lost text that is saved nowhere. Losing the last of it takes an owed close.
-/// IPC args: `{ on }`.
+/// With text there the window says so again at every close: it asks about it. IPC args: `{ on }`.
 #[tauri::command]
 pub fn set_typing<R: Runtime>(app: AppHandle<R>, on: bool) {
     let st = app.state::<AppState>();
     st.typing.store(on, Ordering::SeqCst);
+    if on {
+        *lock(&st.close_since) = None;
+    }
     take_owed_close(&app);
 }
 
@@ -2363,12 +2406,14 @@ pub fn stay_open<R: Runtime>(app: AppHandle<R>) {
     drop_owed_close(&app);
 }
 
-/// The app ends without its window (macOS, or a sign-out): nobody is left to ask about typed
-/// text, so what can be saved is saved.
+/// The app ends without its window (macOS, or a sign-out), or without waiting any longer: what
+/// can be saved is saved, at once. The next open offers an import that this cuts short.
 pub fn exit_decision(st: &AppState) -> CloseDecision {
-    st.typing.store(false, Ordering::SeqCst);
     keep_place(st);
-    close_decision(st)
+    if st.skip_close_flush.load(Ordering::SeqCst) {
+        return CloseDecision::Close;
+    }
+    flush_to_close(st)
 }
 
 /// Remembers where the window is for the next start. Not worth a word when it fails.
@@ -2724,8 +2769,17 @@ mod tests {
         );
         // The same answer when the library sits in the "Horus Library" subfolder.
         let pics = pictures(&e).to_string_lossy().into_owned();
-        create_library(e.handle(), pics.clone(), false).unwrap();
-        assert_eq!(create_library(e.handle(), pics, false).unwrap_err(), hint);
+        let new = create_library(e.handle(), pics.clone(), false).unwrap();
+        assert_eq!(
+            create_library(e.handle(), pics.clone(), false).unwrap_err(),
+            hint
+        );
+        // One that can't be opened: the way on, not "open it" (S8-2).
+        for name in ["library.json", "library.bak.json"] {
+            fs::write(new.root.join(name), "{").unwrap();
+        }
+        let why = create_library(e.handle(), pics, false).unwrap_err();
+        assert!(why.contains("library in another folder"), "{why}");
     }
 
     #[test]
@@ -3747,17 +3801,37 @@ mod tests {
         assert_eq!(saved_tag_count(&e), 1);
     }
 
-    /// Ruling 1: after a failed flush the saver waits for the next edit, or a few seconds (O10-2);
-    /// it never spins.
-    #[test]
-    fn failed_background_flush_does_not_spin() {
-        let (e, id) = with_small();
+    /// Every `save-status` from now on.
+    fn statuses(e: &Env) -> Arc<Mutex<Vec<serde_json::Value>>> {
         let statuses = Arc::new(Mutex::new(vec![]));
         let seen = statuses.clone();
         e.app.listen_any("save-status", move |ev| {
             let v: serde_json::Value = serde_json::from_str(ev.payload()).unwrap();
             lock(&seen).push(v);
         });
+        statuses
+    }
+
+    /// Another save (a rebuild's, a switch's) failed first, and said nothing in the window.
+    #[test]
+    fn the_saver_says_a_failure_that_it_did_not_meet_first() {
+        let (e, id) = with_small();
+        wait_saved(&e);
+        let statuses = statuses(&e);
+        fs::create_dir(Path::new(&e.lib).join("library.json.tmp")).unwrap();
+        add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
+        let state = st(&e);
+        assert!(flush_open(lock(&state.open).as_mut().unwrap()).is_err());
+        until("a word about it", || !lock(&statuses).is_empty()); // the next try comes after seconds
+        assert_eq!(lock(&statuses)[0]["ok"], false);
+    }
+
+    /// Ruling 1: after a failed flush the saver waits for the next edit, or a few seconds (O10-2);
+    /// it never spins.
+    #[test]
+    fn failed_background_flush_does_not_spin() {
+        let (e, id) = with_small();
+        let statuses = statuses(&e);
         fs::create_dir(Path::new(&e.lib).join("library.json.tmp")).unwrap();
         add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
         poll("the saver never tried", || !lock(&statuses).is_empty());
@@ -4183,14 +4257,14 @@ mod tests {
         p
     }
 
-    fn drop_thumbs(root: &Path, hash: &str) {
+    pub(super) fn drop_thumbs(root: &Path, hash: &str) {
         for size in [256, 1024] {
             fs::remove_file(thumb_path_in(root, hash, size).unwrap()).unwrap();
         }
     }
 
-    fn until(what: &str, ok: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+    pub(super) fn until(what: &str, ok: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !ok() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));

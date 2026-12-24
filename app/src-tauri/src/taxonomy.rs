@@ -358,7 +358,20 @@ fn dup_ids<'a>(kind: &str, ids: impl Iterator<Item = &'a str>, errs: &mut Vec<St
     }
 }
 
+/// In the `extra` of a list that stands in for one that was lost: tags may still name techniques
+/// it lacks, however often it has been saved since.
+const STANDS_IN: &str = "standsIn";
+
 impl Taxonomy {
+    pub fn stands_in(&self) -> bool {
+        self.extra.contains_key(STANDS_IN)
+    }
+
+    fn standing_in(mut self) -> Taxonomy {
+        self.extra.insert(STANDS_IN.into(), Value::Bool(true));
+        self
+    }
+
     pub fn load(path: &Path) -> Result<Taxonomy, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -392,14 +405,16 @@ impl Taxonomy {
     }
 
     /// `taxonomy.json`, then `taxonomy.bak.json`, then the bundled seed, which becomes the
-    /// library's `taxonomy.json` (a damaged one is kept aside). `Err` for a newer-version file,
-    /// or when all three are unusable (a broken install).
+    /// library's `taxonomy.json` (damaged ones are kept aside). The last two are marked
+    /// (`stands_in`). `Err` for a newer-version file, or when all three are unusable (a broken
+    /// install).
     pub fn load_with_fallback(root: &Path, seed: &Path) -> Result<(Taxonomy, TaxSource), String> {
         if let Some(t) = read_taxonomy(&root.join("taxonomy.json"))? {
             return Ok((t, TaxSource::File));
         }
-        if let Some(t) = read_taxonomy(&root.join("taxonomy.bak.json"))? {
-            return Ok((t, TaxSource::Backup));
+        let backup = root.join("taxonomy.bak.json");
+        if let Some(t) = read_taxonomy(&backup)? {
+            return Ok((t.standing_in(), TaxSource::Backup));
         }
         let t = Taxonomy::load(seed).map_err(|e| {
             format!(
@@ -407,7 +422,13 @@ impl Taxonomy {
                  list that ships with Horus could not be read ({e})."
             )
         })?;
-        let source = match t.save(&root.join("taxonomy.json")) {
+        let t = t.standing_in();
+        // The next change writes over the backup. Names can often still be read in it.
+        let kept = match std::fs::read(&backup) {
+            Ok(damaged) => keep_damaged(&backup, &damaged),
+            Err(_) => Ok(()), // there is none
+        };
+        let source = match kept.and_then(|()| t.save(&root.join("taxonomy.json"))) {
             Ok(()) => TaxSource::Seed,
             Err(e) => {
                 eprintln!("Couldn't put the starting technique list in place: {e}");
@@ -1250,8 +1271,9 @@ mod tests {
         let root = dir.path();
         std::fs::copy(seed_path(), root.join("taxonomy.bak.json")).unwrap();
         std::fs::write(root.join("taxonomy.json"), "{").unwrap();
+        let marked = || seed().standing_in();
         let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
-        assert_eq!((t, src), (seed(), TaxSource::Backup));
+        assert_eq!((t, src), (marked(), TaxSource::Backup));
 
         std::fs::write(root.join("taxonomy.bak.json"), "not json").unwrap();
         let missing_seed = root.join("no-such-seed.json");
@@ -1260,7 +1282,7 @@ mod tests {
         // The folder can't be written to: the starting list, and the damaged file as it was.
         std::fs::create_dir(root.join("taxonomy.json.tmp")).unwrap();
         let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
-        assert_eq!((t, src), (seed(), TaxSource::SeedReadOnly));
+        assert_eq!((t, src), (marked(), TaxSource::SeedReadOnly));
         assert_eq!(std::fs::read(root.join("taxonomy.json")).unwrap(), b"{");
         std::fs::remove_dir(root.join("taxonomy.json.tmp")).unwrap();
 
@@ -1273,16 +1295,18 @@ mod tests {
             }
             for want in [TaxSource::Seed, TaxSource::File] {
                 let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
-                assert_eq!((t, src), (seed(), want));
+                assert_eq!((t, src), (marked(), want), "at every open");
             }
         }
-        let aside = std::fs::read(root.join("taxonomy.damaged.json")).unwrap();
-        assert_eq!(aside, b"{");
+        let aside = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+        assert_eq!(aside("taxonomy.damaged.json"), "{");
+        assert_eq!(aside("taxonomy.bak.damaged.json"), "not json");
 
         // A good file is used as is.
         seed_with_halo().save(&root.join("taxonomy.json")).unwrap();
         let (t, src) = Taxonomy::load_with_fallback(root, &seed_path()).unwrap();
         assert_eq!(src, TaxSource::File);
+        assert!(!t.stands_in());
         assert!(t.techniques.iter().any(|x| x.id == "halo-glow"));
     }
 

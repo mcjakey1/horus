@@ -68,6 +68,20 @@ export function guardRepeats(doc: Document, store: Store): () => void {
   };
 }
 
+/** A picture's title or a board's name as a step has it (`quoted` in history.rs). */
+const quoted = (s: string) => {
+  const c = [...s];
+  return `“${c.length > 40 ? `${c.slice(0, 40).join("")}…` : s}”`;
+};
+/** Under "Show only this board": does `step` name a picture or a board that is hidden (P10-6)? */
+function namesHidden(store: Store, step: string): boolean {
+  if (!store.scope) return false;
+  const seen = new Set<string>(), hidden = new Set<string>();
+  for (const r of store.refs.values()) (store.inScope(r.id) ? seen : hidden).add(quoted(r.title));
+  for (const b of store.boards) (b.id === store.scope ? seen : hidden).add(quoted(b.name));
+  return [...hidden].some((name) => !seen.has(name) && step.includes(name));
+}
+
 /** Ctrl+Z may change something in a view that is not showing: `#did`, in the status bar, says what
  * (O8-1), and so does the lightbox, which lies over the bar. */
 export function wireUndoKeys(doc: Document, api: Api, store: Store, notice: (html: string) => void): () => void {
@@ -91,8 +105,10 @@ export function wireUndoKeys(doc: Document, api: Api, store: Store, notice: (htm
     e.preventDefault();
     // "Nothing to undo" is an empty Change, not a refusal: only real errors reach `refused`.
     (redo ? api.redo() : api.undo()).then((c) => {
+      const before = !!c.step && namesHidden(store, c.step); // an undone name is the one it had until now
       store.apply(c);
-      say(c.step ? `${redo ? "Redone" : "Undone"}: ${c.step}` : `Nothing to ${redo ? "redo" : "undo"}.`);
+      const step = before || (c.step && namesHidden(store, c.step)) ? "a change outside this board" : c.step;
+      say(step ? `${redo ? "Redone" : "Undone"}: ${step}` : `Nothing to ${redo ? "redo" : "undo"}.`);
     }, refused(redo ? "redo" : "undo"));
   };
   doc.addEventListener("keydown", onKey);

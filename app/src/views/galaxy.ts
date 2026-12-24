@@ -195,6 +195,7 @@ export function mountGalaxy(
       renderInsp();
       return;
     }
+    draw(); // what left the board goes now: the answer can take seconds
     if (edgesVersion !== s.version) {
       const edges = await deps.api.graphEdges(K_EDGES).catch(() => null);
       if (mine !== gen || destroyed) return; // a newer change is already on its way

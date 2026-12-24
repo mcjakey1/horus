@@ -180,8 +180,10 @@ export function intakeHTML(r: ImportReport, { dups, similar = [] }: Found, saved
   const rows = dups
     .map((d) => {
       const [a, b] = d.names ?? [d.file, d.title];
-      const pair = `<i>${esc(a)}</i> is the same picture as <i>${esc(b)}</i>`;
-      return `<li>${d.added ? `${pair}, and is now in the Inbox on its own.` : `${pair}. <button type="button" class="text-btn" data-dup-again="${d.index}" aria-label="Add ${esc(d.file)} anyway">Add anyway</button>`} <button type="button" class="text-btn" data-dup-show="${esc(d.existingId)}" aria-label="Show ${esc(d.title)}">Show</button>${
+      const pair = `<i>${esc(a)}</i> is the same picture as ${d.hidden ? "one that is not on this board" : `<i>${esc(b)}</i>`}`;
+      return `<li>${d.added ? `${pair}, and is now in the Inbox on its own.` : `${pair}. <button type="button" class="text-btn" data-dup-again="${d.index}" aria-label="Add ${esc(d.file)} anyway">Add anyway</button>`}${
+        d.hidden ? "" : ` <button type="button" class="text-btn" data-dup-show="${esc(d.existingId)}" aria-label="Show ${esc(d.title)}">Show</button>`
+      }${
         d.action === "merge"
           ? ` <button type="button" class="text-btn" data-dup-merge="${esc(d.existingId)}" title="Adds the ${d.fills.map((f) => (f === "note" ? "note" : "source link")).join(" and ")} it lacks">Merge</button>`
           : ""

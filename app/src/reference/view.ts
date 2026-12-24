@@ -204,10 +204,10 @@ export function mountReference(
   }
 
   function renderEmpty() {
-    linkEditor?.close(); // nothing left to link from
-    boardMenu?.close();
+    closePanels(); // nothing left to tag, link or put on a board
     details?.close();
-    boardsLine.hidden = about.hidden = true;
+    lightbox?.close();
+    boardsLine.hidden = about.hidden = offBoard.hidden = true;
     S.focus = S.pinned = S.hot = S.arrival = null;
     S.filter = noFilter();
     S.related = [];
@@ -219,7 +219,9 @@ export function mountReference(
     S.nav++;
     $("#specimen")!.classList.remove("is-leaving");
     for (const s of ["#plate", "#boxes", "#lab-meta"]) $(s)!.innerHTML = "";
-    for (const s of ["#pane-callouts", "#pane-ranked", "#pane-links"]) $(s)!.innerHTML = `<p class="none">${noPictures(store)}</p>`;
+    const only = store.boards.find((b) => b.id === store.scope);
+    const none = only ? `The board “${esc(only.name)}” has no pictures yet. <button type="button" class="text-btn" data-scope-clear>Show all pictures</button>` : noPictures(store);
+    for (const s of ["#pane-callouts", "#pane-ranked", "#pane-links"]) $(s)!.innerHTML = `<p class="none">${none}</p>`;
     actions.querySelectorAll("button").forEach((b) => (b.disabled = true)); // each is about the picture on show (S3-1)
     $("#links-count")!.textContent = "";
     $("#ref-id")!.textContent = "";
@@ -239,7 +241,7 @@ export function mountReference(
 
   function renderStatus() {
     const folder = store.root.split(/[\\/]/).filter(Boolean).pop() ?? store.root;
-    $("#lib-count")!.textContent = `${store.refs.size} references`;
+    $("#lib-count")!.textContent = `${store.scope === null ? store.refs.size : allRefs().filter((r) => store.inScope(r.id)).length} references`;
     $("#inbox-count")!.textContent = String(store.inbox().length);
     // The library's warning lives in #import-notice only (982f8a6), never here as well.
     $("#data-source")!.textContent = `Library: ${folder}`;
@@ -759,7 +761,7 @@ export function mountReference(
         case "note":
           return `note: ${near(r.note)}`;
         case "link": {
-          const whys = store.linksFor(id).map((l) => l.why);
+          const whys = linksOf(r).map((l) => l.why);
           return `your link: ${near(whys.find((w) => at(w) < Infinity) ?? whys[0])}`;
         }
         default:
@@ -882,8 +884,10 @@ export function mountReference(
     justDragged = true;
     setTimeout(() => (justDragged = false), 0);
     if (cancelled) return;
-    const id = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-ref-id]")?.dataset.refId;
-    if (id && id !== S.focus && store.refs.has(id)) openLinkEditor({ toRef: id });
+    const at = document.elementFromPoint(e.clientX, e.clientY);
+    const id = at?.closest("#specimen") ? S.focus : at?.closest<HTMLElement>("[data-ref-id]")?.dataset.refId;
+    if (id === S.focus) notify(`<p>${esc(linkErrorCopy("SelfLink"))} Drop “Link…” on another one.</p>`); // F10-1
+    else if (id && store.refs.has(id)) openLinkEditor({ toRef: id });
   }, { signal });
   handle.addEventListener("pointercancel", endDrag, { signal });
   // A lost capture with no pointerup (a window switch) ends the drag too; after a pointerup it finds none.
@@ -1056,8 +1060,8 @@ export function mountReference(
 
   // ---------- the Store ----------
   const start = () => {
-    const only = store.boards.find((b) => b.id === store.scope)?.referenceIds.find((id) => store.refs.has(id));
-    if (only) return store.refs.get(only); // "Show only this board": its first picture (P10-4)
+    const only = store.boards.find((b) => b.id === store.scope);
+    if (only) return store.refs.get(only.referenceIds.find((id) => store.refs.has(id)) ?? ""); // "Show only this board": its first picture (P10-4)
     const refs = allRefs();
     return refs.find((r) => r.tags.length >= 3) ?? refs.find((r) => r.tags.length) ?? refs[0];
   };
@@ -1096,9 +1100,14 @@ export function mountReference(
       if (html) notify(html);
       else $<HTMLElement>("#import-notice")!.hidden = true; // the old library's notice is stale
     }
-    const first = c.scope && S.focus && !store.inScope(S.focus) ? start()?.id : undefined;
-    if (first && first !== S.focus && store.inScope(first)) show(first); // another client's picture never stays on show
-    else if (S.focus && store.refs.has(S.focus)) {
+    if (c.scope && S.focus && !store.inScope(S.focus)) {
+      const first = start(); // another client's picture never stays on show, on an empty board either
+      if (first) show(first.id);
+      else {
+        S.trail.push(S.focus); // Show all comes back to it
+        renderEmpty();
+      }
+    } else if (S.focus && store.refs.has(S.focus)) {
       if (touchesFocus(c)) refresh();
       else if (c.boards) renderBoardsLine(focusRef()!); // membership only: no refetch
     }

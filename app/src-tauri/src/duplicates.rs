@@ -5,7 +5,8 @@
 use crate::import::decode_srgb;
 use crate::library::{image_path_in, thumb_path_in};
 use crate::model::Reference;
-use image::imageops::{grayscale, thumbnail};
+use image::RgbImage;
+use image::imageops::{FilterType, grayscale, resize, thumbnail};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -22,13 +23,15 @@ const MAYBE_BITS: u32 = 8;
 const LIKELY_COLOUR: u8 = 25;
 const MAYBE_COLOUR: u8 = 80;
 /// Pages of one book, or frames of one shoot, share all of the above. So the fine structure
-/// must agree too: the thumbnail as `FINE` x `FINE` greys, each less the mean of its 2 x 2
-/// block. `DETAIL` is how alike two of these are, 1 for the same. `FLAT` is the energy of what
-/// JPEG adds to an even surface, so that two such surfaces count as alike.
-/// Measured on 2,002 pictures and 1,235 copies of them: a copy down to a third at JPEG quality
-/// 40 is at 0.91 or more, a wrong pair that passed for very likely at 0.89 or less.
-const FINE: u32 = 64;
-const DETAIL: f32 = 0.9;
+/// must agree too: the thumbnail as `FINE` x `FINE` greys, each less the mean of its block of
+/// `BLOCK` x `BLOCK`. `DETAIL` is how alike two of these are, 1 for the same. `FLAT` is the
+/// energy of what JPEG adds to an even surface, so that two such surfaces count as alike.
+/// Measured on 2,002 pictures and 1,164 copies of them: a copy down to a quarter at JPEG
+/// quality 25 is at 0.82 or more, two pages with the same ruling at 0.76 or less. Coarser cells
+/// see the ruling and not the words: at 64 x 64 less 2 x 2 such pages reached 0.93.
+const FINE: u32 = 192;
+const BLOCK: u32 = 3;
+const DETAIL: f32 = 0.79;
 const FLAT: f32 = 4.0 * (FINE * FINE) as f32;
 /// How far the ratio of width to height may differ: what rounding does to a small copy.
 const RATIO: f32 = 0.02;
@@ -58,15 +61,26 @@ struct Print<'a> {
     thumb: blake3::Hash,
     bits: u64,
     cells: Vec<u8>,
-    fine: Vec<i8>,
-    /// The sum of the squares of `fine`.
+    /// Only where another picture is roughly alike: it takes 37 KB.
+    fine: Option<Fine>,
+}
+
+/// The fine structure, and the sum of its squares.
+struct Fine {
+    cells: Vec<i8>,
     energy: f32,
 }
 
-/// `None` when the thumbnail is missing or damaged: the picture is left out of the scan.
-fn print<'a>(root: &Path, r: &'a Reference) -> Option<Print<'a>> {
+/// The thumbnail, as bytes and as a picture. `None` when it is missing or damaged.
+fn small(root: &Path, r: &Reference) -> Option<(Vec<u8>, RgbImage)> {
     let bytes = fs::read(thumb_path_in(root, &r.hash, 256).ok()?).ok()?;
     let img = image::load_from_memory(&bytes).ok()?.into_rgb8();
+    Some((bytes, img))
+}
+
+/// `None` without a thumbnail: the picture is left out of the scan.
+fn print<'a>(root: &Path, r: &'a Reference) -> Option<Print<'a>> {
+    let (bytes, img) = small(root, r)?;
     let cells = thumbnail(&img, 9, 8);
     let grey = grayscale(&cells);
     let mut bits = 0;
@@ -76,24 +90,33 @@ fn print<'a>(root: &Path, r: &'a Reference) -> Option<Print<'a>> {
             bits = bits << 1 | u64::from(lighter);
         }
     }
-    let grey = grayscale(&thumbnail(&img, FINE, FINE));
-    let at = |x: u32, y: u32| i32::from(grey.get_pixel(x, y)[0]);
-    let mut fine = Vec::with_capacity((FINE * FINE) as usize);
-    for y in 0..FINE {
-        for x in 0..FINE {
-            let (a, b) = (x & !1, y & !1);
-            let block = at(a, b) + at(a + 1, b) + at(a, b + 1) + at(a + 1, b + 1);
-            fine.push(((4 * at(x, y) - block) / 4).clamp(-127, 127) as i8);
-        }
-    }
     Some(Print {
         r,
         thumb: blake3::hash(&bytes),
         bits,
         cells: cells.into_raw(),
-        energy: dot(&fine, &fine),
-        fine,
+        fine: None,
     })
+}
+
+fn fine(root: &Path, r: &Reference) -> Option<Fine> {
+    let grey = grayscale(&small(root, r)?.1);
+    // An even shrink: `thumbnail` jumps by whole pixels at a size this near the thumbnail's.
+    let grey = resize(&grey, FINE, FINE, FilterType::Triangle);
+    let side = FINE / BLOCK;
+    let block = |x: u32, y: u32| (y / BLOCK * side + x / BLOCK) as usize;
+    let mut sums = vec![0; (side * side) as usize];
+    for (x, y, p) in grey.enumerate_pixels() {
+        sums[block(x, y)] += i32::from(p[0]);
+    }
+    let n = (BLOCK * BLOCK) as i32;
+    let cells = grey.enumerate_pixels().map(|(x, y, p)| {
+        let less = (n * i32::from(p[0]) - sums[block(x, y)]) / n;
+        less.clamp(-127, 127) as i8
+    });
+    let cells: Vec<i8> = cells.collect();
+    let energy = dot(&cells, &cells);
+    Some(Fine { cells, energy })
 }
 
 fn dot(a: &[i8], b: &[i8]) -> f32 {
@@ -101,12 +124,13 @@ fn dot(a: &[i8], b: &[i8]) -> f32 {
     products.sum::<i32>() as f32
 }
 
-fn detail(a: &Print, b: &Print) -> f32 {
-    (dot(&a.fine, &b.fine) + FLAT) / ((a.energy + FLAT) * (b.energy + FLAT)).sqrt()
+fn detail(a: &Fine, b: &Fine) -> f32 {
+    (dot(&a.cells, &b.cells) + FLAT) / ((a.energy + FLAT) * (b.energy + FLAT)).sqrt()
 }
 
-/// How sure it is that `a` and `b` are one picture, with the bits they differ by.
-fn compare(a: &Print, b: &Print) -> Option<(u32, Certainty)> {
+/// Whether `a` and `b` can be one picture at all, by what is quick to compare: the bits they
+/// differ by, and the most that a cell does.
+fn rough(a: &Print, b: &Print) -> Option<(u32, u8)> {
     let bits = (a.bits ^ b.bits).count_ones();
     if bits > MAYBE_BITS {
         return None;
@@ -117,7 +141,13 @@ fn compare(a: &Print, b: &Print) -> Option<(u32, Certainty)> {
     }
     let cells = a.cells.iter().zip(&b.cells);
     let colour = cells.map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
-    if colour > MAYBE_COLOUR || detail(a, b) < DETAIL {
+    (colour <= MAYBE_COLOUR).then_some((bits, colour))
+}
+
+/// How sure it is that `a` and `b` are one picture, with the bits they differ by.
+fn compare(a: &Print, b: &Print) -> Option<(u32, Certainty)> {
+    let (bits, colour) = rough(a, b)?;
+    if detail(a.fine.as_ref()?, b.fine.as_ref()?) < DETAIL {
         return None;
     }
     // The thumbnail of an animation is its first frame.
@@ -169,7 +199,7 @@ pub fn find(root: &Path, refs: &[Reference]) -> Vec<DupGroup> {
     let mut seen = HashSet::new();
     let refs: Vec<&Reference> = refs.iter().filter(|r| seen.insert(&r.hash)).collect();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let prints: Vec<Print> = each(&refs, threads, |r| print(root, r))
+    let mut prints: Vec<Print> = each(&refs, threads, |r| print(root, r))
         .into_iter()
         .flatten()
         .collect();
@@ -202,6 +232,14 @@ pub fn find(root: &Path, refs: &[Reference]) -> Vec<DupGroup> {
     }
     let members: HashSet<usize> = same.iter().map(|(_, m)| *m).collect();
     let rest: Vec<usize> = (0..prints.len()).filter(|i| !members.contains(i)).collect();
+    let fines = each(&rest, threads, |&i| {
+        let near = |&k: &usize| k != i && rough(&prints[i], &prints[k]).is_some();
+        let near = rest.iter().any(near);
+        near.then(|| fine(root, prints[i].r)).flatten()
+    });
+    for (&i, fine) in rest.iter().zip(fines) {
+        prints[i].fine = fine;
+    }
     let (likely, rest) = cluster(&prints, rest, Certainty::Likely);
     let (maybe, _) = cluster(&prints, rest, Certainty::Maybe);
 
@@ -370,15 +408,17 @@ mod tests {
 
     #[test]
     fn pages_of_one_book_are_not_duplicates_but_a_small_copy_of_one_is() {
-        // O6-1: folio 26 and folio 31 were "very likely the same picture".
+        // O6-1: folio 26 and folio 31 were "very likely the same picture". Every page has the same
+        // soft lines, and only what is written small on them differs.
         let page = |seed: u32| {
             RgbImage::from_fn(600, 800, |x, y| {
-                let (word, line) = (x / 10, y / 20);
+                let (letter, line) = (x / 3, y / 5);
                 let mut n = seed.wrapping_mul(374_761_393);
-                n ^= word.wrapping_mul(668_265_263) ^ line.wrapping_mul(2_246_822_519);
+                n ^= letter.wrapping_mul(668_265_263) ^ line.wrapping_mul(2_246_822_519);
                 n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
-                let ink = y % 20 < 11 && !(n ^ (n >> 16)).is_multiple_of(3);
-                Rgb([(120 + 120 * x / 600 - if ink { 60 } else { 0 }) as u8; 3])
+                let ink = !(n ^ (n >> 16)).is_multiple_of(3);
+                let soft = (y % 50).abs_diff(25) * 140 / 50;
+                Rgb([(120 + 60 * x / 600 + soft - if ink { 30 } else { 0 }) as u8; 3])
             })
         };
         let (dir, refs) = library(|src| {
@@ -462,8 +502,10 @@ mod tests {
             thumb: blake3::hash(b""),
             bits,
             cells: vec![9; 216],
-            fine: vec![0; 4096],
-            energy: 0.0,
+            fine: Some(Fine {
+                cells: vec![0],
+                energy: 0.0,
+            }),
         };
         // 0 to 1 and 1 to 2 are 4 bits apart, 0 to 2 is 8.
         let prints = [print(0, 0), print(1, 0xF), print(2, 0xFF)];

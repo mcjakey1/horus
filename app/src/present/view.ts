@@ -30,6 +30,7 @@ export function openPresent(api: Api, store: Store, ids: string[], start: string
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", "Present");
+  el.tabIndex = -1; // a click on the bar's words leaves the keys in here
   const btn = (act: string, label: string, keys: string) => `<button type="button" class="text-btn" data-pr="${act}" aria-keyshortcuts="${keys}">${label}</button>`;
   el.innerHTML = `<div class="pr-stage" tabindex="0" aria-label="Picture. Arrow keys or Space move, Escape closes."><img class="pr-img" alt="" draggable="false"></div>
     <p class="sr-only" role="status" data-said></p>
@@ -49,6 +50,7 @@ export function openPresent(api: Api, store: Store, ids: string[], start: string
     const src = full && (playing || !r.animated) ? full : api.assetUrl(r.thumb1024);
     if (img.getAttribute("src") !== src) img.src = src;
     const p = $<HTMLButtonElement>('[data-pr="play"]');
+    if (!r.animated && document.activeElement === p) stage.focus(); // a button that goes would take the keys with it
     p.hidden = !r.animated;
     p.textContent = playing ? "Pause" : "Play";
   }
@@ -80,6 +82,10 @@ export function openPresent(api: Api, store: Store, ids: string[], start: string
       () => {}, // the preview stays
     );
   }
+  /** The ends stay put: the picture there is not loaded, or played, again. */
+  const go = (k: number) => {
+    if (list[k] && k !== i) show(k);
+  };
   function dress() {
     el.dataset.back = BACK[look.back];
     el.classList.toggle("is-bare", look.bare);
@@ -88,10 +94,10 @@ export function openPresent(api: Api, store: Store, ids: string[], start: string
   }
 
   const ACTS: Record<string, () => void> = {
-    prev: () => show(i - 1),
-    next: () => show(i + 1),
-    first: () => show(0),
-    last: () => show(list.length - 1),
+    prev: () => go(i - 1),
+    next: () => go(i + 1),
+    first: () => go(0),
+    last: () => go(list.length - 1),
     play: () => {
       if (!cur().animated) return;
       playing = !playing;
@@ -130,6 +136,7 @@ export function openPresent(api: Api, store: Store, ids: string[], start: string
     const act = KEYS[e.key] ?? LETTERS[letterOf(e)];
     if (!act) return;
     e.preventDefault();
+    if (e.repeat && act === "close") return; // the F5 that opened it, still held
     if (!scrolls(e.key)) ACTS[act]();
   });
   el.addEventListener("click", (e) => {
@@ -137,7 +144,7 @@ export function openPresent(api: Api, store: Store, ids: string[], start: string
     if (act) {
       ACTS[act]();
       if (e.detail && open) stage.focus(); // after the mouse, Space is the next picture again, not the button (P2-3)
-    } else if ((e.target as Element).closest(".pr-stage")) ACTS.next();
+    } else if (look.bare || (e.target as Element).closest(".pr-stage")) ACTS.next(); // the hidden bar lies over the picture
   });
   let rest: ReturnType<typeof setTimeout> | undefined;
   let at = "";

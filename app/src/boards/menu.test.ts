@@ -105,6 +105,19 @@ describe("mountBoardMenu", () => {
     expect(document.querySelector(".board-menu")).toBeNull();
   });
 
+  it("under Show only this board it names that board alone, half-ticks it rightly, and has a way back (P10-6)", () => {
+    const store = storeWith([ref("r1"), ref("r2"), ref("r3")], [harbour, ships]);
+    store.setScope("s");
+    mountBoardMenu(host, boardsApi(), store, ["r2", "r3"]);
+    const boxes = () => [...document.querySelectorAll<HTMLInputElement>("[data-board]")].map((b) => [b.dataset.board, b.checked, b.indeterminate]);
+    expect(boxes()).toEqual([["s", false, true]]);
+    expect($(".board-menu").textContent).not.toContain("Harbour");
+    expect([$(".bm-new").hidden, $("[data-scope-clear]").textContent]).toEqual([true, "Show all boards"]);
+    store.setScope(null);
+    expect(boxes()).toEqual([["h", false, true], ["s", false, true]]);
+    expect($(".bm-new").hidden).toBe(false);
+  });
+
   it("Esc closes it", () => {
     const store = storeWith([ref("r3")], []);
     mountBoardMenu(host, boardsApi(), store, "r3");

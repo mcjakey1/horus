@@ -196,11 +196,39 @@ describe("Present (s11, t10)", () => {
     expect(vi.mocked(api.showMenu).mock.calls).toEqual([[false], [true]]);
   });
 
-  it("another library closes it", () => {
+  it("a picture that leaves the library leaves it too; with none left, or in another library, it closes", () => {
     const { store } = open();
     store.apply(change({ removed: ["a"] }));
     expect(title()).toBe("Plate b");
     store.apply(change({ removed: ["b", "c"] }));
+    expect($(".present")).toBeNull();
+    const other = open().store;
+    other.reset({ root: "C:\\other", references: [ref("a")], links: [], boards: [], warning: null, taxonomyReadOnly: false }, other.tax);
+    expect($(".present")).toBeNull();
+  });
+
+  it("the keys stay with it after a click on its words, and when the button that has them goes", () => {
+    open([{ ...ref("a"), animated: true }, ref("b"), ref("c")]);
+    expect($(".present").tabIndex).toBe(-1); // what a click on the words gives the keyboard to
+    $(".present").focus();
+    key("ArrowRight");
+    expect(title()).toBe("Plate b");
+    key("ArrowLeft");
+    btn("play").focus();
+    key("ArrowRight"); // not animated: Pause goes
+    expect(document.activeElement).toBe($(".pr-stage"));
+  });
+
+  it("the last picture stays as it is on Next; the F5 that opened it does not close it while held", async () => {
+    const { api } = open(undefined, "c");
+    await flush();
+    const asked = vi.mocked(api.lightboxSource).mock.calls.length;
+    key(" ");
+    key("End");
+    expect([title(), img(), vi.mocked(api.lightboxSource).mock.calls.length]).toEqual(["Plate c", "asset://full/c", asked]);
+    key("F5", { repeat: true });
+    expect($(".present")).not.toBeNull();
+    key("F5");
     expect($(".present")).toBeNull();
   });
 });

@@ -241,7 +241,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     if (e.defaultPrevented || document.body.dataset.view !== "boards") return;
     if (e.key === "F5") {
       e.preventDefault();
-      if (!document.querySelector('[aria-modal="true"]')) present();
+      if (!e.repeat && !document.querySelector('[aria-modal="true"]')) present();
       return;
     }
     const t = e.target as Element;
@@ -411,7 +411,7 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
 
   // Reorder by drag: pointer events only, never HTML5 DnD (audit #2). A ghost follows the pointer,
   // and a line shows the gap it would land in, the blank end of the board included (s8).
-  let drag: { from: number; x: number; y: number; moved: boolean; ghost: HTMLElement | null; line: HTMLElement | null } | null = null;
+  let drag: { id: string; x: number; y: number; moved: boolean; ghost: HTMLElement | null; line: HTMLElement | null } | null = null;
   /** The gap under the pointer, or null outside the grid. */
   const slot = (e: MouseEvent) => {
     const box = $(".bd-grid").getBoundingClientRect();
@@ -427,13 +427,13 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
     if (!el && (e.target as Element).closest(".bd-grid")) mark(null); // blank space: none is marked
     if (!el || e.button !== 0 || (e.target as Element).closest("button")) return;
     el.setPointerCapture?.(e.pointerId);
-    drag = { from: +el.dataset.i!, x: e.clientX, y: e.clientY, moved: false, ghost: null, line: null };
+    drag = { id: el.dataset.id!, x: e.clientX, y: e.clientY, moved: false, ghost: null, line: null };
   }, { signal });
   root.addEventListener("pointermove", (e) => {
     if (!drag) return;
     if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= 4) return;
     if (!drag.ghost) {
-      const src = $(`.bd-tile[data-i="${drag.from}"]`);
+      const src = $(`.bd-tile[data-id="${CSS.escape(drag.id)}"]`);
       drag.ghost = document.createElement("div");
       drag.ghost.className = "bd-ghost";
       drag.ghost.setAttribute("aria-hidden", "true");
@@ -452,13 +452,13 @@ export function mountBoards(root: HTMLElement, api: Api, store: Store, deps: { o
   }, { signal });
   root.addEventListener("pointerup", (e) => {
     if (!drag) return;
-    const { from, moved } = drag;
+    const { id, moved } = drag;
     endDrag();
     if (!moved) return;
     const at = slot(e)?.index;
     if (at == null) return;
     const shown = members(board()).map((r) => r.id), next = shown[at]; // the gap before this picture; none is the end
-    move(shown[from], (ids, i) => {
+    move(id, (ids, i) => {
       const k = next === undefined ? ids.length : ids.indexOf(next);
       return k > i ? k - 1 : k; // the gap's number counts the picture itself
     });

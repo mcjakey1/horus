@@ -141,6 +141,18 @@ describe("mountBoards", () => {
       expect(document.querySelector(".bd-line")).toBeNull();
     });
 
+    it("the picture that is dragged lands, also when the board changed meanwhile", async () => {
+      mount();
+      lay();
+      const t2 = $('.bd-tile[data-id="r2"]');
+      fire(t2, "pointerdown", 178, 10);
+      fire(t2, "pointermove", 300, 40);
+      store.apply(change({ boards: [{ ...harbour, referenceIds: ["r4", "r1", "r2", "r3"] }] })); // an undo, say
+      fire($(".bd-grid"), "pointerup", 500, 350);
+      await flush();
+      expect(api.setBoardMembers).toHaveBeenCalledWith("h", ["r4", "r1", "r3", "r2"]);
+    });
+
     it("pointercancel calls nothing", async () => {
       mount();
       const t1 = $('.bd-tile[data-id="r1"]');
@@ -484,6 +496,8 @@ describe("mountBoards", () => {
     key(document.activeElement!, "Escape");
     expect(document.querySelector(".present")).toBeNull();
     expect(document.activeElement).toBe(tileAt("r3"));
+    expect(key(tileAt("r3"), "F5", { repeat: true }).defaultPrevented).toBe(true); // held since it closed Present
+    expect(document.querySelector(".present")).toBeNull();
     expect(key(tileAt("r3"), "F5").defaultPrevented).toBe(true); // never a reload
     expect($(".pr-title").textContent).toBe("Plate r3");
     key(document.activeElement!, "Escape");

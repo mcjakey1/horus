@@ -1542,7 +1542,7 @@ describe("links you draw", () => {
       expect(document.querySelector(".link-editor")).not.toBeNull();
     });
 
-    it("dropping on the focus itself opens nothing", async () => {
+    it("dropping on the focus itself opens nothing, and says why (F10-1)", async () => {
       await mount();
       const handle = $(".lab-actions .link-handle");
       const self = document.createElement("div");
@@ -1553,6 +1553,14 @@ describe("links you draw", () => {
       fire(handle, "pointermove", 200, 120);
       fire(handle, "pointerup", 200, 120);
       expect(document.querySelector(".link-editor")).toBeNull();
+      expect($("#import-notice").textContent).toContain("A reference can't link to itself.");
+      $("#import-dismiss").click();
+      await new Promise((r) => setTimeout(r, 0));
+      document.elementFromPoint = vi.fn(() => $("#plate")); // the picture on the grey card is the same one
+      fire(handle, "pointerdown", 10, 10);
+      fire(handle, "pointermove", 200, 120);
+      fire(handle, "pointerup", 200, 120);
+      expect($("#import-notice").hidden).toBe(false);
     });
 
     it("registers no dragstart listener anywhere", async () => {
@@ -1626,6 +1634,31 @@ describe("board scope in the Reference view", () => {
     store.setScope(null);
     await settle();
     expect($("#lab .off-board").hidden).toBe(true);
+  });
+
+  it("an empty board shows no picture at all, and Show all comes back to the one before (P10-6)", async () => {
+    expect($("#lib-count").textContent).toBe("3 references");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true }));
+    await scope([]);
+    expect([$("#plate").innerHTML, $("#ref-id").title, $("#lib-count").textContent]).toEqual(["", "", "0 references"]);
+    expect($("#pane-callouts").textContent).toBe("The board “Harbour” has no pictures yet. Show all pictures");
+    expect($("[data-scope-clear]")).not.toBeNull();
+    expect(document.querySelector(".board-menu")).toBeNull(); // it was for the picture that left
+    store.setScope(null);
+    await settle();
+    expect([$("#ref-id").title, $("#lib-count").textContent]).toEqual(["a", "3 references"]);
+  });
+
+  it("a search row says only the reason of a link inside the board (P10-6)", async () => {
+    const [link] = store.links;
+    store.apply({ ...none, links: [...store.links, { ...link, id: "L2", fromRef: "a", toRef: "b", why: "for the rival" }] });
+    await scope(["a", "c"]);
+    vi.mocked(api.search).mockResolvedValueOnce(found([{ kind: "reference", id: "a", field: "link" }]));
+    const q = $<HTMLInputElement>("#q");
+    q.value = "for mood";
+    q.dispatchEvent(new Event("input"));
+    await settle();
+    expect($('#q-results [data-r="a"]').textContent).toContain("your link: same mood");
   });
 
   // ---------- fix round 1 (C1, S1): board Changes reach the Reference view ----------

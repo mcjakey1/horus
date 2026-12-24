@@ -88,9 +88,9 @@ const rows: [keyof Api, string, string[], (a: Api) => Promise<unknown>][] = [
   ["similarDisable", "similar_disable", [], (a) => a.similarDisable()],
   ["similarRemoveModel", "similar_remove_model", [], (a) => a.similarRemoveModel()],
   ["similarPause", "similar_pause", ["paused"], (a) => a.similarPause(true)],
-  ["similarByRef", "similar_by_ref", ["id"], (a) => a.similarByRef("r")],
-  ["similarByText", "similar_by_text", ["q"], (a) => a.similarByText("q")],
-  ["similarByFile", "similar_by_file", ["path"], (a) => a.similarByFile("p")],
+  ["similarByRef", "similar_by_ref", ["boardId", "id"], (a) => a.similarByRef("r", null)],
+  ["similarByText", "similar_by_text", ["boardId", "q"], (a) => a.similarByText("q", null)],
+  ["similarByFile", "similar_by_file", ["boardId", "path"], (a) => a.similarByFile("p", null)],
   // Plan 6 Task 2
   ["recoverOrphans", "recover_orphans", [], (a) => a.recoverOrphans()],
   // Plan 6 Task 4
