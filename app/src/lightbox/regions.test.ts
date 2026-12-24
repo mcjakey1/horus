@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Region } from "../api";
-import { MIN_REGION, normRect } from "./regions";
+import { MIN_REGION, normRect, reshape } from "./regions";
 import { plateOf } from "./zoom";
 
 const plate = { left: 100, top: 50, width: 400, height: 300 };
@@ -34,6 +34,21 @@ describe("normRect", () => {
   it("rejects NaN points and a zero-size plate", () => {
     expect(normRect({ x: NaN, y: 125 }, { x: 300, y: 200 }, plate)).toBeNull();
     expect(normRect({ x: 0, y: 0 }, { x: 300, y: 200 }, { left: 0, top: 0, width: 0, height: 0 })).toBeNull();
+  });
+});
+
+describe("reshape: a saved region in its new place (O3-1)", () => {
+  const r = { x: 0.2, y: 0.2, w: 0.4, h: 0.4 };
+  it("moves whole, and stops at the edges of the picture", () => {
+    close(reshape(r, [0, 0], [0.1, -0.1]), { x: 0.3, y: 0.1, w: 0.4, h: 0.4 });
+    close(reshape(r, [0, 0], [9, -9]), { x: 0.6, y: 0, w: 0.4, h: 0.4 });
+  });
+
+  it("pulls only the sides it was taken at, never past the other side or the picture", () => {
+    close(reshape(r, [-1, 0], [0.1, 0.3]), { x: 0.3, y: 0.2, w: 0.3, h: 0.4 });
+    close(reshape(r, [1, 1], [0.1, 0.1]), { x: 0.2, y: 0.2, w: 0.5, h: 0.5 });
+    close(reshape(r, [1, 1], [9, -9]), { x: 0.2, y: 0.2, w: 0.8, h: MIN_REGION });
+    close(reshape(r, [-1, -1], [9, -9]), { x: 0.6 - MIN_REGION, y: 0, w: MIN_REGION, h: 0.6 });
   });
 });
 

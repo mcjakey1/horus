@@ -148,6 +148,7 @@ describe("Tree view", () => {
     expect(refIds(fake.last())).toEqual(["ref:chiaroscuro:a", "ref:chiaroscuro:b", "ref:silhouette:a"]);
     expect(drawn().filter((id) => /^(op|br):/.test(id))).toEqual(["op:differentiate", "br:differentiate.feature"]);
     expect(fake.scene.fitAll).toHaveBeenCalledTimes(1);
+    expect(host.querySelector<HTMLElement>(".tree-all")!.hidden).toBe(true); // it would change nothing here
     fake.emit("select", "ref:chiaroscuro:a"); // a picture under it: still the branch's view
     expect(refIds(fake.last())).toContain("ref:silhouette:a");
     expect(fake.scene.fitAll).toHaveBeenCalledTimes(1); // the camera stays put
@@ -308,6 +309,15 @@ describe("Tree view", () => {
     fake.emit("select", "tech:chiaroscuro");
     key("ArrowDown"); // the first child is out of scope: on to the next one
     expect(fake.lastSel()).toBe("ref:chiaroscuro:b");
+  });
+
+  it("a technique under several branches shows the path the artist came by, and ↑ goes back there (F8-3)", () => {
+    fake.emit("select", "op:infer");
+    fake.emit("select", "br:infer.social");
+    fake.emit("select", "tech:face-schema");
+    expect([crumb("op"), crumb("domain")]).toEqual(["Make them think", "Social"]);
+    key("ArrowUp");
+    expect(fake.lastSel()).toBe("br:infer.social");
   });
 
   it("arrow_up_goes_to_parent", () => {

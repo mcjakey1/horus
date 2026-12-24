@@ -3747,7 +3747,8 @@ mod tests {
         assert_eq!(saved_tag_count(&e), 1);
     }
 
-    /// Ruling 1: after a failed flush the saver waits for the next edit; it never spins.
+    /// Ruling 1: after a failed flush the saver waits for the next edit, or a few seconds (O10-2);
+    /// it never spins.
     #[test]
     fn failed_background_flush_does_not_spin() {
         let (e, id) = with_small();
@@ -3762,11 +3763,7 @@ mod tests {
         poll("the saver never tried", || !lock(&statuses).is_empty());
         std::thread::sleep(Duration::from_millis(1000));
         let got = lock(&statuses).clone();
-        assert_eq!(
-            got.len(),
-            1,
-            "one try, then wait for the next edit: {got:?}"
-        );
+        assert_eq!(got.len(), 1, "one try, then a wait: {got:?}");
         assert_eq!(got[0]["ok"], false);
         let message = got[0]["message"].as_str().unwrap();
         assert!(
@@ -3775,7 +3772,12 @@ mod tests {
         );
         let state = st(&e);
         let open = lock(&state.open);
-        assert_eq!(open.as_ref().unwrap().debounce.deadline(), None);
+        let debounce = &open.as_ref().unwrap().debounce;
+        let wait = debounce.deadline().unwrap() - Instant::now();
+        assert!(
+            debounce.retrying() && wait > Duration::from_secs(2),
+            "{wait:?}"
+        );
     }
 
     #[test]

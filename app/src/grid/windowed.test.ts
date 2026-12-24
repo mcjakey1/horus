@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountWindowedGrid } from "./windowed";
 
 const box = (w: number, h: number) => {
@@ -106,6 +106,37 @@ describe("windowed grid", () => {
     expect(slot(300, 140)).toBe(5); // the blank place after the last tile
     expect(slot(10, 500)).toBe(5); // below everything
     expect(grid.slotAt(300, 140)).toEqual({ index: 5, x: 212, y: 128, h: 100 });
+  });
+
+  it("says which one of how many each tile is, and how far a Page Down goes (E1-3, E2-3)", () => {
+    const g = box(324, 330); // 3 columns; 3 whole rows of 108
+    const grid = mountWindowedGrid(g, { items: list(90), tile: 100, gap: 8, render: named });
+    grid.scrollTo(60);
+    const t = g.querySelector('[data-id="r60"]')!;
+    expect([t.getAttribute("aria-posinset"), t.getAttribute("aria-setsize")]).toEqual(["61", "90"]);
+    expect(grid.page()).toBe(9);
+  });
+
+  it("hidden behind another view it keeps columns and place, and goes back to them (O9-2)", () => {
+    let resized = () => {};
+    vi.stubGlobal("ResizeObserver", class { constructor(fn: () => void) { resized = fn; } observe() {} disconnect() {} });
+    const g = box(324, 300);
+    const size = (w: number, h: number) => (["clientWidth", "clientHeight"] as const).forEach((k, i) => Object.defineProperty(g, k, { value: [w, h][i], configurable: true }));
+    const grid = mountWindowedGrid(g, { items: list(90), tile: 100, gap: 8, render: named });
+    grid.scrollTo(60);
+    const at = [g.scrollTop, grid.first()];
+    size(0, 0);
+    resized();
+    g.scrollTop = 0; // what a browser does to a box that is not laid out
+    grid.update(list(90)); // a change while another view shows
+    expect(grid.cols()).toBe(3);
+    size(324, 300);
+    resized();
+    expect([g.scrollTop, grid.first()]).toEqual(at);
+    size(216, 300); // a narrower window: the row that was at the top, half in sight, still is
+    resized();
+    expect([grid.cols(), grid.first()]).toEqual([2, 54]);
+    vi.unstubAllGlobals();
   });
 
   it("setTile changes the columns; scrollTo leaves a visible item where it is", () => {

@@ -684,6 +684,75 @@ describe("openLightbox", () => {
     expect($(".lb-said").textContent).toBe("Region deleted. Undo brings it back.");
   });
 
+  it("O3-1: a drag moves the selected region with every tag on it, a drag at its edge resizes it, and the arrows do both", async () => {
+    const box = { x: 0.1, y: 0.2, w: 0.3, h: 0.4 };
+    const tags = [tag("t1", "sequence", box), tag("t2", "sequence"), tag("t3", "sequence", { ...box }), tag("t4", "sequence", { x: 0.7, y: 0.7, w: 0.2, h: 0.2 })];
+    store.apply({ ...none, references: [{ ...R, tags }] });
+    api.moveRegion = vi.fn(async (_id: string, ids: string[], region: Region) => {
+      const now = store.refs.get("r")!;
+      return { ...none, references: [{ ...now, tags: now.tags.map((t) => (ids.includes(t.id) ? { ...t, region } : t)) }] };
+    });
+    const drag = async (a: [number, number], b: [number, number]) => {
+      pointer("pointerdown", at(...a));
+      pointer("pointermove", at(...b));
+      pointer("pointerup", at(...b));
+      await tick();
+    };
+    const sent = () => vi.mocked(api.moveRegion).mock.lastCall!;
+    click(0.2, 0.3);
+    await drag([0.2, 0.3], [0.3, 0.4]);
+    expect(sent().slice(0, 2)).toEqual(["r", ["t1", "t3"]]);
+    near(sent()[2], { x: 0.2, y: 0.3, w: 0.3, h: 0.4 });
+    expect($(".lb-said").textContent).toBe("Region changed. Undo puts it back.");
+    await drag([0.5, 0.5], [0.6, 0.5]); // its right edge
+    near(sent()[2], { x: 0.2, y: 0.3, w: 0.4, h: 0.4 });
+    const stage = $(".lb-stage");
+    key("ArrowRight", {}, stage);
+    key("ArrowDown", { shiftKey: true }, stage);
+    expect(api.moveRegion).toHaveBeenCalledTimes(2); // not before Enter
+    key("Enter", {}, stage);
+    await tick();
+    near(sent()[2], { x: 0.22, y: 0.3, w: 0.4, h: 0.42 });
+    key("ArrowLeft", {}, stage);
+    key("Escape", {}, stage); // it stays where it was
+    expect($(".lb-draft").hidden).toBe(true);
+    expect(api.moveRegion).toHaveBeenCalledTimes(3);
+    expect(openPicker).not.toHaveBeenCalled(); // never taken for a new region
+  });
+
+  it("says when the full size takes a while, and when the file is gone or damaged (P4-1, S8-5)", async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.lightboxSource).mockReturnValueOnce(new Promise(() => {}));
+    lb.close();
+    lb = openLightbox(api, store, "r", { openPicker });
+    vi.advanceTimersByTime(390);
+    expect($(".lb-note").hidden).toBe(true); // most are there sooner: no flash of a note
+    vi.advanceTimersByTime(20);
+    expect($(".lb-note").textContent).toBe("Preparing the full size…");
+    vi.useRealTimers();
+    vi.mocked(api.lightboxSource).mockRejectedValueOnce("unreadable");
+    lb.close();
+    lb = openLightbox(api, store, "r", { openPicker });
+    await tick();
+    expect($(".lb-note").textContent).toBe("The image file is missing or damaged. This is its preview. Add the original again to repair it.");
+  });
+
+  it("the bar has the Value view as a button, in step with v (P5-2)", () => {
+    const b = $("[data-value-btn]");
+    b.click();
+    expect([document.body.classList.contains("value"), b.getAttribute("aria-pressed")]).toEqual([true, "true"]);
+    key("v", {}, $(".lb-stage"));
+    expect(b.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("an animation rests on its first frame while a region of it is drawn or selected (P6-1)", async () => {
+    await open({ ...R, animated: true }, { path: "C:\\walk.gif" });
+    await tick();
+    click(0.2, 0.3);
+    expect($<HTMLImageElement>(".lb-plate img").getAttribute("src")).toBe(api.assetUrl(R.thumb1024));
+    expect($(".lb-said").textContent).toBe("The animation is paused: a region is cut from its first frame.");
+  });
+
   it("t4: from the keyboard, Tab to a region and Enter gives its actions; Esc goes back to it", () => {
     const box = $(".lb-box");
     expect(box.getAttribute("role")).toBe("button");

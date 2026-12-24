@@ -97,6 +97,47 @@ describe("Library menu", () => {
     expect(store.root).toBe("D:/C");
   });
 
+  it("the arrows go round it, a double-click leaves it open, and it closes once the keyboard is elsewhere (E1-2, E10-6)", () => {
+    const { btn, item } = setup();
+    document.body.insertAdjacentHTML("beforeend", `<button id="else">Else</button>`);
+    const m = document.querySelector<HTMLElement>(".lib-menu")!;
+    const key = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    for (const detail of [1, 2]) btn.dispatchEvent(new MouseEvent("click", { detail, bubbles: true }));
+    expect(m.hidden).toBe(false);
+    expect(document.activeElement).toBe(item("open"));
+    key("ArrowUp");
+    expect(document.activeElement).toBe(item("new"));
+    key("ArrowDown");
+    expect(document.activeElement).toBe(item("open"));
+    key("End");
+    expect(document.activeElement).toBe(item("new"));
+    document.querySelector<HTMLElement>("#else")!.focus();
+    expect(m.hidden).toBe(true);
+  });
+
+  it("while a library is being made its form is off; a folder of its own inside the chosen one is told afterwards (S2-1, S9-4)", async () => {
+    const { api, notice, btn, item } = setup();
+    let made!: (v: LibraryView) => void;
+    vi.mocked(api.pickFolder).mockResolvedValueOnce("D:/Pictures");
+    vi.mocked(api.createLibrary).mockReturnValueOnce(new Promise((r) => (made = r)));
+    btn.click();
+    item("new").click();
+    await flush();
+    const form = document.querySelector<HTMLFormElement>(".lib-new")!;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect([form.inert, btn.disabled]).toEqual([true, true]);
+    item("cancel").click(); // there is nothing to cancel any more
+    expect(form.hidden).toBe(false);
+    expect(document.querySelector(".lib-busy")!.textContent).toBe("Creating the library…");
+    made(view("D:/Pictures/Horus Library"));
+    await flush();
+    await flush();
+    expect(document.querySelector<HTMLElement>(".lib-menu")!.hidden).toBe(true);
+    expect([form.inert, btn.disabled]).toEqual([false, false]);
+    expect(vi.mocked(notice).mock.calls).toEqual([["<p>“Pictures” has other files in it, so your library is in a folder of its own inside it: “Horus Library”.</p>"]]);
+  });
+
   it("a paste queued behind an import lands in the old library before a switch (I3)", async () => {
     document.body.innerHTML = `<header><button id="library-menu">Library</button></header>
       <aside id="import-notice" hidden><div data-body></div></aside>`;

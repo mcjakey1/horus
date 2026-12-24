@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api, Change } from "./api";
-import { wireUndoKeys } from "./keys";
+import { guardRepeats, wireUndoKeys } from "./keys";
 import type { Store } from "./store";
 
 const undone: Change = { references: [], removed: [], canUndo: false, canRedo: true };
@@ -21,6 +21,64 @@ const press = (el: EventTarget, init: KeyboardEventInit) => {
   return e;
 };
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe("a double-click and a held Enter are one press (E10-1, E10-6)", () => {
+  const clicks = vi.fn();
+  let change = () => {};
+  function guard(markup: string) {
+    document.body.innerHTML = markup;
+    clicks.mockReset();
+    const stop = guardRepeats(document, { subscribe: (fn: () => void) => ((change = fn), () => {}) } as unknown as Store);
+    document.body.addEventListener("click", clicks);
+    off = () => (stop(), document.body.removeEventListener("click", clicks));
+  }
+  const by = (id: string) => document.getElementById(id)!;
+  const click = (id: string, detail: number) => {
+    by(id).dispatchEvent(new MouseEvent("mousedown", { detail, bubbles: true, cancelable: true }));
+    by(id).dispatchEvent(new MouseEvent("click", { detail, bubbles: true, cancelable: true }));
+  };
+  afterEach(() => {
+    off();
+    document.body.innerHTML = "";
+  });
+
+  it("the second click of a double-click does nothing once the first changed the library", () => {
+    guard(`<button id="trash">Move to Trash</button>`);
+    click("trash", 1);
+    change();
+    click("trash", 2);
+    expect(clicks).toHaveBeenCalledTimes(1);
+    click("trash", 1); // a new click counts
+    expect(clicks).toHaveBeenCalledTimes(2);
+  });
+
+  it("quick clicks that change nothing all count: Next, Next, Next", () => {
+    guard(`<button id="next">Next</button>`);
+    for (const n of [1, 2, 3]) click("next", n);
+    expect(clicks).toHaveBeenCalledTimes(3);
+  });
+
+  it("the second click never lands on what the first one opened", () => {
+    guard(`<button id="open">Open</button>`);
+    click("open", 1);
+    by("open").insertAdjacentHTML("afterend", `<button id="final">Delete permanently</button>`);
+    click("final", 2);
+    expect(clicks).toHaveBeenCalledTimes(1);
+    click("final", 1);
+    expect(clicks).toHaveBeenCalledTimes(2);
+  });
+
+  it("a held Enter goes on in a text box, and stops elsewhere after a change", () => {
+    guard(`<button id="go">Next group</button><textarea id="note"></textarea>`);
+    const enter = (id: string, repeat: boolean) => press(by(id), { key: "Enter", repeat }).defaultPrevented;
+    expect(enter("go", false)).toBe(false);
+    expect(enter("go", true)).toBe(false); // nothing changed yet
+    change();
+    expect(enter("go", true)).toBe(true);
+    expect(enter("note", true)).toBe(false);
+    expect(enter("go", false)).toBe(false);
+  });
+});
 
 describe("undo keys", () => {
   afterEach(() => {
@@ -121,6 +179,26 @@ describe("undo keys", () => {
     expect(press(document.getElementById("i")!, { key: "я", code: "KeyZ", ctrlKey: true }).defaultPrevented).toBe(false);
     await tick();
     expect(api.undo).not.toHaveBeenCalled();
+  });
+
+  it("says what was undone or redone, until the next change (O8-1)", async () => {
+    document.body.innerHTML = `<p id="did"></p><div class="lightbox"><p class="lb-said"></p></div>`;
+    let changed = () => {};
+    const api = {
+      undo: vi.fn(async () => ({ ...undone, step: "2 pictures tagged" })),
+      redo: vi.fn(async () => redone),
+    } as unknown as Api;
+    const store = { apply: vi.fn(() => changed()), subscribe: (fn: () => void) => ((changed = fn), () => {}) } as unknown as Store;
+    off = wireUndoKeys(document, api, store, vi.fn());
+    const said = () => [...document.querySelectorAll("#did, .lb-said")].map((x) => x.textContent);
+    press(document.body, { key: "z", ctrlKey: true });
+    await tick();
+    expect(said()).toEqual(["Undone: 2 pictures tagged", "Undone: 2 pictures tagged"]);
+    changed();
+    expect(said()).toEqual(["", ""]);
+    press(document.body, { key: "y", ctrlKey: true });
+    await tick();
+    expect(said()[0]).toBe("Nothing to redo."); // an empty Change has no step
   });
 
   it("a refused undo changes nothing and says why in plain words (M4)", async () => {

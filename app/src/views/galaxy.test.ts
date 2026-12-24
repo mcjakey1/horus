@@ -156,6 +156,17 @@ describe("Galaxy", () => {
     expect(last(t.sc.calls.select)).toBe("a"); // the selection stays on a
   });
 
+  it("Shift+click on a neighbour in the list compares too (F9-1)", async () => {
+    const t = setup({ related: [{ id: "c", score: 0.5, sharedTechniques: [], sharedBranches: [] }] });
+    await settle();
+    t.wk.finish();
+    t.sc.fire("select", "a");
+    await settle();
+    t.host.querySelector<HTMLElement>('.gx-neighbours [data-ref="c"]')!.dispatchEvent(new MouseEvent("click", { shiftKey: true, bubbles: true }));
+    expect(t.openCompare).toHaveBeenCalledWith("a", "c");
+    expect(last(t.sc.calls.select)).toBe("a");
+  });
+
   it("activate_opens_reference", async () => {
     const t = setup();
     await settle();
