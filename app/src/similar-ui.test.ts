@@ -284,6 +284,18 @@ describe("Find similar UI", () => {
       expect($("#pane-similar")!.textContent).toContain("Nothing on this board looks like it yet.");
     });
 
+    it("a change of the board's pictures leaves the keyboard in the list", async () => {
+      $('[data-pane="similar"]')!.click();
+      r.store.setScope("bd");
+      await settle(0);
+      const row = () => $('#pane-similar [data-go="b"]')!;
+      row().focus();
+      r.store.apply({ references: [], removed: [], canUndo: true, canRedo: false, boards: [{ id: "bd", name: "Posters", referenceIds: ["b", "a"] }] });
+      expect(document.activeElement).toBe(row());
+      await settle(0);
+      expect(document.activeElement).toBe(row());
+    });
+
     it("group_filters_by_scope", async () => {
       r.store.setScope("bd");
       type("backlit");

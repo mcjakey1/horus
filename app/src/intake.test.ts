@@ -421,6 +421,33 @@ describe("intake", () => {
       expect(body().textContent).toContain("Added 1 to the Inbox");
     });
 
+    it("with more pictures in the queue they stay in their field, where a close sees them, until it is their turn", async () => {
+      dropAt(1, 1);
+      await flush();
+      let finish!: (r: ImportResult) => void;
+      vi.mocked(api.importPaths).mockReturnValueOnce(new Promise((r) => (finish = r)));
+      dropAt(1, 1);
+      await flush();
+      field()!.value = "hands";
+      vi.mocked(api.importPaths).mockResolvedValueOnce(result({ added: ["n4"] }, [ref("n4")]));
+      dropAt(1, 1);
+      await flush();
+      expect([field()!.value, vi.mocked(api.setField).mock.calls.length]).toEqual(["hands", 0]);
+      finish(result({ added: ["n3"] }, [ref("n3")]));
+      for (let i = 0; i < 3; i++) await flush();
+      expect(vi.mocked(api.setField).mock.calls).toEqual([[["n1", "n2", "n3"], { note: "hands" }]]);
+      expect(body().textContent).toContain("Your note “hands” is saved with the pictures added before.");
+    });
+
+    it("a save failure stays in sight when the next import has nothing to save", async () => {
+      say("<p data-save-failed>Couldn't save your last changes: the disk is full.</p>");
+      vi.mocked(api.importPaths).mockResolvedValueOnce(result({ duplicates: [["C:/in/e.png", "e"]] }));
+      dropAt(1, 1);
+      await flush();
+      expect(body().firstElementChild!.textContent).toBe("Couldn't save your last changes: the disk is full.");
+      expect(body().textContent).toContain("e is the same picture as Plate e.");
+    });
+
     it("before another library opens they are saved, during the wait too; what the import said stays when it can't open", async () => {
       dropAt(1, 1);
       await flush();
@@ -434,6 +461,8 @@ describe("intake", () => {
       const job = vi.fn(async () => (did.push("open"), say("<p>That folder is not a Horus library.</p>")));
       const switched = off as unknown as { thenSwitch(job: () => Promise<void>): Promise<void> };
       const all = switched.thenSwitch(job);
+      await flush();
+      expect(field()!.value).toBe("hands"); // not saved yet: a close must see them
       finish(result({ added: ["n3"] }, [ref("n3")]));
       await all;
       expect(did).toEqual(["n1,n2,n3: hands", "open"]);

@@ -214,6 +214,22 @@ describe("mountLinkEditor", () => {
     expect([...document.querySelectorAll(".le-opts [role=option]")].map((o) => o.textContent)).toEqual(["Gulls"]);
   });
 
+  it("an open box follows Show only this board and Show all; one about a hidden picture closes", () => {
+    store.boards = [{ id: "h", name: "Harbour", referenceIds: ["A", "C"] }];
+    mountLinkEditor(host, api, store, { fromRef: "A" });
+    const offered = () => [...document.querySelectorAll(".le-opts [role=option]")].map((o) => o.textContent);
+    const all = offered();
+    expect(all.length).toBeGreaterThan(1);
+    store.setScope("h");
+    expect(offered()).toEqual(["Gulls"]);
+    store.setScope(null);
+    expect(offered()).toEqual(all);
+    document.querySelector<HTMLElement>('.le-opts [data-r="B"]')!.click();
+    expect(document.querySelector(".le-to")).not.toBeNull();
+    store.setScope("h");
+    expect(document.querySelector(".link-editor")).toBeNull();
+  });
+
   it("ignores Enter while an IME is composing", () => {
     mountLinkEditor(host, api, store, { fromRef: "A" });
     $(".le-q").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));

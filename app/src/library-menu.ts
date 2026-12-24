@@ -7,6 +7,7 @@ import { askFirst } from "./confirm";
 import { esc } from "./esc";
 import { fileName } from "./importer";
 import type { Intake } from "./intake";
+import { holdModal } from "./modal";
 import { unsaved } from "./save-dialog";
 import type { Store } from "./store";
 
@@ -86,8 +87,9 @@ export function mountLibraryMenu(
         try {
           if (!(await mayGo())) throw "The other library was not opened."; // typed during the wait
           say(true);
-          const view = await open(), tax = await api.getTaxonomy();
-          document.querySelectorAll<HTMLElement>(".tx-dialog [data-no]").forEach((b) => b.click()); // a question about the old library's pictures
+          const release = holdModal(menu, () => {}); // what is typed or chosen from now on would go with the old library
+          const [view, tax] = await open().then(async (v) => [v, await api.getTaxonomy()] as const).finally(release);
+          document.querySelectorAll<HTMLElement>(".tx-dialog [data-no]").forEach((b) => b.click()); // a question about the old library's pictures or techniques
           store.reset(view, tax); // the views show view.warning, if any
           const own = made && ownFolder(made, view.root);
           if (own) notice(own);

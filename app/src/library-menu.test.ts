@@ -6,6 +6,7 @@ import { noticeIn } from "./importer";
 import { wireIntake } from "./intake";
 import { mountLibraryMenu } from "./library-menu";
 import { createStore } from "./store";
+import { confirmDelete } from "./views/move-tags";
 
 const tax: Taxonomy = { operations: [], domains: [], branches: [], techniques: [], branchTechniques: [] };
 const view = (root: string): LibraryView => ({ root, references: [], links: [], boards: [], warning: null, taxonomyReadOnly: false });
@@ -179,6 +180,28 @@ describe("Library menu", () => {
     await flush();
     expect(await asked).toBe(false);
     expect([store.root, document.querySelector("[role=alertdialog]")]).toEqual(["D:/B", null]);
+    btn.click();
+    const sure = confirmDelete(document.body, "Delete “Chiaroscuro”?", "Delete"); // the next library may have one too
+    document.querySelector<HTMLButtonElement>('[data-lib="open"]')!.click();
+    await flush();
+    expect([await sure, document.querySelector("[role=alertdialog]")]).toEqual([false, null]);
+  });
+
+  it("while the other library opens, nothing can be typed or chosen in the one that goes", async () => {
+    const { api, store, btn, item } = setup();
+    document.body.insertAdjacentHTML("beforeend", `<main><textarea></textarea></main>`);
+    const main = document.querySelector<HTMLElement>("main")!;
+    for (const end of ["opens", "fails"]) {
+      let settle!: () => void;
+      vi.mocked(api.openLibrary).mockReturnValueOnce(new Promise((ok, no) => (settle = () => (end === "opens" ? ok(view("D:/B")) : no("That folder is not a Horus library.")))));
+      btn.click();
+      item("open").click();
+      await flush();
+      expect(main.inert).toBe(true);
+      settle();
+      await flush();
+      expect([main.inert, store.root, btn.disabled]).toEqual([false, "D:/B", false]);
+    }
   });
 
   it("a paste queued behind an import lands in the old library before a switch (I3)", async () => {

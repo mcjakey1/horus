@@ -171,8 +171,11 @@ export function openLightbox(
     setView(zoomAt(cur(), factor, pt ?? { x: r.width / 2, y: r.height / 2 }, Math.min(fitScale(), 1 / dpr), max));
   }
   function step(to: "prev" | "next") {
-    if (grab) return say(MOVING); // the next picture would drop it, and a region being drawn
-    if (draft || !pendingEl.hidden) return say("Tag the region you drew first, or press Escape to let it go.");
+    if (grab || draft || !pendingEl.hidden) { // the next picture would drop it
+      const why = grab ? MOVING : "Tag the region you drew first, or press Escape to let it go.";
+      if (draft) stage.focus(QUIET); // Enter and the arrows go on with it there; on this button they don't
+      return say(why);
+    }
     const had = !!document.activeElement?.closest(`.lb-${to}`);
     deps.steps?.[to]?.(); // this lightbox is closed now
     if (had) document.querySelector<HTMLElement>(`.lightbox .lb-${to}:not([disabled])`)?.focus();
@@ -275,7 +278,7 @@ export function openLightbox(
         region: t.region,
         title: "Change this region",
         preset: [{ operationId: t.operationId }],
-        onApply: (tags) => change(t.id, tags),
+        onApply: (tags) => change(sel ?? t.id, tags), // the one the bar names now: another click may have chosen it
       });
     }
     try {
@@ -321,11 +324,14 @@ export function openLightbox(
     const pt = { x: e.clientX - r.left, y: e.clientY - r.top };
     return boxes.hidden ? null : hitRegion(regions, pt, plateOf(cur(), imgSize));
   }
-  /** What a click there selects: of several tags on one region, the next one each time. */
+  let clicked = -Infinity; // when the picture was last clicked
+  /** What a click there selects: of several tags on one region, the next one each time. A double click is one. */
   function nextUnder(e: MouseEvent) {
     const hit = under(e), at = regionTags().find((t) => t.id === hit)?.region;
     const ids = at ? regionTags().filter((t) => same(t.region!, at)).map((t) => t.id) : [];
-    return ids[ids.indexOf(sel ?? "") + 1] ?? ids[0] ?? null;
+    const twice = e.timeStamp - clicked < 500 && ids.includes(sel ?? "");
+    clicked = e.timeStamp;
+    return twice ? sel : (ids[ids.indexOf(sel ?? "") + 1] ?? ids[0] ?? null);
   }
   /** The committed box is a read-only marker of what the picker will save; later edits start a new draft. */
   function showPending(r: Region | null) {

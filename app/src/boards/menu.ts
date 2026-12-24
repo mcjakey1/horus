@@ -41,10 +41,11 @@ export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refI
   el.setAttribute("aria-label", refIds.length > 1 ? `Boards for ${refIds.length} pictures` : `Boards for ${store.refs.get(refIds[0])?.title ?? "this reference"}`);
   const $ = <T extends Element = HTMLElement>(s: string) => el.querySelector<T>(s)!;
 
-  /** Rewrites the list. Focus on a board's box stays on that box (final review I2); `focusId`
-   * moves it to another one (a board just created). */
+  /** Rewrites the list. Focus on a board's box stays on that box (final review I2), and never leaves
+   * the menu with a control that is gone; `focusId` moves it to another one (a board just created). */
   function render(focusId?: string) {
-    const was = (document.activeElement as HTMLElement | null)?.closest?.<HTMLInputElement>("input[data-board]")?.dataset.board;
+    const had = el.contains(document.activeElement);
+    const was = (document.activeElement as HTMLElement | null)?.dataset.board;
     const only = store.scope !== null;
     const shown = store.boards.filter((b) => !only || b.id === store.scope);
     const rows = shown
@@ -55,11 +56,12 @@ export function mountBoardMenu(anchor: HTMLElement, api: Api, store: Store, refI
       .join("");
     $(".bm-list").innerHTML = (rows || `<li class="none">No boards yet.</li>`) + (only ? `<li><button type="button" class="text-btn" data-scope-clear>Show all boards</button></li>` : "");
     $(".bm-new").hidden = only;
-    el.querySelectorAll<HTMLInputElement>("input[data-board]").forEach((box, i) => {
+    const boxes = [...el.querySelectorAll<HTMLInputElement>("input[data-board]")];
+    boxes.forEach((box, i) => {
       box.indeterminate = !box.checked && refIds.some((id) => shown[i].referenceIds.includes(id));
     });
-    const id = focusId ?? (el.contains(document.activeElement) && document.activeElement !== document.body ? undefined : was);
-    if (id) [...el.querySelectorAll<HTMLInputElement>("input[data-board]")].find((i) => i.dataset.board === id)?.focus();
+    if (focusId || (had && !el.contains(document.activeElement)))
+      (boxes.find((i) => i.dataset.board === (focusId ?? was)) ?? boxes[0] ?? $(".bm-close")).focus();
   }
 
   el.innerHTML = `

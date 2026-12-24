@@ -40,8 +40,9 @@ export function openDuplicates(api: Api, store: Store, known?: DupGroup[]): { cl
   let busy = false;
   let open = true;
 
-  /** Still in the library, and on the board under "Show only this board" (P10-6). */
-  const alive = (g: DupGroup) => g.ids.flatMap((id) => (store.inScope(id) && store.refs.get(id)) || []);
+  /** Still in the library, and on the board under "Show only this board" (P10-6). An import's new
+   * picture, the first of its pair, is on no board yet and shows all the same. */
+  const alive = (g: DupGroup) => g.ids.flatMap((id, k) => ((store.inScope(id) || (known && !k)) && store.refs.get(id)) || []);
   const shown = () => groups.filter((g) => !kept.has(g) && alive(g).length > 1);
   /** Offered first: the one with the most work in it, then the largest. */
   const best = (refs: Reference[]) => [...refs].sort((a, b) => b.tags.length - a.tags.length || b.width * b.height - a.width * a.height)[0].id;

@@ -267,7 +267,7 @@ A technique can occur under more than one operation and domain. The full taxonom
 | Model | Google SigLIP base, patch 16, 224 px (Apache-2.0), 8-bit ONNX export `Xenova/siglip-base-patch16-224` |
 | Download | 213,373,093 bytes (213 MB), one time, from Hugging Face |
 | Runtime | Microsoft ONNX Runtime 1.31.1 (CPU), in the installer |
-| Installer size | Windows: about 24.4 MiB (NSIS) and 28.1 MiB (MSI). The model is not in the installer. |
+| Installer size | Windows: about 30.1 MiB (NSIS) and 35.3 MiB (MSI). The model is not in the installer. |
 
 These values come from the Plan 5 checks on a Windows 11 computer with 16 GB of RAM:
 

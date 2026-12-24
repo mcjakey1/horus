@@ -19,12 +19,12 @@ Asked for on 2026-12-24: "just do more QA with user stories and then check for i
 
 - Details asks before it drops typed text (Escape, another picture, another view, closing the window).
 - A reason typed for a link is kept in memory for that picture until Horus closes, and is offered again.
-- A note typed under one import is saved with the pictures it was typed for, before the next import starts.
+- A note typed under one import is saved with the pictures it was typed for, before the next import starts. Until then the words stay in their field, so a close asks about them.
 - Too long is said, and nothing is cut.
 - Closing the window asks about typed text, and waits for an export. A failed export ends the waiting.
-- There is no "Close now" button. Closing the window again, five seconds or more after a close that still waits, goes ahead. It never goes past the question about typed text.
+- There is no "Close now" button. Closing the window again, five seconds or more after a close that still waits, goes ahead. It never goes past the question about typed text. "Try again", in the question about a failed save, waits for no copy either.
 - A note typed for an import fills only empty notes. A picture that has a note keeps it, and Horus says how many did.
-- Opening another library asks once about typed text. A note typed for an import is saved first, without a question.
+- Opening another library asks once about typed text. A note typed for an import is saved first, without a question. While the other library opens, the old one takes no clicks and no typing: whatever came in then would be lost.
 - A held Enter answers no question.
 
 ## Saving and files
@@ -82,7 +82,7 @@ Asked for on 2026-12-24: "just do more QA with user stories and then check for i
 
 ## The independent review
 
-After the fixes, three reviewers who had not written them read the whole change. Everything they found is fixed, and the decisions above include it. The usual second tool for this check is paused, so three subagents did it.
+After the fixes, three reviewers who had not written them read the whole change. Everything they found is fixed, and the decisions above include it. Two more reviewers then read those corrections. They found 15 smaller faults, and one check in the running app found another: at some window widths the Close button of the lightbox was cut off. These are fixed too, each with a test that fails without its fix. The usual second tool for this check is paused, so subagents did it.
 
 ## Left as it is
 

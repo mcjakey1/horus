@@ -2299,6 +2299,13 @@ pub fn start_saver<R: Runtime>(app: &AppHandle<R>) {
         loop {
             let now = Instant::now();
             open = match open.as_ref().and_then(|o| o.debounce.deadline()) {
+                // An import, say, saved what this one could not: what the window says is over.
+                None if told => {
+                    drop(open);
+                    let _ = app.emit("save-status", serde_json::json!({ "ok": true }));
+                    told = false;
+                    lock(&st.open)
+                }
                 None => st.saver.wait(open).unwrap_or_else(PoisonError::into_inner),
                 // A newer edit moves the deadline, so it is re-read after every wake.
                 Some(due) if due > now => {
@@ -2367,6 +2374,9 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// window's question about typed text (`set_typing`).
 pub fn window_close(st: &AppState) -> CloseDecision {
     let mut since = lock(&st.close_since);
+    if !st.close_owed.load(Ordering::SeqCst) {
+        *since = None; // no close waits: an import that could not save gave it up (`add_saved`)
+    }
     if since.is_some_and(|at| at.elapsed() >= PATIENCE) {
         *since = None;
         return exit_decision(st);
@@ -2457,14 +2467,13 @@ pub fn show_menu<R: Runtime>(window: tauri::WebviewWindow<R>, on: bool) -> Resul
 }
 
 /// The save-failure dialog's "Try again". On a good flush Rust closes the window itself, so
-/// the UI needs no window-destroy permission.
+/// the UI needs no window-destroy permission. It waits for no copy: one that hangs may be why the
+/// dialog is there (`window_close`), and nothing in it would say so.
 #[tauri::command]
 pub fn retry_save<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let st = app.state::<AppState>();
-    match close_decision(&st) {
-        CloseDecision::Prevent(reason) => return Err(reason),
-        CloseDecision::Wait => return Ok(()), // the running import's end closes the window
-        CloseDecision::Close => {}
+    if let CloseDecision::Prevent(reason) = exit_decision(&st) {
+        return Err(reason);
     }
     st.skip_close_flush.store(true, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("main") {
@@ -3825,6 +3834,24 @@ mod tests {
         assert!(flush_open(lock(&state.open).as_mut().unwrap()).is_err());
         until("a word about it", || !lock(&statuses).is_empty()); // the next try comes after seconds
         assert_eq!(lock(&statuses)[0]["ok"], false);
+    }
+
+    /// An import, a crop or Empty Trash saves at once, and with it what the saver could not.
+    #[test]
+    fn the_saver_says_that_another_save_worked() {
+        let (e, id) = with_small();
+        wait_saved(&e);
+        let statuses = statuses(&e);
+        let blocker = Path::new(&e.lib).join("library.json.tmp");
+        fs::create_dir(&blocker).unwrap();
+        add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
+        until("the failure", || !lock(&statuses).is_empty());
+        assert_eq!(lock(&statuses)[0]["ok"], false);
+        fs::remove_dir(&blocker).unwrap();
+        let state = st(&e);
+        flush_open(lock(&state.open).as_mut().unwrap()).unwrap();
+        until("a word that it is over", || lock(&statuses).len() > 1);
+        assert_eq!(lock(&statuses)[1]["ok"], true);
     }
 
     /// Ruling 1: after a failed flush the saver waits for the next edit, or a few seconds (O10-2);

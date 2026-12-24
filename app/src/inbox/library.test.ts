@@ -434,6 +434,21 @@ describe("the Trash (e4, p3, t3)", () => {
     ]);
   });
 
+  it("Show all boards keeps the board menu open, for the same picture", async () => {
+    const { store, openPicker } = setup(abc(), { boards: [{ id: "h", name: "Harbour", referenceIds: ["a", "b"] }, { id: "s", name: "Ships", referenceIds: [] }] });
+    store.setScope("h");
+    click("a");
+    store.apply(change({ references: [ref("a", { tags: [full("t")] })] })); // tagged: it stays while it is the current one
+    act("board").click();
+    openPicker.mockClear();
+    $(".board-menu [data-scope-clear]").focus();
+    store.setScope(null);
+    const names = [...document.querySelectorAll(".board-menu input[data-board]")].map((i) => (i as HTMLElement).dataset.board);
+    expect([names, openPicker.mock.calls.length]).toEqual([["h", "s"], 0]);
+    expect($(".board-menu").contains(document.activeElement)).toBe(true);
+    expect(sel()).toEqual(["a"]);
+  });
+
   it("another library closes the panel, with nothing opened for a picture that is gone", () => {
     const { store, openPicker } = setup(abc());
     const other = () => store.reset({ root: "D:/other", references: [ref("a"), ref("q")], links: [], boards: [], warning: null, taxonomyReadOnly: false }, seed);

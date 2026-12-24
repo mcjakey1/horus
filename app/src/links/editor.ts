@@ -215,11 +215,19 @@ export function mountLinkEditor(
     }
   });
 
+  // "Show only this board", and "Show all", change what there is to link while the box is open.
+  const unsubscribe = store.subscribe((c) => {
+    if (!c.scope && !c.scopeCleared) return;
+    if (st.toRef) return void (store.inScope(st.toRef) || close()); // its other picture is hidden now
+    ask();
+    renderOpts(); // at once, what the words found before is less the hidden ones
+  });
   let open = true;
   /** `keep`: an unfinished reason waits for the next time. Only a save and Cancel are done with it. */
   function close(keep = true) {
     if (!open) return;
     open = false;
+    unsubscribe();
     if (begun) drafts.delete(begun);
     if (keep && why.value.trim() && why.value !== (existing()?.why ?? "")) drafts.set(draftKey(st.toRef), { toRef: st.toRef, why: why.value });
     el.remove();

@@ -616,7 +616,7 @@ export function mountPicker(
     if (card.classList.contains("pk-new")) return openForm();
     S.nav = true;
     S.hi = [...grid.querySelectorAll(".pk-card")].indexOf(card);
-    if (t.classList.contains("pk-tick")) return toggleTick(card);
+    if (t.classList.contains("pk-tick")) return void (e.detail > 1 || toggleTick(card)); // a double click ticks once
     const r = rowOf(card);
     renderCards();
     // Not a dblclick event: the repaint above removes its target, so the browser never sends one.

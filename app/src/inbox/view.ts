@@ -146,7 +146,7 @@ export function mountInbox(
     /** The pictures the notice's Undo brings back. */
     trashed: [] as string[],
   };
-  let menu: { close(): void } | null = null;
+  let menu: ReturnType<typeof mountBoardMenu> | null = null;
   let modal: { close(): void } | null = null; // the lightbox, Details or the duplicates sheet
 
   // ---------- the list ----------
@@ -617,7 +617,12 @@ export function mountInbox(
     render();
     noteTags();
     if (!c.scope && !c.scopeCleared) return;
-    if (doc.body.dataset.view === "inbox") return enter(); // the button that did it may be gone
+    if (doc.body.dataset.view === "inbox") { // the button that did it may be gone
+      if (!menu || store.scope !== null) return enter();
+      // "Show all boards": the menu goes on, for the same pictures.
+      if (!menu.el.contains(doc.activeElement)) menu.el.querySelector<HTMLElement>("input, button")?.focus();
+      return;
+    }
     menu?.close();
     deps.closePicker(); // its picture may be off the board now
   });

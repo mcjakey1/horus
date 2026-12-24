@@ -113,9 +113,11 @@ describe("mountBoardMenu", () => {
     expect(boxes()).toEqual([["s", false, true]]);
     expect($(".board-menu").textContent).not.toContain("Harbour");
     expect([$(".bm-new").hidden, $("[data-scope-clear]").textContent]).toEqual([true, "Show all boards"]);
+    $("[data-scope-clear]").focus();
     store.setScope(null);
     expect(boxes()).toEqual([["h", false, true], ["s", false, true]]);
     expect($(".bm-new").hidden).toBe(false);
+    expect(document.activeElement).toBe($('[data-board="h"]')); // the button is gone, the menu is not
   });
 
   it("Esc closes it", () => {

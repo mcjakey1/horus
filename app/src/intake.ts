@@ -174,7 +174,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
   const failed = (what: string) => (err: unknown) => deps.notice(failure(what, err));
   function shown(report: ImportReport, meta: IntakeMeta, roots: string[], before: string) {
     const notice = doc.querySelector("#import-notice [data-body]");
-    if (notice) notice.innerHTML = ""; // a new import's lists start as they should
+    notice?.replaceChildren(...notice.querySelectorAll("[data-save-failed]")); // a new import's lists start as they should
     last = { report, metas: report.duplicates.map(() => meta), roots: [...roots], again: new Map(), at: Date.now(), before };
     render();
   }
@@ -208,17 +208,16 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     return (b.saved = { text: note, kept: all.length - ids.length });
   }
   const notSaved = (note: string, err: unknown) => `<p>Your note “${esc(note)}” was not saved: ${esc(String(err))}</p>`;
-  /** Takes the words typed for the pictures on show out of the notice: they are theirs (S5-2). The job
-   * it gives saves them, and says what became of them. */
-  function takeWords(): () => Promise<string> {
+  /** Saves the words typed for the pictures on show with them: they are theirs (S5-2). Says what became
+   * of them. Not before their turn: in their field a close sees them, and asks. */
+  async function keepWords(): Promise<string> {
     const field = noteField(), words = field?.value.trim(), theirs = last;
-    if (!words || !theirs) return async () => "";
+    if (!words || !theirs) return "";
     field!.form!.remove();
-    return () =>
-      saveNote(theirs, words).then(
-        (s) => `<p class="intake-saved">Your note “${esc(words)}” is saved with the pictures added before.${keptNote(s)}</p>`,
-        (err) => notSaved(words, err),
-      );
+    return saveNote(theirs, words).then(
+      (s) => `<p class="intake-saved">Your note “${esc(words)}” is saved with the pictures added before.${keptNote(s)}</p>`,
+      (err) => notSaved(words, err),
+    );
   }
 
   /** Queues one intake behind any running one. */
@@ -232,7 +231,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     // a Rust-side queue.
     if (pending++ === 0) void api.intakeBusy(true).catch(() => {});
     const job = queue
-      .then(takeWords()) // before the next ones come
+      .then(keepWords) // before the next ones come
       .then((before) => runNow(meta, steps, roots, before))
       .finally(() => {
         if (--pending === 0) void api.intakeBusy(false).catch(() => {});
@@ -265,7 +264,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
       }
       progress.done();
       if (near && near === last && joins()) join(near, all, meta, roots);
-      else shown(all, meta, roots, (before += await takeWords()())); // typed since, below another text
+      else shown(all, meta, roots, (before += await keepWords())); // typed since, below another text
       ended?.push(before + summaryHTML(all));
       return all.added;
     } catch (err) {
@@ -399,7 +398,6 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
 
   async function thenSwitch(job: () => Promise<void>) {
     const from = fileName(store.root);
-    const keep = takeWords();
     ended = [];
     let q; // until the queue stops growing; `runNow` never rejects
     do await (q = queue);
@@ -409,7 +407,7 @@ export function wireIntake(win: DropWin | null, doc: Document, deps: IntakeDeps)
     switching = true;
     let notes = "";
     try {
-      notes = (await keep()) + (await takeWords()()); // the second: typed during the wait
+      notes = await keepWords();
       await job();
     } finally {
       switching = false;

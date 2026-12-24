@@ -212,6 +212,14 @@ describe("technique picker", () => {
     await flush();
   });
 
+  it("a double click on a tick box ticks once", () => {
+    const { el, store } = mount();
+    pickers.push({ close: guardRepeats(document, store) });
+    key(row(el), "1");
+    for (const detail of [1, 2]) cardOf(el, "chiaroscuro").querySelector(".pk-tick")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    expect(cardOf(el, "chiaroscuro").classList.contains("is-ticked")).toBe(true);
+  });
+
   it("t7: Apply says how many ticked techniques, or the plain label alone, it will add", () => {
     const { el } = mount();
     expect(applyBtn(el).textContent).toBe("Apply");

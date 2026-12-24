@@ -208,7 +208,10 @@ export function wireSimilar(
     // stays as it is; only the old library's rows go.
     if (e.reset && on && current) pending();
     if (e.scope || e.scopeCleared || (e.boards && store.scope !== null)) {
-      if (on && current) pending(); // Rust lists the best of the board alone: another board, another list
+      // Rust lists the best of the board alone: another board, another list. When it is the same
+      // board with other pictures, the rest of the list stays until the new one is here.
+      if (on && current && (e.scope || e.scopeCleared)) pending();
+      else paintPane();
       void load();
       hooks.search.refresh();
     } else if (e.references.length || e.removed.length) paintPane(); // a renamed title (Task 3c), a picture in the Trash (F6-3)

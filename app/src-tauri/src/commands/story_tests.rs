@@ -250,6 +250,41 @@ fn a_close_that_could_not_save_is_no_longer_waited_for() {
     );
 }
 
+/// An import that can't save gives up the close that waited for it, so that the artist sees why.
+/// The next close is a new one, and must not cut the next copy short.
+#[test]
+fn a_close_given_up_does_not_count_for_the_next_one() {
+    let e = created();
+    let state = st(&e);
+    let gate = lock(&state.import_gate);
+    assert_eq!(window_close(&state), CloseDecision::Wait);
+    drop(gate);
+    let blocker = root_of(&e).join("library.json.tmp");
+    fs::create_dir(&blocker).unwrap();
+    e.import("small.jpg").unwrap_err();
+    fs::remove_dir(&blocker).unwrap();
+    let mut since = lock(&state.close_since);
+    *since = since.map(|at| at - PATIENCE);
+    drop(since);
+    let _gate = lock(&state.import_gate); // the pictures, added again
+    assert_eq!(window_close(&state), CloseDecision::Wait);
+}
+
+/// The dialog after a close that went ahead past a copy that hangs: "Try again" did nothing.
+#[test]
+fn try_again_saves_and_waits_for_no_copy() {
+    let (e, id) = with_small();
+    let state = st(&e);
+    let blocker = root_of(&e).join("library.json.tmp");
+    fs::create_dir(&blocker).unwrap();
+    add_tags(e.handle(), id, vec![chiaroscuro()]).unwrap();
+    let _gate = lock(&state.import_gate);
+    assert!(retry_save(e.handle()).is_err());
+    fs::remove_dir(&blocker).unwrap();
+    assert_eq!(retry_save(e.handle()), Ok(()));
+    assert_eq!(first_tag(&e), "chiaroscuro");
+}
+
 /// The end of the typing closed the window, which found the gate held and was told to wait, which
 /// ended the typing again, as fast as both could.
 #[test]

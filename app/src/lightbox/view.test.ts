@@ -633,15 +633,18 @@ describe("openLightbox", () => {
     lb = openLightboxWithPicker(api, store, "r", { list: ["r", "s"] });
     stubStage();
     const name = () => $(".lightbox").getAttribute("aria-label");
+    const next = () => ($(".lb-next").focus(), $(".lb-next").click());
     key("Enter", {}, $(".lb-stage"));
-    $(".lb-next").click();
+    next();
     expect([name(), $(".lb-draft").hidden, $(".lb-said").textContent]).toEqual(["Lightbox: Plate r", false, "Tag the region you drew first, or press Escape to let it go."]);
-    key("Escape", {}, $(".lb-stage"));
+    expect(document.activeElement).toBe($(".lb-stage")); // where Enter and Escape do what it says
+    key("Escape");
     click(0.2, 0.3);
     key("ArrowRight", {}, $(".lb-stage"));
-    $(".lb-next").click();
+    next();
     expect([name(), $(".lb-said").textContent]).toEqual(["Lightbox: Plate r", "Enter saves the region here. Escape leaves it where it was."]);
-    key("Escape", {}, $(".lb-stage"));
+    expect(document.activeElement).toBe($(".lb-stage"));
+    key("Escape");
     $(".lb-next").click();
     expect(name()).toBe("Lightbox: Plate s");
   });
@@ -657,8 +660,25 @@ describe("openLightbox", () => {
     const box = R.tags[0].region!;
     store.apply({ ...none, references: [{ ...R, tags: [...R.tags, tag("t3", "sequence", { ...box })] }] });
     const on = () => $('.lb-box[aria-pressed="true"]').dataset.tag;
-    const seen = [0, 1, 2].map(() => (click(0.2, 0.3), on()));
-    expect(seen).toEqual(["t1", "t3", "t1"]);
+    let now = 0;
+    const clock = vi.spyOn(Event.prototype, "timeStamp", "get").mockImplementation(() => now);
+    const after = (ms: number) => ((now += ms), click(0.2, 0.3), on());
+    expect([1000, 1000, 1000].map(after)).toEqual(["t1", "t3", "t1"]);
+    expect([1000, 200].map(after)).toEqual(["t3", "t3"]); // a double click is one
+    clock.mockRestore();
+  });
+
+  it("Change… changes the tag the bar names, also after another click on the region", async () => {
+    const box = R.tags[0].region!;
+    api.updateTag = vi.fn(async () => ({ ...none }));
+    store.apply({ ...none, references: [{ ...R, tags: [...R.tags, tag("t3", "sequence", { ...box })] }] });
+    const [first, second] = [...document.querySelectorAll<HTMLElement>(".lb-box")];
+    key("Enter", {}, first);
+    $('.lb-acts [data-act="change"]').click();
+    key("Enter", {}, second);
+    openPicker.mock.calls[0][0].onApply!([{ operationId: "group" }]);
+    await tick();
+    expect(vi.mocked(api.updateTag).mock.calls.map((c) => c[1])).toEqual(["t3"]);
   });
 
   it("p and f work with Caps Lock and on other layouts", () => {
