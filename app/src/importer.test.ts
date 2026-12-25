@@ -110,7 +110,7 @@ describe("importer", () => {
       ["C:/in/odd.jpg", "something <new>"],
     ] });
     expect(all).toHaveLength(4);
-    expect(all[0]).toContain("2 pictures show approximate colours and tones");
+    expect(all[0]).toContain("2 pictures show approximate colors and tones");
     expect(all[1]).toContain("1 picture may be turned the wrong way: turn.jpg.");
     expect(all[2]).toContain("1 picture looks cut off, so part of it is missing: cut.jpg.");
     expect(all[3]).toBe("1 picture added with a warning: odd.jpg (something <new>).");
@@ -181,7 +181,7 @@ describe("importer", () => {
     expect(cancel.disabled).toBe(true);
     finish({ report: { added: ["a", "b"], duplicates: [], skipped: [], cancelled: true, left: 3 }, change: { references: [], removed: [], canUndo: true, canRedo: false } });
     await vi.waitFor(() => expect(notice.textContent).toContain("Added 2 to the Inbox"));
-    expect(notice.textContent).toContain("Cancelled: 3 files were not imported");
+    expect(notice.textContent).toContain("Canceled: 3 files were not imported");
     expect(notice.querySelector("[data-cancel]")).toBeNull();
     expect(slot.childNodes).toHaveLength(0);
     expect(unlisten).toHaveBeenCalled();

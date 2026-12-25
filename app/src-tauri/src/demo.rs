@@ -193,6 +193,16 @@ mod tests {
         );
     }
 
+    /// The notes are shown in the app.
+    #[test]
+    fn the_notes_have_the_spelling_of_the_app() {
+        let text = fs::read_to_string(manifest_dir().join("resources/demo/manifest.json")).unwrap();
+        let demo: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+        for note in demo.iter().filter_map(|r| r["note"].as_str()) {
+            assert_eq!(crate::search::american(note.into()), note);
+        }
+    }
+
     #[test]
     fn unknown_manifest_name_is_reported() {
         let demo = tempfile::tempdir().unwrap();

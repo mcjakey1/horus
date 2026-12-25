@@ -9,6 +9,7 @@ import { mountCanvasOrFallback, type Scene, type SceneEdge, type SceneNode } fro
 import { createScene } from "../graph/scene";
 import { isTextEntry } from "../keys";
 import { opLabel } from "../ops";
+import { SCORE_NOTE } from "../score";
 import type { ViewHandle } from "../views";
 import { crumbHTML } from "./inspector";
 
@@ -120,9 +121,9 @@ export function mountGalaxy(
       // The idle inspector: what to do next, the counts, and the keys (design judgement #3).
       const tagged = [...s.refs.values()].filter((r) => r.tags.length && s.inScope(r.id)).length;
       const untagged = [...s.refs.values()].filter((r) => !r.tags.length && s.inScope(r.id)).length;
-      insp.innerHTML = `<div class="insp-body"><p class="gx-note">Select a reference to see its strongest neighbours.</p>
+      insp.innerHTML = `<div class="insp-body"><p class="gx-note">Select a reference to see its strongest neighbors.</p>
         <p class="gx-counts mono">${tagged} tagged · ${untagged} untagged</p>
-        <p class="gx-keys">Enter selects the one nearest the centre, and the arrows move on from it. Shift-click a second reference to compare the two.</p></div>`;
+        <p class="gx-keys">Enter selects the one nearest the center, and the arrows move on from it. Shift-click a second reference to compare the two.</p></div>`;
       return;
     }
     const techName = (id: string) => s.tax.techniques.find((t) => t.id === id)?.name ?? id;
@@ -139,7 +140,7 @@ export function mountGalaxy(
     ]);
     insp.innerHTML = `${crumb}<div class="insp-body"><h2 class="gx-title">${esc(sel.title)}</h2>
       <button class="gx-open" data-open-ref>Open in Reference view</button>
-      ${rows.length ? `<ol class="gx-neighbours">${rows.map((r) => `<li><button data-ref="${esc(r.id)}">
+      ${rows.length ? `<p class="pane-tip score-note">${esc(SCORE_NOTE)}</p><ol class="gx-neighbours">${rows.map((r) => `<li><button data-ref="${esc(r.id)}">
         <span class="gx-name">${esc(s.refs.get(r.id)?.title ?? r.id)}</span>
         ${r.sharedTechniques.length ? `<span class="gx-shares">shares ${r.sharedTechniques.map((t) => `<i>${esc(techName(t))}</i>`).join(", ")}</span>` : ""}
         <span class="mono">${r.score.toFixed(2)}</span>

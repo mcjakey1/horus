@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/reference-view.png" alt="The Reference view shows a poster on a grey card, numbered region callouts, and a list of related references" width="860">
+  <img src="docs/images/reference-view.png" alt="The Reference view shows a poster on a gray card, numbered region callouts, and a list of related references" width="860">
 </p>
 
 ## The problem
@@ -42,7 +42,7 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/images/intro.png" alt="The intro card: the title Horus, the line Your references, and why they connect, and a grey card with four numbered region boxes in the operation colors">
+      <img src="docs/images/intro.png" alt="The intro card: the title Horus, the line Your references, and why they connect, and a gray card with four numbered region boxes in the operation colors">
       <br><sub><strong>Intro.</strong> At the first start, a short card shows the main idea: regions of an image, each with a technique. Press a key to skip it.</sub>
     </td>
     <td width="50%">
@@ -108,8 +108,8 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/boards-view.png" alt="The Boards view: the board Harbour light with 8 references as tiles, and a line at the bottom that shows the board and Show all">
-      <br><sub><strong>Boards.</strong> The board "Harbour light" has 8 references. Only this board shows in the other views, and the line at the bottom tells you this.</sub>
+      <img src="docs/images/boards-view.png" alt="The Boards view: the board Harbor light with 8 references as tiles, and a line at the bottom that shows the board and Show all">
+      <br><sub><strong>Boards.</strong> The board "Harbor light" has 8 references. Only this board shows in the other views, and the line at the bottom tells you this.</sub>
     </td>
     <td width="50%">
       <img src="docs/images/compare-view.png" alt="Compare: Divan Japonais and Zodiaque (La Plume) side by side, with a score of 0.40 and one shared technique in the middle">
@@ -143,7 +143,7 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 - **Find duplicates.** This command finds the same image in different files, and images that look almost the same. You choose what to keep. A merge keeps all tags, notes, links, and boards.
 - **Technique tags in four levels.** Each tag has an operation, a domain, a technique, and a reference. An example is "Differentiate → Feature → Silhouette".
 - **Region tags.** You can tag one part of an image. The callout box shows the region on the image. **Use this region on its own** makes a new image from the region and links it to the source image. To correct a region, click it in the lightbox. Then drag it or one of its edges, or use the arrow keys and press `Enter`.
-- **Related references with a score.** Horus compares the tags of two references. Rare techniques count more than common techniques. The score uses cosine similarity with IDF weights.
+- **Related references with a score.** Horus compares the tags of two references. Rare techniques count more than common techniques. A score of 1.00 means that the two references have the same techniques. The score uses cosine similarity with IDF weights.
 - **Search by idea.** Type a plain word, for example "moody" or "backlit". Horus finds the techniques that match, through their names, synonyms, and descriptions. It also finds references by title, artist, note, folder, credit, and year. You can type a name without its accents, and in British or American spelling. Some techniques also have their German, French, Spanish, and Italian names. If there is no exact match, Horus looks for a close spelling and tells you which word it used. **Show all** opens all matches in the Library.
 - **Find similar (optional).** Horus can also find references that look alike. It uses a local image model, Google SigLIP, on ONNX Runtime. You turn it on in the first run or in Settings. Horus then downloads the 213 MB model one time.
 - **"Looks similar" tab.** In the Reference view, this tab shows the references that look like the current reference. The results are about the look of the image, not about technique. While the index runs, the tab tells you how many images Horus looked at.
@@ -162,14 +162,14 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 - **Boards.** A board is a named group of references for a project. Press `b` on a reference to open the board menu, then tick or clear a board. You can also make a new board there. In the Boards view, the arrow keys move from tile to tile. Drag a tile, or press `Alt+←` and `Alt+→`, to change the order.
 - **Show only this board.** Use this command when a client looks at your screen. It limits the Library, the Related list, Looks similar, Find duplicates, the tag examples, and the search results to the references on the board. The board list shows only this board, and the graph views dim the other references. If a link goes to an image that is not on the board, Horus shows only the number of these links. Only the Trash still shows all its images. A line at the bottom shows the board (and its count in a wide window), with a **Show all** command. The limit stays on when you start Horus again.
 - **Present a board.** Select **Present** or press `F5` to show the board on the full screen, one image at a time. The show starts at the image that you selected. Use the arrow keys or `Space` to move, `H` to hide the text, `B` to change the background, `V` for the value view, and `Esc` to stop. A very tall image fills the width, and `↓` scrolls through it. A small image shows at four times its size or less.
-- **Export a board.** Horus copies the original files of a board into a new folder, for example `Harbour 2026-12-23`, inside the folder that you select. The files have numbers in board order, for example `1 - Title.jpg` and `2 - Title.jpg`. It also writes `credits.txt`. Each export makes its own folder: a name that exists gets ` (2)`. Horus tells you which image files are missing or changed. **Show in folder** opens the parent folder in the file manager, with the export folder selected.
+- **Export a board.** Horus copies the original files of a board into a new folder, for example `Harbor light 2026-12-23`, inside the folder that you select. The files have numbers in board order, for example `1 - Title.jpg` and `2 - Title.jpg`. It also writes `credits.txt`. Each export makes its own folder: a name that exists gets ` (2)`. Horus tells you which image files are missing or changed. **Show in folder** opens the parent folder in the file manager, with the export folder selected.
 - **Links that you draw.** Link two references and write why they are connected. Press `k`, or drag the link handle onto a different reference. The link panel finds a reference by its title, artist, or note. It keeps a reason that you did not save, until you come back to that image. Two references can have only one link. Your links show first, under "Linked by you". They never change a score.
 - **Lightbox.** Press `l` to see the image at full size. Zoom with the mouse wheel or `+`, `-`, `0`, and `1` (100%). Pan with `Space`+drag or the middle mouse button. Region tags show as outlines; move the pointer over one, or press `Tab`, to see its name. Press `o` to hide the outlines. If you open it from the Library or from a board, the left and right arrow keys show the previous and next image.
 - **Lightbox preview.** The lightbox shows JPEG, PNG, WebP, and GIF files at full size, up to 16,384 px and 120 megapixels. For other file types, larger images, and CMYK images, Horus makes a preview one time and keeps it in the app's cache folder. A note tells you what you see. At 100%, one image pixel is one screen pixel.
 - **Compare.** Shift-click a different reference in the Reference view, in the Galaxy, or in the list of the Galaxy. Compare shows the two references side by side. The shared techniques are in the middle. The unique techniques are on each side. Press `v` for the value view, `x` to change the sides, and `Esc` to close.
-- **Value view.** Press `v` in any view to show all images in grayscale. The status bar, the lightbox, and Present also have a control for it. The grey of each color is its real brightness (luminance).
+- **Value view.** Press `v` in any view to show all images in grayscale. The status bar, the lightbox, and Present also have a control for it. The gray of each color is its real brightness (luminance).
 - **Animated images.** A GIF has a badge in the grid. It plays in the Reference view, Compare, Present, and the lightbox. Press `p` to stop it or start it.
-- **Transparent images.** Transparent images show on the neutral grey card. In the lightbox, you can change the background to white, black, or a checkerboard.
+- **Transparent images.** Transparent images show on the neutral gray card. In the lightbox, you can change the background to white, black, or a checkerboard.
 - **Safe import.** Horus copies each image into the library and does not change the original. It finds duplicates through a BLAKE3 hash. If a file is the same as an image that you have, Horus names the two files, and **Add anyway** keeps the second one as its own reference. It makes 256 px and 1024 px thumbnails.
 - **Many small imports.** Images that you add less than 15 seconds apart share one notice and one note. A pasted image gets its name from the web page. If you start to type a note and add more images, Horus saves the note with the first images.
 - **Many file types.** Horus reads JPEG, PNG, WebP, GIF, TIFF, BMP, TGA, HDR, EXR, PSD, PSB, SVG, PDF (first page), and camera RAW. For a RAW file, Horus shows the preview that the camera put in the file. If a RAW file and a JPEG file have the same name, Horus adds only the JPEG.
@@ -190,7 +190,7 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
 - **Window position.** Horus opens with the size and the position that its window had before.
 - **Technique glyphs.** Each technique has a small line drawing. The drawings show in the tag picker and the inspector.
 - **Narrow windows.** At a width of 760 px or less, the views stack: the canvas is above the inspector, and the view tabs have their own row.
-- **Light and dark themes.** Horus follows the theme of your system until you select a theme. The image card stays the same neutral grey in both themes. This keeps the colors of your references accurate.
+- **Light and dark themes.** Horus follows the theme of your system until you select a theme. The image card stays the same neutral gray in both themes. This keeps the colors of your references accurate.
 
 ## How it works
 
@@ -456,4 +456,4 @@ For the product design, read [`SPEC.md`](SPEC.md), [`PRODUCT.md`](PRODUCT.md), a
 
 Horus is free software under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`). If you give a copy of Horus to other persons, or let them use a changed version over a network, you must also give them its source code. The source code is at [github.com/mcjakey1/horus](https://github.com/mcjakey1/horus).
 
-The third-party parts keep their own licences. See `app/THIRD_PARTY_NOTICES.md`.
+The third-party parts keep their own licenses. See `app/THIRD_PARTY_NOTICES.md`.

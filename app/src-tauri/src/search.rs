@@ -78,12 +78,25 @@ const SMALL_WORDS: [&str; 36] = [
 ];
 
 /// British to American, so both find the same.
-const SPELLINGS: [(&str, &str); 4] = [
+const SPELLINGS: [(&str, &str); 7] = [
     ("colour", "color"),
     ("grey", "gray"),
     ("centred", "centered"),
     ("centre", "center"),
+    ("neighbour", "neighbor"),
+    ("behaviour", "behavior"),
+    ("recognise", "recognize"),
 ];
+
+/// Lowercase text in American spelling.
+pub(crate) fn american(mut s: String) -> String {
+    for (british, american) in SPELLINGS {
+        if s.contains(british) {
+            s = s.replace(british, american);
+        }
+    }
+    s
+}
 
 /// Letters that are not a plain letter with an accent.
 fn plain_letter(c: char) -> &'static str {
@@ -127,12 +140,7 @@ pub fn normalise(s: &str) -> String {
         }
         out.truncate(out.trim_end().len());
     }
-    for (british, american) in SPELLINGS {
-        if out.contains(british) {
-            out = out.replace(british, american);
-        }
-    }
-    out
+    american(out)
 }
 
 /// `phrase` appears in `hay` as whole words. Both are already normalised.
@@ -1203,6 +1211,7 @@ mod tests {
             ("complementary colours", "Complementary-colors"),
             ("greyscale, centred", "grayscale centered"),
             ("city centre", "city center"),
+            ("its neighbours' behaviour", "its neighbors behavior"),
         ] {
             assert_eq!(normalise(a), normalise(b));
         }

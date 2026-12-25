@@ -6,6 +6,9 @@ export type ViewId = "reference" | "inbox" | "tree" | "galaxy" | "radial" | "boa
 /** The first heading, for a screen reader; the tabs say it to everyone else (E2-5). */
 const NAMES: Record<ViewId, string> = { reference: "Reference", inbox: "Library", tree: "Tree", galaxy: "Galaxy", radial: "Radial", boards: "Boards" };
 
+/** The Library tab's count, in words: a bare number there reads as the size of the library. */
+export const untagged = (n: number): string => (n ? `${n} untagged` : "");
+
 export interface ViewHandle {
   show(): void;
   hide(): void;

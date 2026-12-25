@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api, Reference, Scored, Tag, Taxonomy } from "../api";
+import { SCORE_NOTE } from "../score";
 import { createStore, type Store } from "../store";
 import { wireUndoKeys } from "../keys";
 import { makeOpenCompare } from "./view";
@@ -79,6 +80,7 @@ describe("Compare", () => {
     expect([...document.querySelectorAll('.cmp-side[data-side="a"] .cmp-only li')].map((l) => l.textContent)).toEqual(["Beat › Feature › Tech t1"]);
     expect(document.querySelector(".cmp-branches")).toBeNull(); // its branch has a shared technique: no empty list (F7)
     expect($(".cmp-score").textContent).toBe("0.42 related by technique");
+    expect($(".cmp-mid .score-note").textContent).toBe(SCORE_NOTE);
     // hovering a technique outlines its region on the image that carries it, in its ink
     li.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     const out = $('.cmp-side[data-side="a"] .cmp-out');
@@ -286,5 +288,6 @@ describe("Compare", () => {
     open("a", "b");
     await tick();
     expect($(".cmp-score").textContent).toBe("not related by technique");
+    expect(document.querySelector(".score-note")).toBeNull(); // no number to explain
   });
 });

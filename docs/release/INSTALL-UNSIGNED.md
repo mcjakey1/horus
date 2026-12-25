@@ -4,7 +4,7 @@
 
 This version of Horus is not code-signed yet. Code signing tells the operating system who made an app. Without it, Windows and macOS show a warning the first time you open Horus.
 
-> **"Windows protected your PC", "unrecognised app", or "Apple could not verify…" — this warning is expected, and Horus is safe to open.** The warning does not mean that anything harmful was found. It only means that Horus does not have a paid signing certificate yet. Horus is free, open-source software (GNU AGPL v3): you can read all of its code at github.com/mcjakey1/horus, and every installer on this page is built from that code by GitHub's public build service. Step 1 below shows you how to check that your download is the exact file we published. When the check matches, you can open Horus without worry.
+> **"Windows protected your PC", "unrecognized app", or "Apple could not verify…" — this warning is expected, and Horus is safe to open.** The warning does not mean that anything harmful was found. It only means that Horus does not have a paid signing certificate yet. Horus is free, open-source software (GNU AGPL v3): you can read all of its code at github.com/mcjakey1/horus, and every installer on this page is built from that code by GitHub's public build service. Step 1 below shows you how to check that your download is the exact file we published. When the check matches, you can open Horus without worry.
 
 This page tells you how to open Horus.
 
@@ -127,7 +127,7 @@ These folders also stay, unless on Windows you tick the uninstaller's box (see b
 
 The Find similar model is in the `models` folder of the app data folder. It is approximately 213 MB.
 
-On Windows, the uninstaller has a box labelled "Delete the application data":
+On Windows, the uninstaller has a box labeled "Delete the application data":
 
 - If you tick it, the uninstaller deletes `%APPDATA%\art.horus.app` and `%LOCALAPPDATA%\art.horus.app`. This includes the Find similar model.
 - If you do not tick it, both folders stay.

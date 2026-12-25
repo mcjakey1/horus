@@ -76,7 +76,7 @@ describe("Present (s11, t10)", () => {
     expect($(".present").classList.contains("is-bare")).toBe(false);
     expect($(".present").dataset.back).toBe("black");
     key("b");
-    expect([$(".present").dataset.back, btn("back").textContent]).toEqual(["grey", "Backdrop: grey"]);
+    expect([$(".present").dataset.back, btn("back").textContent]).toEqual(["gray", "Backdrop: gray"]);
     key("b");
     key("b");
     expect($(".present").dataset.back).toBe("black");

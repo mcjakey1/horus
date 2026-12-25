@@ -5,6 +5,7 @@ import html from "../../index.html?raw";
 import { readFileSync } from "node:fs";
 import type { Api, Hit, ImportReport, ImportResult, LibraryView, Reference, Scored, SearchResult, Tag, Taxonomy } from "../api";
 import { summaryHTML } from "../importer";
+import { SCORE_NOTE } from "../score";
 import { createStore, type Store } from "../store";
 import { mountReference } from "./view";
 import { makeOpenCompare } from "../compare/view";
@@ -646,6 +647,28 @@ describe("Reference view", () => {
     expect(plateSrc()).toBe(src(A));
   });
 
+  it("the Library tab says how many are untagged, and nothing once every picture has a tag", () => {
+    const tab = (root: ParentNode = document) => root.querySelector('[data-view-tab="inbox"]')!.textContent!.trim();
+    expect(tab(new DOMParser().parseFromString(html, "text/html"))).toBe("Library"); // before a library is open
+    expect(tab()).toBe("Library 1 untagged"); // C
+    store.apply({ ...none, references: [{ ...C, tags: B.tags }] });
+    expect(tab()).toBe("Library");
+  });
+
+  it("says once per tab what a score means, and only where one shows", async () => {
+    const notes = (pane: string) => [...document.querySelectorAll(`${pane} .score-note`)].map((n) => n.textContent);
+    const both = (r: Reference) => ({ ...r, tags: [r.tags[0], tag(`${r.id}3`, "sequence", "rhythm", "sequence-feature")] });
+    store.apply({ ...none, references: [both(A), both(B)] });
+    await settle();
+    expect(document.querySelectorAll("#pane-callouts .thumbs")).toHaveLength(2);
+    expect(notes("#pane-callouts")).toEqual([SCORE_NOTE]);
+    expect($("#pane-callouts .thumbs").nextElementSibling!.classList).toContain("score-note"); // under the first numbers
+    expect(notes("#pane-ranked")).toEqual([SCORE_NOTE]);
+    view.show("c"); // untagged: no number
+    await settle();
+    expect([...notes("#pane-callouts"), ...notes("#pane-ranked")]).toEqual([]);
+  });
+
   it("unrelated_change_does_not_refresh", async () => {
     const calls = vi.mocked(api.related).mock.calls.length;
     $("#pane-callouts .call").dataset.mark = "kept";
@@ -687,13 +710,13 @@ describe("Reference view", () => {
     store.apply({ ...none, references: [{ ...A, creator: "Toulouse-Lautrec", year: "1893", credit }] });
     await settle();
     const spans = [...document.querySelectorAll<HTMLElement>("#lab-meta span")];
-    expect(spans.map((s) => s.textContent)).toEqual([credit, "Grey card", "Value view off"]);
+    expect(spans.map((s) => s.textContent)).toEqual([credit, "Gray card", "Value view off"]);
     expect(spans[0].classList.contains("lab-credit")).toBe(true);
     expect(spans[0].title).toBe(credit);
     // A credit that doesn't name them keeps the creator and year.
     store.apply({ ...none, references: [{ ...A, creator: "Hokusai", year: "1831", credit: "The Art Institute of Chicago" }] });
     await settle();
-    expect([...document.querySelectorAll("#lab-meta span")].map((s) => s.textContent)).toEqual(["Hokusai", "1831", "The Art Institute of Chicago", "Grey card", "Value view off"]);
+    expect([...document.querySelectorAll("#lab-meta span")].map((s) => s.textContent)).toEqual(["Hokusai", "1831", "The Art Institute of Chicago", "Gray card", "Value view off"]);
   });
 
   it("unknown_op_is_neutral", async () => {
@@ -1344,7 +1367,7 @@ describe("notices", () => {
     el.innerHTML = out;
     expect(el.textContent).toContain("Added 1 to the Inbox");
     expect(el.textContent).toContain("p3 <red>.png");
-    expect(el.textContent).toContain("approximate colours");
+    expect(el.textContent).toContain("approximate colors");
     expect(el.querySelector("red")).toBeNull();
   });
 });
@@ -1410,6 +1433,18 @@ describe("links you draw", () => {
     $<HTMLButtonElement>('#pane-callouts [data-filter="silhouette"]').click();
     expect($("#pane-ranked .filter")).not.toBeNull();
     expect($("#pane-ranked .row.linked").dataset.go).toBe("c");
+  });
+
+  it("a filter keeps the note on scores while a linked picture shows one, and only then", async () => {
+    const filtered = async (a: Scored[]) => {
+      await mount({ ...scored, a });
+      $<HTMLButtonElement>('#pane-callouts [data-filter="silhouette"]').click();
+      const numbers = [...document.querySelectorAll("#pane-ranked .sc")].map((e) => e.textContent).filter((n) => /\d/.test(n!));
+      return [numbers, document.querySelectorAll("#pane-ranked .score-note").length];
+    };
+    expect(await filtered([{ id: "c", score: 0.5, sharedTechniques: [], sharedBranches: ["differentiate-feature"] }])).toEqual([["0.50"], 1]);
+    view.destroy();
+    expect(await filtered([])).toEqual([[], 0]);
   });
 
   it("re-renders the Links tab on a links-only Change", async () => {

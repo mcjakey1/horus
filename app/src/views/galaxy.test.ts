@@ -5,6 +5,7 @@ import type { DataSource, Snapshot, SourceEvent } from "../data";
 import type { Mods, Scene, SceneEdge, SceneNode } from "../graph/frame";
 import type { FromWorker, ToWorker } from "../graph/force";
 import { refOf, seed, tagOf } from "../graph/fixtures.test-util";
+import { SCORE_NOTE } from "../score";
 import { mountGalaxy } from "./galaxy";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -223,6 +224,7 @@ describe("Galaxy", () => {
     const names = [...row.querySelectorAll(".gx-shares i")].map((i) => i.textContent);
     expect(names).toEqual(["Chiaroscuro", seed.techniques.find((x) => x.id === "rim-light")!.name]);
     expect(row.querySelector(".mono")!.textContent).toBe("0.80");
+    expect(t.host.querySelector(".gx-insp .score-note")!.textContent).toBe(SCORE_NOTE);
     // Design review F4: the selection's first tag path, as the Tree and Radial show it.
     const cell = (l: string) => t.host.querySelector(`.insp-crumb .cell[data-level="${l}"] .v`)?.textContent;
     expect(cell("tech")).toBe("Chiaroscuro");
@@ -502,6 +504,16 @@ describe("Galaxy", () => {
     expect(t.api.graphEdges).not.toHaveBeenCalled();
   });
 
+  it("no_score_note_without_a_related_row", async () => {
+    const t = setup({ related: [] });
+    await settle();
+    t.wk.finish();
+    t.sc.fire("select", "a");
+    await settle();
+    expect(t.host.querySelector(".gx-title")!.textContent).toBe("Plate a");
+    expect(t.host.querySelector(".score-note")).toBeNull();
+  });
+
   it("untagged_library_note", async () => {
     const t = setup({ edges: [] });
     await settle();
@@ -523,7 +535,8 @@ describe("Galaxy", () => {
     expect(c.kind === "ref" && c.faint).toBe(true);
     expect(a.kind === "ref" && !a.faint).toBe(true);
     expect((c as { size: number }).size).toBeLessThan((a as { size: number }).size);
-    expect(t.host.textContent).toContain("Select a reference to see its strongest neighbours.");
+    expect(t.host.textContent).toContain("Select a reference to see its strongest neighbors.");
+    expect(t.host.querySelector(".score-note")).toBeNull(); // no number yet
     expect(t.host.textContent).toContain("2 tagged · 1 untagged");
     expect(t.host.textContent).toContain("Shift-click a second reference to compare");
   });

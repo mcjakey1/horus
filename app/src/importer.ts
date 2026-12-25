@@ -93,7 +93,7 @@ const SKIPPED: [Kind, (paths: string[]) => string][] = [
 /** Rust's warnings are plain text for a log; these are what they mean for the picture (e10, p8).
  * The first match wins: a profile that ends early is a colour problem, not a cut-off picture. */
 const WARNED: [RegExp, (paths: string[]) => string, short: string][] = [
-  [/icc|colou?r|profile|cmyk|ycck/i, (p) => `${n(p.length, "picture shows", "pictures show")} approximate colours and tones, because the colour profile could not be used${names(p)}.`, "approximate colours"],
+  [/icc|colou?r|profile|cmyk|ycck/i, (p) => `${n(p.length, "picture shows", "pictures show")} approximate colors and tones, because the color profile could not be used${names(p)}.`, "approximate colors"],
   [/orientation/i, (p) => `${n(p.length, "picture", "pictures")} may be turned the wrong way${names(p)}.`, "may be turned the wrong way"],
   [/cut|truncat|incomplete|premature|end of|end marker/i, (p) => `${n(p.length, "picture looks", "pictures look")} cut off, so part of ${p.length === 1 ? "it is" : "them is"} missing${names(p)}. Copy or download ${p.length === 1 ? "it" : "them"} again.`, "looks cut off"],
 ];
@@ -126,7 +126,7 @@ export function summaryHTML(r: ImportReport): string {
     had ? `${n(had, "file was", "files were")} already in the library` : "",
     skipped.length ? `${n(skipped.length, "file")} skipped` : "",
   ].filter(Boolean);
-  if (r.cancelled && r.left !== 0) parts.push(`Cancelled: ${r.left ? n(r.left, "file was", "files were") : "the rest was"} not imported`); // Plan 6 D15
+  if (r.cancelled && r.left !== 0) parts.push(`Canceled: ${r.left ? n(r.left, "file was", "files were") : "the rest was"} not imported`); // Plan 6 D15
   const lines: string[] = [];
   if (restored) lines.push(`${n(restored, "picture was", "pictures were")} in the Trash and ${restored === 1 ? "is" : "are"} back, with tags, notes and board places.`);
   for (const [kind, line] of SKIPPED) {
@@ -312,7 +312,7 @@ export function showProgress(root: ParentNode, verb: string, onCancel: () => voi
     if (buttons[0].disabled) return;
     for (const b of buttons) {
       b.disabled = true;
-      b.textContent = "Cancelling…";
+      b.textContent = "Canceling…";
     }
     onCancel();
   };

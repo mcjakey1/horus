@@ -702,11 +702,11 @@ describe("openLightbox", () => {
     await open(R, { alpha: true });
     expect($(".lb-back").hidden).toBe(false);
     const names = [...document.querySelectorAll(".lb-back button")].map((b) => [b.getAttribute("aria-label"), b.getAttribute("aria-pressed")]);
-    expect(names).toEqual([["Grey", "true"], ["White", "false"], ["Black", "false"], ["Checkerboard", "false"]]);
+    expect(names).toEqual([["Gray", "true"], ["White", "false"], ["Black", "false"], ["Checkerboard", "false"]]);
     $('.lb-back [data-back="black"]').click();
     expect($(".lb-plate").dataset.back).toBe("black");
     expect($('.lb-back [data-back="black"]').getAttribute("aria-pressed")).toBe("true");
-    expect($('.lb-back [data-back="grey"]').getAttribute("aria-pressed")).toBe("false");
+    expect($('.lb-back [data-back="gray"]').getAttribute("aria-pressed")).toBe("false");
   });
 
   const click = (fx: number, fy: number) => {

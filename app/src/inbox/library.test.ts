@@ -68,12 +68,16 @@ const act = (k: string) => $<HTMLButtonElement>(`[data-act="${k}"]`);
 const abc = () => ["a", "b", "c", "d"].map((x) => ref(x));
 
 describe("the Library switch (A4)", () => {
-  it("shows the Inbox, All and the Trash with counts; the tab still counts the Inbox", () => {
+  it("the tab has no number while nothing waits for a tag: \"Library 0\" read as an empty library", () => {
+    setup([ref("b", { tags: [full("t")] })]);
+    expect($('[data-view-tab="inbox"]').textContent!.trim()).toBe("Library");
+  });
+
+  it("shows the Inbox, All and the Trash with counts; the tab says what waits for a tag", () => {
     setup([ref("a"), ref("b", { tags: [full("t")] })], { trash: [bin("z")] });
     const n = (m: string) => $(`[data-mode="${m}"] [data-n]`).textContent;
     expect([n("inbox"), n("all"), n("trash")]).toEqual(["1", "2", "1"]);
-    expect($("#inbox-count").textContent).toBe("1");
-    expect($('[data-view-tab="inbox"]').textContent).toBe("Library 1 in the Inbox");
+    expect($('[data-view-tab="inbox"]').textContent).toBe("Library 1 untagged");
     expect($('[data-mode="matches"]').hidden).toBe(true);
     expect(ids()).toEqual(["a"]);
     mode("all");
@@ -134,7 +138,7 @@ describe("Show only this board, and the matches (P10-2, F3-4)", () => {
     const { store } = setup([ref("a"), ref("b"), ref("c", { tags: [full("t")] })], { trash: [bin("z")], boards: [{ id: "h", name: "Harbour <i>", referenceIds: ["b"] }] });
     store.setScope("h");
     const n = ["inbox", "all", "trash"].map((m) => $(`[data-mode="${m}"] [data-n]`).textContent);
-    expect([ids(), n, $("#inbox-count").textContent]).toEqual([["b"], ["1", "1", "1"], "1"]);
+    expect([ids(), n, $("#inbox-count").textContent]).toEqual([["b"], ["1", "1", "1"], "1 untagged"]);
     mode("all");
     expect(ids()).toEqual(["b"]);
     mode("trash");

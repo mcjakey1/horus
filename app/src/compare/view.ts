@@ -12,6 +12,7 @@ import { mountLinkEditor } from "../links/editor";
 import { opInk, opLabel } from "../ops";
 import { ANIM_HTML, type Motion, playIn } from "../reference/animated";
 import { type Box, tileBox } from "../reference/tile";
+import { SCORE_NOTE } from "../score";
 import type { Store } from "../store";
 import { toggleValue, valueOn } from "../value";
 import { sides } from "./sides";
@@ -113,6 +114,7 @@ export function mountCompare(
         ${side("a", ra, s.onlyA, s.partialA)}
         <section class="cmp-mid">
           <p class="cmp-score">${score}</p>
+          ${scored && scored.score >= RELATED ? `<p class="cmp-cap score-note">${esc(SCORE_NOTE)}</p>` : ""}
           <h3 class="cmp-h">Shared</h3><ul class="cmp-shared">${s.shared.map(techItem).join("")}</ul>
           ${branches.length ? `<h3 class="cmp-h">Same operation × domain</h3><ul class="cmp-branches">${branches.map(branchItem).join("")}</ul>` : ""}
         </section>

@@ -143,7 +143,7 @@ describe("intake", () => {
     await flush();
     await flush();
     expect(api.importBytes).toHaveBeenCalledTimes(1); // b.png never starts
-    expect(document.querySelector("#import-notice")!.textContent).toContain("Cancelled: the rest was not imported");
+    expect(document.querySelector("#import-notice")!.textContent).toContain("Canceled: the rest was not imported");
   });
 
   it("a PNG paste carries the source URL from its text/html", async () => {

@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "operations": [
     {
       "id": "differentiate",
@@ -39,7 +39,7 @@
       "id": "feature",
       "name": "Feature",
       "icon": "a short strip of three swatches, dark to light",
-      "description": "The raw look of marks and surfaces: colour, light and dark, texture, size and shape."
+      "description": "The raw look of marks and surfaces: color, light and dark, texture, size and shape."
     },
     {
       "id": "grouping",
@@ -192,7 +192,7 @@
       "id": "pop-out",
       "name": "Pop-out",
       "icon": "a grid of small circles with one small triangle",
-      "description": "One item differs from all its neighbours in a single obvious way, so it is spotted instantly.",
+      "description": "One item differs from all its neighbors in a single obvious way, so it is spotted instantly.",
       "synonyms": [
         "odd one out",
         "eye-catching",
@@ -210,7 +210,7 @@
       "id": "saturation-blocking",
       "name": "Saturation blocking",
       "icon": "a grey rectangle with one solid bright square inside",
-      "description": "Keep one area in rich, vivid colour and mute or grey out everything around it.",
+      "description": "Keep one area in rich, vivid color and mute or gray out everything around it.",
       "synonyms": [
         "selective color",
         "color splash",
@@ -226,7 +226,7 @@
       "id": "simultaneous-contrast",
       "name": "Simultaneous contrast",
       "icon": "two identical small squares sitting on a light and a dark field",
-      "description": "Pick the surrounding colour so the subject's own colour looks brighter, deeper or more intense than it really is.",
+      "description": "Pick the surrounding color so the subject's own color looks brighter, deeper or more intense than it really is.",
       "synonyms": [
         "color interaction",
         "glowing color",
@@ -242,7 +242,7 @@
       "id": "warm-and-cool-split",
       "name": "Warm and cool split",
       "icon": "a square split diagonally into a warm half and a cool half",
-      "description": "Give the subject warm colours and the surroundings cool ones, or the reverse, so they separate.",
+      "description": "Give the subject warm colors and the surroundings cool ones, or the reverse, so they separate.",
       "synonyms": [
         "teal and orange",
         "orange and teal",
@@ -506,7 +506,7 @@
       "id": "complementary-pairing",
       "name": "Complementary pairing",
       "icon": "two half-circles of opposite hues touching",
-      "description": "Set colours from opposite sides of the colour wheel against each other so both look stronger.",
+      "description": "Set colors from opposite sides of the color wheel against each other so both look stronger.",
       "synonyms": [
         "complementary colors",
         "opposite colors",
@@ -620,7 +620,7 @@
       "id": "color-blocking",
       "name": "Color blocking",
       "icon": "a rectangle divided into three flat colour fields",
-      "description": "Build the picture from large flat fields of solid colour, so things that share a colour read together.",
+      "description": "Build the picture from large flat fields of solid color, so things that share a color read together.",
       "synonyms": [
         "flat color",
         "block color",
@@ -672,7 +672,7 @@
       "id": "anthropomorphism",
       "name": "Anthropomorphism",
       "icon": "a simple box shape with two stick arms",
-      "description": "Give an animal or object human feelings, poses or behaviour, so the viewer relates to it like a person.",
+      "description": "Give an animal or object human feelings, poses or behavior, so the viewer relates to it like a person.",
       "synonyms": [
         "personified",
         "humanized",
@@ -706,7 +706,7 @@
       "id": "center-placement",
       "name": "Center placement",
       "icon": "a dot at the crossing of a rectangle's two diagonals",
-      "description": "Put the subject dead centre, where the frame's balance points straight at it.",
+      "description": "Put the subject dead center, where the frame's balance points straight at it.",
       "synonyms": [
         "centered",
         "bullseye",
@@ -825,7 +825,7 @@
       "id": "visual-quotation",
       "name": "Visual quotation",
       "icon": "a small framed rectangle between two quote-like brackets",
-      "description": "Borrow the pose, layout or look of one specific well-known image so viewers recognise the reference.",
+      "description": "Borrow the pose, layout or look of one specific well-known image so viewers recognize the reference.",
       "synonyms": [
         "homage",
         "parody",
@@ -947,7 +947,7 @@
       "id": "limited-palette",
       "name": "Limited palette",
       "icon": "three swatches of close, related hues side by side",
-      "description": "Paint the whole image from a few related colours, so every part feels like it belongs to the same picture.",
+      "description": "Paint the whole image from a few related colors, so every part feels like it belongs to the same picture.",
       "synonyms": [
         "limited palette",
         "color harmony",
@@ -1142,7 +1142,7 @@
       "id": "alignment",
       "name": "Alignment",
       "icon": "four corner brackets that imply a square",
-      "description": "Line up the edges or centres of separate parts on one invisible line, so they read as a set.",
+      "description": "Line up the edges or centers of separate parts on one invisible line, so they read as a set.",
       "synonyms": [
         "aligned",
         "line up",
@@ -1161,7 +1161,7 @@
       "id": "triadic-harmony",
       "name": "Triadic harmony",
       "icon": "a short strip of three swatches, dark to light",
-      "description": "Pick three hues spaced evenly around the colour wheel and let one dominate, so a bright picture still hangs together.",
+      "description": "Pick three hues spaced evenly around the color wheel and let one dominate, so a bright picture still hangs together.",
       "synonyms": [
         "triadic colors",
         "triad",
@@ -1235,7 +1235,7 @@
       "id": "rule-of-thirds",
       "name": "Rule of thirds",
       "icon": "a rectangle cut into thirds both ways, with a dot on one crossing",
-      "description": "Cut the frame into thirds both ways and put the subject on a line or a crossing, so it is strong without standing dead centre.",
+      "description": "Cut the frame into thirds both ways and put the subject on a line or a crossing, so it is strong without standing dead center.",
       "synonyms": [
         "thirds",
         "off-center",
