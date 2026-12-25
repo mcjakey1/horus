@@ -504,6 +504,16 @@ describe("Galaxy", () => {
     expect(t.api.graphEdges).not.toHaveBeenCalled();
   });
 
+  it("no_score_note_without_a_related_row", async () => {
+    const t = setup({ related: [] });
+    await settle();
+    t.wk.finish();
+    t.sc.fire("select", "a");
+    await settle();
+    expect(t.host.querySelector(".gx-title")!.textContent).toBe("Plate a");
+    expect(t.host.querySelector(".score-note")).toBeNull();
+  });
+
   it("untagged_library_note", async () => {
     const t = setup({ edges: [] });
     await settle();

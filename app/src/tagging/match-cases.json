@@ -25,6 +25,8 @@
     { "q": "eyesore", "technique": "face-schema", "match": false },
     { "q": "complementary colours", "technique": "complementary-pairing", "match": true },
     { "q": "neighbours", "technique": "pop-out", "match": true },
+    { "q": "behaviour", "technique": "anthropomorphism", "match": true },
+    { "q": "recognise", "technique": "visual-quotation", "match": true },
     { "q": "Helldunkel", "technique": "chiaroscuro", "match": true },
     { "q": "simetria", "technique": "symmetry", "match": true },
     { "q": "छाया", "technique": "chhaya-fixture", "match": true }

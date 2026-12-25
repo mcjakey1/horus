@@ -400,7 +400,7 @@ export function mountReference(
       : bare
       ? "This picture has no technique yet. Press <kbd>t</kbd> or Tag… to give it one, and the pictures that share it are listed here."
       : `Nothing ${store.scope === null ? "" : "on this board "}shares a technique with this reference yet.`;
-    const note = list.some((x) => x.score) ? `<p class="pane-tip score-note">${esc(SCORE_NOTE)}</p>` : "";
+    const note = [...linked, ...scoredRows].some((x) => x.score) ? `<p class="pane-tip score-note">${esc(SCORE_NOTE)}</p>` : "";
     const had = pane.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.go : undefined;
     pane.innerHTML = head + note + mine + offBoardLinks(ref) + (list.length ? rows : `<p class="none">${empty}</p>`);
     applyCss(pane);

@@ -1,7 +1,7 @@
 # Third-party notices: hand-written entries (Plan 5)
 
 Plan 6's generator merges these entries into `app/THIRD_PARTY_NOTICES.md`.
-The licence texts in the fenced blocks are reproduced in full. Line endings are LF here; the originals' bytes differ only by CRLF where noted.
+The license texts in the fenced blocks are reproduced in full. Line endings are LF here; the originals' bytes differ only by CRLF where noted.
 
 ## SigLIP base (Find similar model)
 
@@ -11,7 +11,7 @@ Licensed under the Apache License, Version 2.0 (full text below).
 - Model: https://huggingface.co/google/siglip-base-patch16-224 (Apache-2.0)
 - Upstream code: https://github.com/google-research/big_vision (Apache-2.0)
 - NOTICE: none. Re-checked 2026-11-27: the big_vision repository root holds `.gitignore`, `CONTRIBUTING.md`, `LICENSE`, `README.md` and `big_vision/` only (GitHub API `contents/NOTICE`: 404), and neither Hugging Face repository has a NOTICE file.
-- ONNX export used: `Xenova/siglip-base-patch16-224` at revision `4649052661e53c7000355844105f8a1792088239`, https://huggingface.co/Xenova/siglip-base-patch16-224/tree/4649052661e53c7000355844105f8a1792088239 . The export carries no licence tag of its own; its model card describes it as the Google model with ONNX weights.
+- ONNX export used: `Xenova/siglip-base-patch16-224` at revision `4649052661e53c7000355844105f8a1792088239`, https://huggingface.co/Xenova/siglip-base-patch16-224/tree/4649052661e53c7000355844105f8a1792088239 . The export carries no license tag of its own; its model card describes it as the Google model with ONNX weights.
 - Files downloaded at run time (never in the installer): `onnx/vision_model_quantized.onnx`, `onnx/text_model_quantized.onnx`, `tokenizer.json`.
 
 ### Apache License, Version 2.0
@@ -6637,11 +6637,11 @@ SOFTWARE.
 
 ## webpki-roots (Mozilla's CA certificates)
 
-The Find similar download checks Hugging Face's TLS certificate against Mozilla's root certificates, bundled by the `webpki-roots` crate (through `rustls`, in `ureq`). That certificate data is under the Community Data License Agreement – Permissive, Version 2.0 (CDLA-Permissive-2.0); the crate's licence text is listed with the Rust crates below. Accepting this data licence was a controller ruling, flagged to the user under release gate G8.
+The Find similar download checks Hugging Face's TLS certificate against Mozilla's root certificates, bundled by the `webpki-roots` crate (through `rustls`, in `ureq`). That certificate data is under the Community Data License Agreement – Permissive, Version 2.0 (CDLA-Permissive-2.0); the crate's license text is listed with the Rust crates below. Accepting this data license was a controller ruling, flagged to the user under release gate G8.
 
 ## Apache-2.0 WITH LLVM-exception (target-lexicon)
 
-The `target-lexicon` crate, which the Tauri toolchain uses, is licensed under the Apache License, Version 2.0, with the LLVM exception. The exception only adds rights to Apache-2.0. Accepting it was a controller ruling, flagged to the user under release gates G5 and G8; the crate's licence text is listed with the Rust crates below.
+The `target-lexicon` crate, which the Tauri toolchain uses, is licensed under the Apache License, Version 2.0, with the LLVM exception. The exception only adds rights to Apache-2.0. Accepting it was a controller ruling, flagged to the user under release gates G5 and G8; the crate's license text is listed with the Rust crates below.
 
 ## tokenizers
 
@@ -6649,7 +6649,7 @@ The `target-lexicon` crate, which the Tauri toolchain uses, is licensed under th
 
 ## PDF fonts and character maps (hayro)
 
-PDF pages are drawn with the `hayro` crates (MIT or Apache-2.0; listed with the Rust crates below). They carry two sets of data under licences of their own.
+PDF pages are drawn with the `hayro` crates (MIT or Apache-2.0; listed with the Rust crates below). They carry two sets of data under licenses of their own.
 
 - The substitutes for the 14 standard PDF fonts, in `hayro-font`, extracted from PDFium. Original code copyright 2014 Foxit Software Inc., http://www.foxitsoftware.com
 

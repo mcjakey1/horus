@@ -63,7 +63,7 @@ button:disabled { cursor: default; }
 .tab:disabled { color: var(--ink-3); }
 .count { font: 500 12px var(--mono); margin-left: 4px; }
 .count:empty { display: none; }
-.search { position: relative; margin-left: auto; width: min(420px, 34vw); min-width: 200px; }
+.search { position: relative; margin-left: auto; width: min(420px, 34vw); min-width: 160px; }
 .search input { width: 100%; height: 32px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--shell); color: var(--ink); font: 14px var(--sans); }
 .search input::placeholder { color: var(--ink-3); }
 .search input::-webkit-search-cancel-button, .pk-search::-webkit-search-cancel-button, .tx-search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; cursor: pointer; background: var(--ink-2); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 14 14%27%3E%3Cpath d=%27M3 3l8 8M11 3l-8 8%27 stroke=%27black%27 stroke-width=%271.6%27/%3E%3C/svg%3E") center/contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 14 14%27%3E%3Cpath d=%27M3 3l8 8M11 3l-8 8%27 stroke=%27black%27 stroke-width=%271.6%27/%3E%3C/svg%3E") center/contain no-repeat; }
@@ -226,7 +226,6 @@ body.value :is(.plate, .t, .pk-ex, .lb-plate, .cmp-tile) :is(img, svg) { filter:
 
 @media (max-width: 1100px) {
   .top { gap: 12px; padding: 0 12px; }
-  .search { min-width: 160px; } /* 12345 untagged at 960px */
   .tab { padding: 0 8px; }
   .work { grid-template-columns: minmax(0, 1fr) 300px; }
   .cell { padding: 10px 14px; }

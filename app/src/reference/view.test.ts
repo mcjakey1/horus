@@ -1435,6 +1435,18 @@ describe("links you draw", () => {
     expect($("#pane-ranked .row.linked").dataset.go).toBe("c");
   });
 
+  it("a filter keeps the note on scores while a linked picture shows one, and only then", async () => {
+    const filtered = async (a: Scored[]) => {
+      await mount({ ...scored, a });
+      $<HTMLButtonElement>('#pane-callouts [data-filter="silhouette"]').click();
+      const numbers = [...document.querySelectorAll("#pane-ranked .sc")].map((e) => e.textContent).filter((n) => /\d/.test(n!));
+      return [numbers, document.querySelectorAll("#pane-ranked .score-note").length];
+    };
+    expect(await filtered([{ id: "c", score: 0.5, sharedTechniques: [], sharedBranches: ["differentiate-feature"] }])).toEqual([["0.50"], 1]);
+    view.destroy();
+    expect(await filtered([])).toEqual([[], 0]);
+  });
+
   it("re-renders the Links tab on a links-only Change", async () => {
     await mount();
     store.apply({ ...none, links: [...store.links, { id: "l2", fromRef: "b", toRef: "a", why: "both dark" }] });

@@ -451,7 +451,7 @@ impl Taxonomy {
         }
         let respell = |own: &mut String, seed: &str| {
             let text = crate::search::american(own.clone());
-            if text == seed {
+            if version < 4 && text == seed {
                 *own = text;
             }
         };

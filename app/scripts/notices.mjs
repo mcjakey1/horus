@@ -9,7 +9,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const STAND_IN = "\n## Rust crates and npm packages\n\nTheir licences are generated in CI for every release build.\n";
+const STAND_IN = "\n## Rust crates and npm packages\n\nTheir licenses are generated in CI for every release build.\n";
 
 /** The notices file from its parts; without the tool output, the hand-written part, marked. */
 export function assemble({ manual, cargo = "", npm = "" }) {
