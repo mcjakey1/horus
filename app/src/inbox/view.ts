@@ -16,6 +16,7 @@ import { openLightboxWithPicker } from "../lightbox/dock";
 import { opLabel } from "../ops";
 import type { Store } from "../store";
 import { mountPicker, type PickerOpts } from "../tagging/picker";
+import { untagged } from "../views";
 import { openBulkDetails } from "./details";
 import { all, NONE, only, prune, range, type Sel, toggle } from "./select";
 
@@ -231,7 +232,7 @@ export function mountInbox(
     });
     $(".lib-unmatch").hidden = !S.matches;
     const badge = doc.getElementById("inbox-count");
-    if (badge) badge.textContent = String(inbox);
+    if (badge) badge.textContent = untagged(inbox);
     const [label, order] = LABEL[S.mode];
     gridEl.setAttribute("aria-label", S.mode === "matches" ? `${label} for ${S.matches!.label}` : label);
     $("[data-sort] option").textContent = order;

@@ -92,7 +92,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Skip> {
         4 => 4,
         _ => {
             return unsupported(
-                "a Photoshop colour mode Horus does not read; save as RGB, grey or CMYK",
+                "a Photoshop color mode Horus does not read; save as RGB, gray or CMYK",
             );
         }
     };

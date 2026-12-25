@@ -9,7 +9,7 @@ import { toggleValue, valueBtn } from "../value";
 
 const TALL = 3; // height ÷ width past which a picture opens at its full width and scrolls, as in the lightbox (P2-6)
 const STILL = 3000; // the pointer goes after this long without a move, ms (P2-7)
-const BACK = ["black", "grey", "white"] as const;
+const BACK = ["black", "gray", "white"] as const;
 /** How the artist left it, until Horus closes. */
 const look = { back: 0, bare: false };
 

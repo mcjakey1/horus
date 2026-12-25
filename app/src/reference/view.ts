@@ -11,9 +11,11 @@ import { openLightboxWithPicker } from "../lightbox/dock";
 import { linkedFirst, linkErrorCopy, mountLinkEditor } from "../links/editor";
 import { mountBoardMenu } from "../boards/menu";
 import { opInk, opLabel } from "../ops";
+import { SCORE_NOTE } from "../score";
 import { mountSearch, type SearchHandle } from "../search";
 import { boardsOf, type Store, type StoreEvent } from "../store";
 import { mountPicker } from "../tagging/picker";
+import { untagged } from "../views";
 import { toggleValue } from "../value";
 import { type Filter, matchesFilter, toggle } from "./filter";
 import { drawLeaders, highlight } from "./leaders";
@@ -242,7 +244,7 @@ export function mountReference(
   function renderStatus() {
     const folder = store.root.split(/[\\/]/).filter(Boolean).pop() ?? store.root;
     $("#lib-count")!.textContent = `${store.scope === null ? store.refs.size : allRefs().filter((r) => store.inScope(r.id)).length} references`;
-    $("#inbox-count")!.textContent = String(store.inbox().length);
+    $("#inbox-count")!.textContent = untagged(store.inbox().length);
     // The library's warning lives in #import-notice only (982f8a6), never here as well.
     $("#data-source")!.textContent = `Library: ${folder}`;
     $("#data-source")!.title = store.root;
@@ -274,14 +276,14 @@ export function mountReference(
     if (!ref) return;
     const value = $<HTMLInputElement>("#value")!.checked ? "on" : "off";
     // Design review F2: drop the creator and year when the credit already names them; only the
-    // credit shrinks (ellipsis, full text as its tooltip), so "Grey card · Value view" stays whole.
+    // credit shrinks (ellipsis, full text as its tooltip), so "Gray card · Value view" stays whole.
     const credit = ref.credit ?? "";
     const named = (x?: string) => !!x && !credit.includes(x);
     $("#lab-meta")!.innerHTML = [
       named(ref.creator) ? `<span>${esc(ref.creator)}</span>` : "",
       named(ref.year) ? `<span>${esc(ref.year)}</span>` : "",
       credit ? `<span class="lab-credit" title="${esc(credit)}">${esc(credit)}</span>` : "",
-      `<span>Grey card</span>`,
+      `<span>Gray card</span>`,
       `<span>Value view ${value}</span>`,
     ].join("");
   }
@@ -292,9 +294,12 @@ export function mountReference(
       pane.innerHTML = `<p class="none">Not tagged yet. This reference is in the Inbox. Press <kbd>t</kbd> or Tag… to say what makes it work.</p>`;
       return;
     }
+    let note = `<p class="pane-tip score-note">${esc(SCORE_NOTE)}</p>`; // once, under the first numbers
     pane.innerHTML = ref.tags
       .map((t, i) => {
         const th = thumbsFor(t.techniqueId);
+        const told = th.length ? note : "";
+        if (told) note = "";
         const op = t.operationId;
         const name = t.techniqueId ? techName(t.techniqueId) : opPlain(op) || opName(op);
         const domain = domainOf(t.branchId);
@@ -316,7 +321,7 @@ export function mountReference(
                       const region = r.tags.find((u) => u.techniqueId === t.techniqueId && u.region)?.region;
                       return `<button class="thumb" data-go="${esc(r.id)}" data-ref-id="${esc(r.id)}" data-via="${esc(t.techniqueId)}" title="${esc(r.title)}" aria-label="Open ${esc(r.title)}, score ${fmt(x.score)}"><span class="t">${tileHTML(img(r), aspect(r), opColor(op), region)}</span><span class="sc">${fmt(x.score)}</span></button>`;
                     })
-                    .join("")}</div>`
+                    .join("")}</div>${told}`
                 : `<p class="none">No other reference ${store.scope === null ? "" : "on this board "}uses this yet.</p>`
           }
         </div></article>`;
@@ -395,8 +400,9 @@ export function mountReference(
       : bare
       ? "This picture has no technique yet. Press <kbd>t</kbd> or Tag… to give it one, and the pictures that share it are listed here."
       : `Nothing ${store.scope === null ? "" : "on this board "}shares a technique with this reference yet.`;
+    const note = list.some((x) => x.score) ? `<p class="pane-tip score-note">${esc(SCORE_NOTE)}</p>` : "";
     const had = pane.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.go : undefined;
-    pane.innerHTML = head + mine + offBoardLinks(ref) + (list.length ? rows : `<p class="none">${empty}</p>`);
+    pane.innerHTML = head + note + mine + offBoardLinks(ref) + (list.length ? rows : `<p class="none">${empty}</p>`);
     applyCss(pane);
     // The row just opened keeps the keyboard focus, so the next one is a Tab away.
     if (had) [...pane.querySelectorAll<HTMLElement>("[data-go]")].find((b) => b.dataset.go === had)?.focus();

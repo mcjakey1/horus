@@ -325,7 +325,7 @@ Region boxes are 1.5px outlines whose line style encodes tag state: **solid** fo
 ### Navigation (top bar and view tabs)
 Quiet and native.
 - **Style:** the panel fill with a hairline bottom rule. Tabs are full-height text buttons with 12px side padding, set in body 500 and secondary ink.
-- **Active:** ink colour plus a 2px inset ink underline. **Disabled:** tertiary ink. Counts sit beside the label in score mono.
+- **Active:** ink colour plus a 2px inset ink underline. **Disabled:** tertiary ink. Counts sit beside the label in score mono. A view tab's count says what it counts ("12 untagged") and is gone at zero.
 - **Mobile:** the tabs move to their own 40px horizontally scrolling row.
 - **Order:** the wordmark leads the bar, then the view tabs. Switch library (an app-level menu) sits with the search field, Theme and Settings on the right.
 
@@ -344,7 +344,7 @@ The signature of the path.
 ### Specimen card
 - **Ground:** Grey Card N5, square, inset 20px from the shell. The plate carries Plate lift.
 - **Callouts:** numbered 26px circular badges in operation ink, with a 2px card-coloured halo, set at the top-left corner of each region box. On a region less than 52px wide or high, the badge sits just outside the box, inside the plate, so it never covers the region.
-- **Readout:** a panel-filled chip at the bottom-left, set in mono 12px secondary ink. It reads credit, then "Grey card", then the Value view state, separated by middots.
+- **Readout:** a panel-filled chip at the bottom-left, set in mono 12px secondary ink. It reads credit, then "Gray card", then the Value view state, separated by middots.
 - **Hover/pin:** the hot box takes its operation ink and the Hot ring, and the other boxes dim to 22% card ink. On desktop a curved leader draws out to the callout card (stroke-dash, 0.55s, 1.75px).
 - **Value view:** turns the plate and every thumbnail, in every view, to true-luminance grey through the one SVG filter `#value-filter`. Never use `grayscale(1)`: it works on encoded values and makes reds and blues too dark.
 

@@ -32,7 +32,10 @@ const normalise = (s: string) =>
     .replace(/colour/g, "color")
     .replace(/grey/g, "gray")
     .replace(/centred/g, "centered")
-    .replace(/centre/g, "center");
+    .replace(/centre/g, "center")
+    .replace(/neighbour/g, "neighbor")
+    .replace(/behaviour/g, "behavior")
+    .replace(/recognise/g, "recognize");
 const hasPhrase = (hay: string, phrase: string) => phrase !== "" && ` ${hay} `.includes(` ${phrase} `);
 
 // Mirrors search.rs `stem`: "lines", "lined" and "lining" meet at "lin".

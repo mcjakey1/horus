@@ -87,7 +87,7 @@ pub struct BranchTechnique {
 }
 
 /// The newest taxonomy this build reads (top-level `version`); it writes back what it read.
-pub const TAXONOMY_VERSION: u64 = 3;
+pub const TAXONOMY_VERSION: u64 = 4;
 
 /// What each version of the seed added to the one before, by id: only these are ever added to
 /// an older library (`upgrade`), so a technique the artist deleted never comes back.
@@ -440,15 +440,31 @@ impl Taxonomy {
 
     /// Brings an older taxonomy to this version (A18): the new techniques whose id and name are
     /// free, linked to those of their branches that are still there, and the new synonyms of
-    /// the seed techniques the artist has not edited. `false` when there is nothing to do.
+    /// the seed techniques the artist has not edited. Version 4 is version 3 in the American
+    /// spelling its names always had: a description that is still the seed's follows it.
+    /// `false` when there is nothing to do.
     pub fn upgrade(&mut self, seed: &Taxonomy) -> bool {
         let version = self.extra.get("version").and_then(Value::as_u64);
         let version = version.unwrap_or(1);
         if version >= TAXONOMY_VERSION {
             return false;
         }
+        let respell = |own: &mut String, seed: &str| {
+            let text = crate::search::american(own.clone());
+            if text == seed {
+                *own = text;
+            }
+        };
+        for new in &seed.domains {
+            if let Some(own) = self.domains.iter_mut().find(|d| d.id == new.id) {
+                respell(&mut own.description, &new.description);
+            }
+        }
         for new in &seed.techniques {
             let id = new.id.as_str();
+            if let Some(own) = self.techniques.iter_mut().find(|t| t.id == id) {
+                respell(&mut own.description, &new.description);
+            }
             let added = ADDED_SYNONYMS.iter().filter(|a| a.0 > version && a.1 == id);
             let added: Vec<&str> = added.flat_map(|a| a.2).copied().collect();
             let mut old = new.clone();
@@ -930,6 +946,48 @@ mod tests {
         assert_eq!(t.techniques.len(), before.techniques.len() + 10);
         let long = &technique(&t, "temporal-synthesis").unwrap().synonyms;
         assert!(long.contains(&"long exposure".into()));
+    }
+
+    #[test]
+    fn the_seed_has_one_spelling() {
+        let t = seed();
+        let domains = t.domains.iter().flat_map(|d| [&d.name, &d.description]);
+        let techniques = t.techniques.iter().flat_map(|x| [&x.name, &x.description]);
+        for text in domains.chain(techniques).map(|s| s.to_lowercase()) {
+            assert_eq!(crate::search::american(text.clone()), text);
+        }
+    }
+
+    #[test]
+    fn a_v3_follows_the_spelling_only_where_the_text_is_still_the_seeds() {
+        let describe = |t: &mut Taxonomy, id: &str, text: &str| {
+            let own = t.techniques.iter_mut().find(|x| x.id == id).unwrap();
+            own.description = text.into();
+        };
+        let mut t = seed();
+        t.extra.insert("version".into(), Value::from(3));
+        describe(
+            &mut t,
+            "color-blocking",
+            "Build the picture from large flat fields of solid colour, \
+             so things that share a colour read together.",
+        );
+        t.domains
+            .iter_mut()
+            .find(|d| d.id == "feature")
+            .unwrap()
+            .description = "The raw look of marks and surfaces: colour, light and dark, \
+                            texture, size and shape."
+            .into();
+        // The artist's own words keep their spelling.
+        let own = "One odd colour among its neighbours.";
+        describe(&mut t, "pop-out", own);
+        let mut want = seed();
+        describe(&mut want, "pop-out", own);
+
+        assert!(t.upgrade(&seed()));
+        assert_eq!(t, want);
+        assert!(!t.upgrade(&seed()));
     }
 
     #[test]

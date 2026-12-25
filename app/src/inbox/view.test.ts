@@ -64,7 +64,7 @@ describe("Inbox", () => {
   it("shows the untagged references only, and the badge counts them", () => {
     setup([ref("a"), ref("b"), ref("c"), ref("d", [partial("d1")])]);
     expect(ids()).toEqual(["a", "b", "c"]);
-    expect(document.getElementById("inbox-count")!.textContent).toBe("3");
+    expect(document.getElementById("inbox-count")!.textContent).toBe("3 untagged");
     const img = tiles()[0].querySelector("img")!;
     expect([img.getAttribute("loading"), img.getAttribute("decoding")]).toEqual(["lazy", "async"]);
     expect(img.getAttribute("src")).toBe(`asset://${encodeURIComponent("C:\\lib\\a.jpg")}`);
@@ -85,7 +85,7 @@ describe("Inbox", () => {
     expect(ids()).toEqual(["a", "b", "c"]);
     expect(tiles()[1].classList.contains("is-tagged")).toBe(true);
     expect(tiles()[1].textContent).toContain("tagged");
-    expect(document.getElementById("inbox-count")!.textContent).toBe("2");
+    expect(document.getElementById("inbox-count")!.textContent).toBe("2 untagged");
     key(document.activeElement!, "ArrowRight");
     expect(ids()).toEqual(["a", "c"]);
     expect(cur()).toBe("c");

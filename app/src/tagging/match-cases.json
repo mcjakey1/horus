@@ -24,6 +24,7 @@
     { "q": "pop out", "technique": "pop-out", "match": true },
     { "q": "eyesore", "technique": "face-schema", "match": false },
     { "q": "complementary colours", "technique": "complementary-pairing", "match": true },
+    { "q": "neighbours", "technique": "pop-out", "match": true },
     { "q": "Helldunkel", "technique": "chiaroscuro", "match": true },
     { "q": "simetria", "technique": "symmetry", "match": true },
     { "q": "छाया", "technique": "chhaya-fixture", "match": true }

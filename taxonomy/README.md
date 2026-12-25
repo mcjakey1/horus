@@ -91,6 +91,12 @@ The citation is `null` on purpose. J. T. Smith gave the rule its name in *Remark
 
 It also adds synonyms to 12 techniques of the earlier versions: the German, French, Spanish and Italian names that art teachers use (*Helldunkel*, *clair-obscur*, *simetría*), and common words that found nothing (*focal point*, *foreshortening*, *symbolism*). British and American spellings need no synonyms, because the search treats them as one.
 
+## Version 4 (2026-12-25)
+
+Version 4 is version 3 in one spelling. The names were always American (*Color blocking*, *Center placement*), and now 14 descriptions are too. Names, ids, links, synonyms and citations stay as they were.
+
+An older library gets the new spelling once, when it is opened. A description that the artist changed keeps their words.
+
 The rest of this file describes version 1.
 
 ## Link table
