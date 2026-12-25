@@ -284,8 +284,6 @@ For all the measured values, read [`app/README.md`](app/README.md#find-similar-v
 
 ## Install
 
-The 1.1 installers are not published yet. Until then, build Horus from the source.
-
 Get the installers from the [GitHub Releases page](https://github.com/mcjakey1/horus/releases). The release has a `SHA256SUMS` file. Use it to make sure that your download is correct.
 
 | System | File |
