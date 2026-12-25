@@ -108,8 +108,8 @@ Horus is for illustrators, concept artists, photographers, and designers who kee
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/boards-view.png" alt="The Boards view: the board Harbour light with 8 references as tiles, and a line at the bottom that shows the board and Show all">
-      <br><sub><strong>Boards.</strong> The board "Harbour light" has 8 references. Only this board shows in the other views, and the line at the bottom tells you this.</sub>
+      <img src="docs/images/boards-view.png" alt="The Boards view: the board Harbor light with 8 references as tiles, and a line at the bottom that shows the board and Show all">
+      <br><sub><strong>Boards.</strong> The board "Harbor light" has 8 references. Only this board shows in the other views, and the line at the bottom tells you this.</sub>
     </td>
     <td width="50%">
       <img src="docs/images/compare-view.png" alt="Compare: Divan Japonais and Zodiaque (La Plume) side by side, with a score of 0.40 and one shared technique in the middle">
